@@ -26,13 +26,19 @@ export function SessionGate({ onSignedIn }: { onSignedIn: () => void }) {
     <main className="gate-screen">
       <form className="gate-card" onSubmit={(e) => void submit(e)}>
         <Mark className="escapement__mark" />
-        <h1>Enter the server token</h1>
+        <h1>One quick security step</h1>
         <p>
-          This Clockwork server asks for a token. Open the sign-in link it printed when it started, or paste the token here: it's CO_TOKEN if you set one, otherwise the
-          contents of <code>data/local-token</code>.
+          To keep other apps on this PC out, Clockwork printed a sign-in link in the window where you started it (it starts with <code>http://…/#co_token=</code>). Click
+          that link, or paste the long code after <code>co_token=</code> here.
+        </p>
+        <p
+          style={{ fontSize: "var(--fs-meta)" }}
+          title="If you set CO_TOKEN yourself, use that value. Otherwise the code is in data/local-token."
+        >
+          (It&apos;s also saved in the app&apos;s data folder, in a file named local-token.)
         </p>
         <div className="field">
-          <label htmlFor="token">Token</label>
+          <label htmlFor="token">Sign-in code</label>
           <input id="token" type="password" autoComplete="current-password" autoFocus value={token} onChange={(e) => (setToken(e.target.value), setError(null))} aria-invalid={error !== null} aria-describedby={error ? "token-error" : undefined} />
           {error ? (
             <span id="token-error" className="field__error" role="alert">

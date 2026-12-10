@@ -8,10 +8,10 @@ import type { ThreadState } from "../state/useThread.ts";
 const PIN_THRESHOLD_PX = 48;
 
 const EFFORT_OPTIONS: readonly { id: CognitiveEffort; label: string; hint: string }[] = [
-  { id: "auto", label: "Auto", hint: "Routes easy queries to /no_think and hard reasoning to capped thinking" },
-  { id: "instant", label: "Instant", hint: "Skips thinking overhead (/no_think) for fast answers" },
-  { id: "balanced", label: "Balanced", hint: "~2K thinking budget for multi-step questions" },
-  { id: "deep", label: "Deep", hint: "~6K thinking budget + s1 verification & code repair" },
+  { id: "auto", label: "Auto", hint: "Picks the right speed for each question" },
+  { id: "instant", label: "Instant", hint: "Fastest answers, no step-by-step thinking" },
+  { id: "balanced", label: "Balanced", hint: "Thinks briefly before answering" },
+  { id: "deep", label: "Deep", hint: "Thinks longest and double-checks math and code (slower)" },
 ];
 
 interface Props {
@@ -19,6 +19,10 @@ interface Props {
   readonly status: EngineStatus | null;
   readonly selectionLabel: string | null;
   readonly blockedReason: string | null;
+  /** While setup finishes, a chat message may still be sent: the Desk holds it until a model is ready. */
+  readonly canQueueWhileBlocked?: boolean;
+  /** Button on the blocked notice (defaults to "Set up"). */
+  readonly blockedActionLabel?: string;
   readonly effort: CognitiveEffort;
   readonly onEffortChange: (effort: CognitiveEffort) => void;
   readonly groundInWorkspace: boolean;
@@ -42,52 +46,65 @@ interface Props {
 function usageLine(m: StoredMessage): string[] {
   const parts: string[] = [];
   if (m.model) parts.push(m.model);
-  if (m.usage?.tokensPerSecond) parts.push(`${Math.round(m.usage.tokensPerSecond)} tok/s`);
-  if (m.usage?.prefillTokensPerSecond) parts.push(`prefill ${Math.round(m.usage.prefillTokensPerSecond)} tok/s`);
-  if (m.usage?.completionTokens) parts.push(`${m.usage.completionTokens.toLocaleString()} tokens`);
+  // ~0.75 English words per token: a plain-language speed. The exact token figures live in usageTitle().
+  if (m.usage?.tokensPerSecond) parts.push(`~${Math.max(1, Math.round(m.usage.tokensPerSecond * 0.75))} words/sec`);
+  if (m.usage?.completionTokens) parts.push(`~${Math.max(1, Math.round(m.usage.completionTokens * 0.75)).toLocaleString()} words`);
   if (m.status === "aborted") parts.push("stopped");
   if (m.usage?.truncated) parts.push("cut off at the length limit");
   return parts;
 }
 
+/** Exact engine figures for the turn header tooltip. */
+function usageTitle(m: StoredMessage): string | undefined {
+  const parts: string[] = [];
+  if (m.usage?.tokensPerSecond) parts.push(`${Math.round(m.usage.tokensPerSecond)} tok/s`);
+  if (m.usage?.prefillTokensPerSecond) parts.push(`prefill ${Math.round(m.usage.prefillTokensPerSecond)} tok/s`);
+  if (m.usage?.completionTokens) parts.push(`${m.usage.completionTokens.toLocaleString()} tokens`);
+  return parts.length ? parts.join(" · ") : undefined;
+}
+
+const EFFORT_PLAIN: Readonly<Record<CognitiveEffort, string>> = { auto: "Auto", instant: "Instant", balanced: "Balanced", deep: "Deep" };
+
 function ReceiptBadges({ r }: { r: IntelligenceReceipt }) {
   return (
     <div className="receipt-badges">
       <span className="pill" title={r.effortReason}>
-        {r.effortRequested === "auto" ? `Auto → ${r.effortResolved}` : r.effortResolved}
+        {r.effortRequested === "auto" ? `Auto → ${EFFORT_PLAIN[r.effortResolved]}` : EFFORT_PLAIN[r.effortResolved]}
       </span>
       {r.thinkingTokensSavedEstimate ? (
-        <span className="pill pill--ok" title="Skipped redundant LRM thinking on a routine query">
-          ~{r.thinkingTokensSavedEstimate} overthinking tok saved
+        <span className="pill pill--ok" title={`Skipped redundant LRM thinking on a routine query (~${r.thinkingTokensSavedEstimate} overthinking tokens saved)`}>
+          Saved ~{r.thinkingTokensSavedEstimate} tokens of unneeded thinking
         </span>
       ) : null}
       {r.oscillationStopped ? (
-        <span className="pill pill--warn" title={r.oscillationReason ?? "Early-exit overthinking guard"}>
-          oscillation guard ✓
+        <span className="pill pill--warn" title={`Oscillation guard: ${r.oscillationReason ?? "early-exit overthinking guard"}`}>
+          Stopped going in circles
         </span>
       ) : null}
       {r.budgetForcedCount ? (
-        <span className="pill pill--accent" title="s1 decode-time Wait verification triggered on premature </think>">
-          s1 verified ({r.budgetForcedCount}×)
+        <span className="pill pill--accent" title={`s1 verified (${r.budgetForcedCount}×): decode-time Wait verification triggered on premature </think>`}>
+          Double-checked its reasoning
         </span>
       ) : null}
       {r.palCalls?.length ? (
-        <span className="pill pill--ok" title="Calculated in air-gapped Node/SQLite sandbox">
-          PAL compute ({r.palCalls.length}) ✓
+        <span className="pill pill--ok" title={`PAL compute (${r.palCalls.length}): calculated in an air-gapped Node/SQLite sandbox`}>
+          Calculated with real math ({r.palCalls.length})
         </span>
       ) : null}
       {r.codeVerification && r.codeVerification.checkedBlocks > 0 ? (
         <span className="pill pill--ok">
-          {r.codeVerification.repaired ? "code self-repaired ✓" : `${r.codeVerification.checkedBlocks} code block${r.codeVerification.checkedBlocks === 1 ? "" : "s"} verified ✓`}
+          {r.codeVerification.repaired ? "Fixed its own code ✓" : `Checked ${r.codeVerification.checkedBlocks} code block${r.codeVerification.checkedBlocks === 1 ? "" : "s"} ✓`}
         </span>
       ) : null}
       {r.rag && r.rag.retrieved > 0 ? (
-        <span className="pill pill--accent">
-          {r.rag.mode === "hybrid" ? "Hybrid RAG" : "FTS5 RAG"} · {r.rag.retrieved} chunk{r.rag.retrieved === 1 ? "" : "s"}
+        <span className="pill pill--accent" title={`${r.rag.mode === "hybrid" ? "Hybrid RAG" : "FTS5 RAG"} · ${r.rag.retrieved} chunk${r.rag.retrieved === 1 ? "" : "s"}`}>
+          Used {r.rag.retrieved} passage{r.rag.retrieved === 1 ? "" : "s"} from your files
         </span>
       ) : null}
       {r.divideAndConquerChunks ? (
-        <span className="pill pill--accent">D&C {r.divideAndConquerChunks} chunks</span>
+        <span className="pill pill--accent" title={`Divide-and-Conquer: ${r.divideAndConquerChunks} chunks`}>
+          Read large file in {r.divideAndConquerChunks} parts
+        </span>
       ) : null}
     </div>
   );
@@ -99,29 +116,27 @@ function GlassBoxReceipt({ message }: { message: StoredMessage }) {
   return (
     <details className="receipt">
       <summary>
-        <span>Intelligence receipt</span>
+        <span>How this answer was made</span>
         <ReceiptBadges r={r} />
       </summary>
       <div className="receipt__body num">
         <div>
-          <strong>Cognitive route:</strong> {r.effortReason}
-          {r.thinkingBudgetTokens > 0 ? ` (cap ${r.thinkingBudgetTokens.toLocaleString()} tok)` : " (/no_think)"}
-          {r.promptSanitizedForThinking ? " · stripped redundant manual CoT" : ""}
-          {r.conciseCotApplied ? " · concise CoT active" : ""}
+          <strong>Thinking level:</strong> {EFFORT_PLAIN[r.effortResolved]}
+          {r.thinkingBudgetTokens > 0 ? " · thought step by step before answering" : " · answered directly, no step-by-step thinking"}
+          {r.thinkingTokensSavedEstimate ? ` · saved ~${r.thinkingTokensSavedEstimate.toLocaleString()} tokens of unneeded thinking` : ""}
         </div>
         <div>
-          <strong>Context hygiene:</strong> {r.activeHistoryTokens.toLocaleString()} active history tokens inside{" "}
-          {(r.rulerSafeCtx / 1024).toFixed(0)}K RULER safe ceiling (allocated {(r.numCtx / 1024).toFixed(0)}K)
-          {r.compactedTurns ? ` · ${r.compactedTurns} older turns compacted into ledger` : ""}
+          <strong>Memory used:</strong> {r.activeHistoryTokens.toLocaleString()} tokens of the ~{Math.round(r.rulerSafeCtx / 1024)}K it can reliably handle
+          {r.compactedTurns ? ` · ${r.compactedTurns} older messages summarised to save room` : ""}
         </div>
         {r.oscillationStopped && r.oscillationReason ? (
           <div>
-            <strong>Overthinking guard:</strong> {r.oscillationReason}
+            <strong>Stopped going in circles:</strong> {r.oscillationReason}
           </div>
         ) : null}
         {r.palCalls?.length ? (
           <div className="receipt__section">
-            <strong>Deterministic PAL sandbox:</strong>
+            <strong>Calculations it ran:</strong>
             {r.palCalls.map((c, idx) => (
               <pre key={idx} className="receipt__code">
                 {`// ${c.tool} (${c.durationMs} ms)\n${c.code}\n=> ${c.output}`}
@@ -131,14 +146,12 @@ function GlassBoxReceipt({ message }: { message: StoredMessage }) {
         ) : null}
         {r.codeVerification?.notes.length ? (
           <div>
-            <strong>Extrinsic verifier:</strong> {r.codeVerification.notes.join(" · ")}
+            <strong>Code check:</strong> {r.codeVerification.notes.join(" · ")}
           </div>
         ) : null}
         {r.rag?.citations.length ? (
           <div className="receipt__section">
-            <strong>
-              Grounded citations ({r.rag.mode.toUpperCase()}, CRAG: {r.rag.cragStatus}):
-            </strong>
+            <strong>Sources from your files:</strong>
             <ul className="receipt__citations">
               {r.rag.citations.map((c, idx) => (
                 <li key={idx}>
@@ -152,6 +165,40 @@ function GlassBoxReceipt({ message }: { message: StoredMessage }) {
             </ul>
           </div>
         ) : null}
+        <details className="receipt__tech">
+          <summary>Technical details</summary>
+          <div>
+            <strong>Cognitive route:</strong> {r.effortRequested} → {r.effortResolved} · {r.effortReason}
+            {r.thinkingBudgetTokens > 0 ? ` (cap ${r.thinkingBudgetTokens.toLocaleString()} tok)` : " (/no_think)"}
+            {r.promptSanitizedForThinking ? " · stripped redundant manual CoT" : ""}
+            {r.conciseCotApplied ? " · concise CoT active" : ""}
+            {r.thinkingTokensSavedEstimate ? ` · ~${r.thinkingTokensSavedEstimate} overthinking tok saved (LRM)` : ""}
+          </div>
+          <div>
+            <strong>Context hygiene:</strong> {r.activeHistoryTokens.toLocaleString()} active history tokens inside{" "}
+            {(r.rulerSafeCtx / 1024).toFixed(0)}K RULER safe ceiling (allocated {(r.numCtx / 1024).toFixed(0)}K)
+            {r.compactedTurns ? ` · ${r.compactedTurns} older turns compacted into ledger` : ""}
+          </div>
+          {r.oscillationStopped ? <div><strong>Oscillation guard:</strong> {r.oscillationReason ?? "early-exit overthinking guard"}</div> : null}
+          {r.budgetForcedCount ? <div><strong>s1 budget forcing:</strong> Wait injected {r.budgetForcedCount}× on premature &lt;/think&gt;</div> : null}
+          {r.palCalls?.length ? (
+            <div>
+              <strong>Deterministic PAL sandbox:</strong> {r.palCalls.length} call{r.palCalls.length === 1 ? "" : "s"} ({r.palCalls.map((c) => c.tool).join(", ")}) in an air-gapped Node/SQLite child process
+            </div>
+          ) : null}
+          {r.codeVerification && r.codeVerification.checkedBlocks > 0 ? (
+            <div>
+              <strong>Extrinsic verifier:</strong> {r.codeVerification.checkedBlocks} fenced block{r.codeVerification.checkedBlocks === 1 ? "" : "s"}
+              {r.codeVerification.repaired ? " · 1-pass self-repair applied" : ""}
+            </div>
+          ) : null}
+          {r.rag ? (
+            <div>
+              <strong>Grounded citations:</strong> mode {r.rag.mode.toUpperCase()} · {r.rag.retrieved} chunk{r.rag.retrieved === 1 ? "" : "s"} · CRAG: {r.rag.cragStatus}
+            </div>
+          ) : null}
+          {r.divideAndConquerChunks ? <div><strong>Divide-and-Conquer:</strong> {r.divideAndConquerChunks} chunks</div> : null}
+        </details>
       </div>
     </details>
   );
@@ -171,7 +218,7 @@ const Turn = memo(function Turn({ message, onRetry }: { message: StoredMessage; 
   }
   return (
     <article className="turn turn--assistant" aria-label="Assistant">
-      <header className="turn__meta num">
+      <header className="turn__meta num" title={usageTitle(message)}>
         {usageLine(message).map((p) => (
           <span key={p}>{p}</span>
         ))}
@@ -206,25 +253,31 @@ function DraftTurn({ thread, status }: { thread: ThreadState; status: EngineStat
   if (!draft) return null;
   const elapsed = now - draft.startedAt;
   const swap = status?.swap;
+  // Cold start: nothing resident yet, or the model serving this request isn't resident (still loading into memory).
+  const active = status?.activeRequest ?? null;
+  const coldStart =
+    !status || status.resident.length === 0 || (active !== null && !status.resident.some((m) => m.provider === active.provider && m.model === active.model));
   let waitingText = "Sending…";
   if (draft.phase === "queued") waitingText = `Waiting for the engine · position ${draft.queuePosition} in the queue`;
   if (draft.phase === "loading") {
     waitingText = swap
       ? `Loading ${swap.to} into GPU memory · about ${formatSeconds(Math.max(0, swap.estMs - (now - Date.parse(swap.startedAt))))} left`
-      : `Waiting for the first token · ${formatSeconds(elapsed)}`;
+      : coldStart
+        ? `Warming up the model — the first reply takes a little longer · ${formatSeconds(elapsed)}`
+        : `Thinking… · ${formatSeconds(elapsed)}`;
   }
   return (
     <article className="turn turn--assistant" aria-label="Assistant" aria-busy="true">
       {draft.ragCitations.length > 0 || draft.palCalls.length > 0 || draft.verificationNote ? (
         <div className="receipt-badges">
           {draft.ragMode ? (
-            <span className="pill pill--accent">
-              {draft.ragMode === "hybrid" ? "Hybrid RAG" : "FTS5 RAG"} · {draft.ragCitations.length} chunks
+            <span className="pill pill--accent" title={`${draft.ragMode === "hybrid" ? "Hybrid RAG" : "FTS5 RAG"} · ${draft.ragCitations.length} chunks`}>
+              Using {draft.ragCitations.length} passage{draft.ragCitations.length === 1 ? "" : "s"} from your files
             </span>
           ) : null}
           {draft.palCalls.map((c, i) => (
-            <span key={i} className="pill pill--ok">
-              PAL {c.tool} ({c.durationMs} ms) ✓
+            <span key={i} className="pill pill--ok" title={`PAL ${c.tool} (${c.durationMs} ms)`}>
+              Calculated with real math ✓
             </span>
           ))}
           {draft.verificationNote ? <span className="pill pill--warn pill--wrap">{draft.verificationNote}</span> : null}
@@ -251,7 +304,9 @@ function DraftTurn({ thread, status }: { thread: ThreadState; status: EngineStat
 }
 
 export function Thread(props: Props) {
-  const { thread, status, blockedReason } = props;
+  const { thread, status } = props;
+  // A queueable block (setup in progress) doesn't stop chat sends; it still blocks delegating.
+  const blockedReason = props.canQueueWhileBlocked && props.mode === "chat" ? null : props.blockedReason;
   const scrollRef = useRef<HTMLDivElement>(null);
   const [pinned, setPinned] = useState(true);
   const [text, setText] = useState("");
@@ -345,7 +400,9 @@ export function Thread(props: Props) {
           {ledger && ledger.compactedCount > 0 ? (
             <details className="receipt">
               <summary>
-                <span>Pinned episodic memory · {ledger.compactedCount} older turns compacted</span>
+                <span title={`Pinned episodic memory · ${ledger.compactedCount} older turns compacted`}>
+                  Summary of earlier messages ({ledger.compactedCount})
+                </span>
               </summary>
               <div className="receipt__body">
                 {ledger.goal ? <div><strong>Goal:</strong> {ledger.goal}</div> : null}
@@ -394,11 +451,11 @@ export function Thread(props: Props) {
             Jump to latest ↓
           </button>
         ) : null}
-        {blockedReason ? (
+        {props.blockedReason ? (
           <div className="notice" role="status" style={{ maxInlineSize: "var(--measure)", marginInline: "auto", marginBlockEnd: "var(--s-2)" }}>
-            <p>{blockedReason}</p>
+            <p>{props.blockedReason}</p>
             <button type="button" className="btn" onClick={props.onOpenEngines}>
-              Open engines
+              {props.blockedActionLabel ?? "Set up"}
             </button>
           </div>
         ) : null}
@@ -407,7 +464,7 @@ export function Thread(props: Props) {
             <div className="attachment-bar">
               <span className="pill pill--accent">
                 📄 {attachment.name} · {(attachment.content.length / 1024).toFixed(1)} KB
-                {attachment.content.length > 18_000 ? " (Divide-and-Conquer chunking active)" : ""}
+                {attachment.content.length > 18_000 ? " (large file, read in parts)" : ""}
               </span>
               <button type="button" className="btn btn--quiet" onClick={() => setAttachment(null)} aria-label="Remove attached file">
                 ✕
@@ -422,7 +479,7 @@ export function Thread(props: Props) {
             ref={inputRef}
             rows={1}
             value={text}
-            placeholder={props.mode === "delegate" ? "Describe a task for the model to plan and carry out in the workspace" : "Message the model (math & data auto-verify via local PAL)"}
+            placeholder={props.mode === "delegate" ? "Describe a task for the model to plan and carry out in the workspace" : "Ask anything — math is double-checked on your PC"}
             onChange={(e) => {
               setText(e.target.value);
               autosize();
@@ -453,6 +510,9 @@ export function Thread(props: Props) {
                       </option>
                     ))}
                   </select>
+                  <button type="button" className="btn btn--quiet" onClick={props.onOpenWorkspaces}>
+                    Manage folders…
+                  </button>
                 </>
               ) : (
                 <button type="button" className="btn btn--quiet" onClick={props.onOpenWorkspaces}>
@@ -461,7 +521,7 @@ export function Thread(props: Props) {
               )
             ) : (
               <>
-                <div className="mode-switch" role="group" aria-label="Cognitive effort">
+                <div className="mode-switch" role="group" aria-label="Thinking">
                   {EFFORT_OPTIONS.map((opt) => (
                     <button
                       key={opt.id}
@@ -475,13 +535,13 @@ export function Thread(props: Props) {
                   ))}
                 </div>
                 {props.workspaces.length > 0 ? (
-                  <label className="toggle" title="Ground replies in the selected workspace's indexed chunks (FTS5 BM25 + Vector RRF)">
+                  <label className="toggle" title="Answer using files from the selected project folder (RAG: FTS5 BM25 + vector RRF)">
                     <input
                       type="checkbox"
                       checked={props.groundInWorkspace}
                       onChange={(e) => props.onGroundInWorkspaceChange(e.target.checked)}
                     />
-                    RAG
+                    Use my folder
                   </label>
                 ) : null}
                 {props.groundInWorkspace && props.workspaces.length > 0 ? (
@@ -508,7 +568,7 @@ export function Thread(props: Props) {
                   type="button"
                   className="btn btn--quiet"
                   onClick={() => fileInputRef.current?.click()}
-                  title="Attach a text, code, log or CSV file (uses Divide-and-Conquer extraction on large files)"
+                  title="Attach a text, code, log or CSV file (large files are read in parts)"
                 >
                   Attach
                 </button>

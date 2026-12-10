@@ -24,10 +24,10 @@ interface Props {
 const TASK_LIST: readonly IntelTaskCategory[] = IntelTaskCategory.options;
 
 const TIER_LABEL = {
-  official_release: "Official Maintainer",
-  verified_benchmark: "Verified Benchmark",
-  lab_registry: "Verified Lab Registry",
-  research_primary: "Primary Research",
+  official_release: "Official release",
+  verified_benchmark: "Verified ranking",
+  lab_registry: "Verified AI lab",
+  research_primary: "Research paper",
 } as const;
 
 export function IntelRadarSheet({ open, autoScanOnOpen = true, status, engines, onPullOllamaModel, onClose }: Props) {
@@ -149,10 +149,16 @@ export function IntelRadarSheet({ open, autoScanOnOpen = true, status, engines, 
     <dialog ref={ref} className="sheet sheet--wide" aria-labelledby="intel-radar-title">
       <header className="sheet__head">
         <div>
-          <div className="ledger__eyebrow">DETERMINISTIC APP-DIRECT RESEARCH · ZERO LOCAL LLM HALLUCINATION</div>
           <h2 id="intel-radar-title" className="sheet__title">
-            Local AI Intelligence &amp; Best-Model Radar
+            AI News &amp; Best Models
           </h2>
+          <p
+            className="panel-card__meta"
+            style={{ margin: "var(--s-1) 0 0" }}
+            title="Deterministic app-side research: Clockwork fetches the sources itself over read-only HTTPS; your local model is not used, so nothing here is hallucinated."
+          >
+            Checks official release pages and leaderboards on the internet. Your chats are never sent.
+          </p>
         </div>
         <button type="button" className="btn btn--quiet icon-btn" aria-label="Close" onClick={onClose}>
           ✕
@@ -164,14 +170,19 @@ export function IntelRadarSheet({ open, autoScanOnOpen = true, status, engines, 
         <section className="hw-card" aria-label="Scan controls">
           <div className="hw-card__row">
             <div>
-              <strong>Find the newest local AI breakthroughs &amp; best open-weight model for any task</strong>
-              <p className="panel-card__meta" style={{ marginBlockStart: 4 }}>
-                Clockwork itself (not your local LLM) queries official <code>llama.cpp</code>, <code>Ollama</code> &amp;{" "}
-                <code>vLLM</code> releases, Hugging Face Verified Labs, Aider’s coding leaderboard, and arXiv—then checks VRAM fit against{" "}
-                {detectedVramGb ? `your ${detectedVramGb} GB GPU` : "your workstation"}.
+              <strong>Find the latest AI news and the best free model for what you want to do</strong>
+              <p
+                className="panel-card__meta"
+                style={{ marginBlockStart: 4 }}
+                title="Sources: official llama.cpp, Ollama and vLLM releases, Hugging Face Verified Labs, Aider's coding leaderboard and arXiv. VRAM fit is checked against your GPU."
+              >
+                Clockwork looks this up itself (your AI model isn&apos;t used) and checks which models fit{" "}
+                {detectedVramGb ? `your graphics card (${detectedVramGb} GB)` : "your computer"}.
               </p>
             </div>
-            <span className="pill pill--accent">0 Local Tokens · Read-Only HTTPS</span>
+            <span className="pill pill--accent" title="0 local tokens · read-only HTTPS">
+              Doesn&apos;t use your model · read-only
+            </span>
           </div>
 
           {/* 8 Task Category Pills */}
@@ -193,28 +204,31 @@ export function IntelRadarSheet({ open, autoScanOnOpen = true, status, engines, 
           <form className="intel-search-bar" onSubmit={onSubmitForm}>
             <input
               type="text"
-              placeholder='Optional specific Task X (e.g. "Rust refactoring", "SQL analytics", "German translation", "PDF OCR")…'
+              placeholder='Optional: what do you want to use it for? e.g. "German translation"'
               value={customQuery}
               onChange={(e) => setCustomQuery(e.target.value)}
               maxLength={120}
-              aria-label="Specific task or topic X"
+              aria-label="What do you want to use it for? (optional)"
             />
             <button type="submit" className="btn btn--primary" disabled={scanning}>
-              {scanning ? "Scanning Trusted Sources…" : report ? "↻ Scan Trusted Sources Now" : "Scan Trusted Sources"}
+              {scanning ? "Checking sources…" : report ? "↻ Check again" : "Check now"}
             </button>
           </form>
 
           <div className="panel-card__meta" style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "var(--s-2)" }}>
             <span>
-              <strong>{taskMeta.label}:</strong> {taskMeta.subtitle} <span className="num">({taskMeta.benchmarks})</span>
+              <strong>{taskMeta.label}:</strong> {taskMeta.subtitle}{" "}
+              <span className="num" title="Benchmarks used for this ranking">
+                ({taskMeta.benchmarks})
+              </span>
             </span>
             {report ? (
               <span className="num">
-                Last scanned {formatRelative(report.scannedAt)}
-                {report.customQuery ? ` · query: “${report.customQuery}”` : ""}
+                Last checked {formatRelative(report.scannedAt)}
+                {report.customQuery ? ` · for: “${report.customQuery}”` : ""}
               </span>
             ) : loadingCached ? (
-              <span>Checking cached snapshot…</span>
+              <span>Loading the last results…</span>
             ) : null}
           </div>
         </section>
@@ -230,20 +244,22 @@ export function IntelRadarSheet({ open, autoScanOnOpen = true, status, engines, 
 
         {!report && scanning ? (
           <section className="panel-card" role="status" aria-busy="true" style={{ textAlign: "center", paddingBlock: "var(--s-8)" }}>
-            <div className="panel-card__big">Scanning 9 trusted sources…</div>
-            <p className="panel-card__meta">Engine releases, benchmark leaderboards and verified-lab checkpoints.</p>
+            <div className="panel-card__big">Checking 9 trusted sources…</div>
+            <p className="panel-card__meta" title="Engine releases, benchmark leaderboards and verified-lab checkpoints.">
+              Official release pages, model rankings and new models from well-known AI labs.
+            </p>
           </section>
         ) : null}
 
         {!report && !scanning ? (
           <section className="panel-card" style={{ textAlign: "center", paddingBlock: "var(--s-8)" }}>
-            <div className="panel-card__big">Ready to scan 9 reputable primary sources</div>
+            <div className="panel-card__big">Ready to check 9 trusted sources</div>
             <p className="panel-card__meta" style={{ maxInlineSize: "58ch", marginInline: "auto" }}>
-              Clockwork makes zero background network requests on startup. Click <strong>Scan Trusted Sources</strong> above to fetch the latest engine releases, benchmark leaderboards, and verified-lab checkpoints on demand.
+              Clockwork only goes online when you ask it to. Click <strong>Check now</strong> to get the latest AI news and model rankings.
             </p>
             <div style={{ justifySelf: "center", marginBlockStart: "var(--s-2)" }}>
               <button type="button" className="btn" onClick={() => void runScan(task, customQuery)}>
-                Scan Trusted Sources Now
+                Check now
               </button>
             </div>
           </section>
@@ -255,11 +271,13 @@ export function IntelRadarSheet({ open, autoScanOnOpen = true, status, engines, 
             <section style={{ display: "grid", gap: "var(--s-3)" }} aria-labelledby="intel-best-models">
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", flexWrap: "wrap", gap: "var(--s-2)" }}>
                 <h3 id="intel-best-models" style={{ margin: 0, fontSize: "var(--fs-title)" }}>
-                  Best Open-Weight Models Right Now — {INTEL_TASK_LABELS[report.task].label}
+                  Best free models right now — {INTEL_TASK_LABELS[report.task].label}
                   {report.customQuery ? ` (“${report.customQuery}”)` : ""}
                 </h3>
                 {report.detectedVramGb ? (
-                  <span className="pill">Fitted to {report.detectedVramGb} GB VRAM</span>
+                  <span className="pill" title={`Fitted to ${report.detectedVramGb} GB VRAM`}>
+                    Sized for your {report.detectedVramGb} GB graphics card
+                  </span>
                 ) : null}
               </div>
 
@@ -293,13 +311,17 @@ export function IntelRadarSheet({ open, autoScanOnOpen = true, status, engines, 
                         </div>
                         <div style={{ display: "flex", gap: "var(--s-1)", flexWrap: "wrap" }}>
                           {rec.isLiveDiscovered ? (
-                            <span className="pill pill--accent">Live Spotted</span>
+                            <span className="pill pill--accent" title="Live-discovered in this check">
+                              New
+                            </span>
                           ) : (
-                            <span className="pill">Verified Leader</span>
+                            <span className="pill" title="Verified benchmark leader">
+                              Proven leader
+                            </span>
                           )}
                           {rec.vramRequiredGb !== null ? (
-                            <span className={rec.fitsDetectedGpu ? "pill pill--ok" : "pill pill--warn"}>
-                              {rec.fitsDetectedGpu ? `Fits (~${rec.vramRequiredGb} GB)` : `~${rec.vramRequiredGb} GB VRAM`}
+                            <span className={rec.fitsDetectedGpu ? "pill pill--ok" : "pill pill--warn"} title={`Needs about ${rec.vramRequiredGb} GB of VRAM`}>
+                              {rec.fitsDetectedGpu ? `Fits your PC (~${rec.vramRequiredGb} GB)` : `Too big? Needs ~${rec.vramRequiredGb} GB`}
                             </span>
                           ) : null}
                         </div>
@@ -326,7 +348,7 @@ export function IntelRadarSheet({ open, autoScanOnOpen = true, status, engines, 
                               onPullOllamaModel(rec.ollamaTag!);
                             }}
                           >
-                            {pullingTag === rec.ollamaTag ? "Queued ↓" : `↓ Pull ${rec.ollamaTag}`}
+                            {pullingTag === rec.ollamaTag ? "Queued ↓" : "↓ Download"}
                           </button>
                         ) : rec.ollamaTag ? (
                           <code style={{ fontSize: 11.5, overflowWrap: "anywhere", minInlineSize: 0 }}>ollama pull {rec.ollamaTag}</code>
@@ -343,17 +365,17 @@ export function IntelRadarSheet({ open, autoScanOnOpen = true, status, engines, 
               <section style={{ display: "grid", gap: "var(--s-2)" }} aria-labelledby="intel-lb-title">
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", flexWrap: "wrap" }}>
                   <h3 id="intel-lb-title" style={{ margin: 0, fontSize: 16 }}>
-                    Live Empirical Coding Benchmark (Aider Polyglot Leaderboard)
+                    <span title="Aider Polyglot leaderboard">Coding ranking</span>
                   </h3>
-                  <span className="panel-card__meta">Open-weight leaders vs. proprietary cloud ceiling</span>
+                  <span className="panel-card__meta">Free models compared with the best paid cloud models</span>
                 </div>
                 <div className="intel-lb">
                   {report.leaderboard.slice(0, 8).map((entry) => {
                     const href = safeHref(entry.url);
                     return (
                       <div key={`${entry.model}-${entry.score}`} className="intel-lb__row" data-open={entry.openWeight ? "true" : "false"}>
-                        <span className={entry.openWeight ? "pill pill--ok" : "pill"}>
-                          {entry.openWeight ? "Open-Weight" : "Closed / API"}
+                        <span className={entry.openWeight ? "pill pill--ok" : "pill"} title={entry.openWeight ? "Open-weight model" : "Closed model, API only"}>
+                          {entry.openWeight ? "Free to download" : "Paid cloud only"}
                         </span>
                         <strong className="intel-lb__model">
                           {href ? (
@@ -377,7 +399,7 @@ export function IntelRadarSheet({ open, autoScanOnOpen = true, status, engines, 
             <section style={{ display: "grid", gap: "var(--s-3)" }} aria-labelledby="intel-news-title">
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "var(--s-2)" }}>
                 <h3 id="intel-news-title" style={{ margin: 0, fontSize: "var(--fs-title)" }}>
-                  Newest Local AI Developments ({filteredNews.length})
+                  Latest news ({filteredNews.length})
                 </h3>
                 <div className="mode-switch" role="group" aria-label="Filter developments">
                   <button type="button" aria-pressed={newsFilter === "all"} onClick={() => setNewsFilter("all")}>
@@ -399,7 +421,7 @@ export function IntelRadarSheet({ open, autoScanOnOpen = true, status, engines, 
               </div>
 
               {filteredNews.length === 0 ? (
-                <p className="panel-card__meta">No items in this category from the latest scan.</p>
+                <p className="panel-card__meta">Nothing in this category from the last check.</p>
               ) : (
                 <div className="intel-news-list">
                   {filteredNews.map((item) => {
@@ -433,7 +455,9 @@ export function IntelRadarSheet({ open, autoScanOnOpen = true, status, engines, 
 
             {/* Section 4: Glass-Box Trusted Sources Provenance Audit */}
             <footer className="intel-sources" aria-label="Trusted sources queried">
-              <div className="ledger__eyebrow">TRUSTED PRIMARY SOURCES AUDITED</div>
+              <div className="ledger__eyebrow" title="Trusted primary sources audited">
+                Sources checked
+              </div>
               <div className="intel-sources__badges">
                 {report.sources.map((src) => {
                   const href = safeHref(src.url);

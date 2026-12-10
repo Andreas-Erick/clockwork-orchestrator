@@ -99,11 +99,11 @@ export function WorkspacesSheet({ open, workspaces, onClose, onChanged }: Props)
     try {
       const res = await api.indexWorkspace(w.id);
       setIndexNotice(
-        `Indexed ${res.chunksIndexed} contextual chunks across ${res.filesIndexed} files (${res.embedded ? "Hybrid FTS5 BM25 + Dense Vector RRF" : "Zero-VRAM SQLite FTS5 BM25"}).`,
+        `Ready to search: ${res.chunksIndexed} passages from ${res.filesIndexed} files${res.embedded ? " (word and meaning search)" : " (word search)"}.`,
       );
       onChanged();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Couldn't index workspace.");
+      setError(err instanceof ApiError ? err.message : "Couldn't prepare this folder for search.");
     } finally {
       setIndexingId(null);
     }
@@ -117,7 +117,7 @@ export function WorkspacesSheet({ open, workspaces, onClose, onChanged }: Props)
       setInstincts((prev) => [res.instinct, ...prev.filter((x) => x.id !== res.instinct.id)]);
       setNewRule("");
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Couldn't save workspace instinct.");
+      setError(err instanceof ApiError ? err.message : "Couldn't save that rule.");
     }
   };
 
@@ -145,7 +145,7 @@ export function WorkspacesSheet({ open, workspaces, onClose, onChanged }: Props)
       setMcpName("");
       setMcpTarget("");
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Couldn't add MCP server.");
+      setError(err instanceof ApiError ? err.message : "Couldn't add that tool server.");
     }
   };
 
@@ -163,13 +163,21 @@ export function WorkspacesSheet({ open, workspaces, onClose, onChanged }: Props)
       {open ? (
         <div className="panel">
           <div className="panel__head">
-            <h2 id="ws-title">Workspaces, Hybrid RAG &amp; MCP Tools</h2>
+            <div>
+              <h2 id="ws-title">Project folders</h2>
+              <p style={{ margin: "var(--s-1) 0 0", fontSize: "var(--fs-small)", color: "var(--ink-2)" }}>
+                Folders the AI may read and (with your approval) change. Everything stays on this PC.
+              </p>
+            </div>
             <button type="button" className="btn btn--quiet" onClick={onClose}>
               Close
             </button>
           </div>
-          <p style={{ margin: 0, color: "var(--ink-2)", fontSize: "var(--fs-small)" }}>
-            Delegated runs and RAG chat operate strictly inside these folders. Index a folder to enable 5-stage SQLite Hybrid RAG in Chat.
+          <p
+            style={{ margin: 0, color: "var(--ink-2)", fontSize: "var(--fs-small)" }}
+            title="Prepare for search builds a local SQLite hybrid RAG index (FTS5 BM25, plus embedding vectors when available) used by chat."
+          >
+            Tasks you hand off only work inside these folders. Choose <strong>Prepare for search</strong> so chat can find and quote the right files.
           </p>
 
           {error ? (
@@ -197,16 +205,16 @@ export function WorkspacesSheet({ open, workspaces, onClose, onChanged }: Props)
                   <span className="engine__addr">{w.path}</span>
                   <span className="engine__state num">
                     {w.readOnly ? "read-only · " : ""}
-                    {w.sensitive ? "sensitive · every read asks" : w.indexedChunks ? `${w.indexedChunks} RAG chunks` : "not indexed"}
+                    {w.sensitive ? "sensitive · every read asks" : w.indexedChunks ? `Searchable: ${w.indexedChunks} passages` : "not searchable yet"}
                   </span>
                   <button
                     type="button"
                     className="btn"
                     disabled={indexingId !== null || w.sensitive}
-                    title={w.sensitive ? "Sensitive folders are never indexed, so each file read stays behind your approval." : undefined}
+                    title={w.sensitive ? "Sensitive folders are never indexed, so each file read stays behind your approval." : "Builds the local search index (RAG) for this folder."}
                     onClick={() => void indexWs(w)}
                   >
-                    {indexingId === w.id ? "Indexing…" : w.indexedChunks ? "Re-index RAG" : "Index RAG"}
+                    {indexingId === w.id ? "Preparing…" : w.indexedChunks ? "Update search" : "Prepare for search"}
                   </button>
                   <button
                     type="button"
@@ -248,18 +256,21 @@ export function WorkspacesSheet({ open, workspaces, onClose, onChanged }: Props)
             </div>
             <label className="toggle" style={{ paddingInline: 0 }}>
               <input type="checkbox" checked={readOnly} onChange={(e) => setReadOnly(e.target.checked)} />
-              Read-only (the model can look and answer via RAG, but never change anything)
+              Read-only (the AI can look and answer questions, but never change anything)
             </label>
             <label className="toggle" style={{ paddingInline: 0 }}>
               <input type="checkbox" checked={sensitive} onChange={(e) => setSensitive(e.target.checked)} />
-              Sensitive (ask me before every file read too, and never index it for chat)
+              Sensitive (ask me before every file read too, and never make it searchable in chat)
             </label>
           </form>
 
           {workspaces.length > 0 ? (
             <details className="receipt">
               <summary>
-                <span>Workspace Instincts (PCO dynamically routes top 4 rules per run)</span>
+                <span title="Workspace Instincts: the top 4 relevant rules are routed into each run.">Saved rules</span>
+                <span style={{ color: "var(--ink-2)", fontSize: "var(--fs-small)", marginInlineStart: "var(--s-2)" }}>
+                  Rules the AI follows on future tasks in this folder
+                </span>
               </summary>
               <div className="receipt__body">
                 {workspaces.length > 1 ? (
@@ -284,7 +295,7 @@ export function WorkspacesSheet({ open, workspaces, onClose, onChanged }: Props)
                 </form>
                 {instincts.length === 0 ? (
                   <p style={{ margin: 0, color: "var(--ink-2)" }}>
-                    No instincts stored yet. Rules added here—or saved when you edit or deny an approval gate—are routed automatically into future tasks.
+                    No saved rules yet. Rules you add here, or save when you edit or deny an approval, are applied automatically to future tasks.
                   </p>
                 ) : (
                   <ul className="receipt__citations">
@@ -306,19 +317,26 @@ export function WorkspacesSheet({ open, workspaces, onClose, onChanged }: Props)
 
           <details className="receipt">
             <summary>
-              <span>MCP Tool Servers ({mcpServers.length} configured · automatic &gt;12-tool router active)</span>
+              <span title="MCP tool servers. With more than 12 tools, Clockwork automatically routes only the relevant ones to the model.">
+                Extra tools (advanced) · {mcpServers.length} added
+              </span>
+              <span style={{ color: "var(--ink-2)", fontSize: "var(--fs-small)", marginInlineStart: "var(--s-2)" }}>Model Context Protocol servers</span>
             </summary>
             <div className="receipt__body">
+              <p style={{ margin: 0, color: "var(--ink-2)", fontSize: "var(--fs-small)" }}>
+                Connect other programs that give the AI new abilities (for example a database or a browser). Only add tools you trust.
+              </p>
               <form onSubmit={(e) => void addMcp(e)} style={{ display: "flex", gap: "var(--s-2)", flexWrap: "wrap" }}>
                 <input
-                  placeholder="Server name"
+                  placeholder="Tool name"
+                  aria-label="Tool name"
                   value={mcpName}
                   onChange={(e) => setMcpName(e.target.value)}
                   style={{ inlineSize: "140px", background: "var(--bg-well)", border: "1px solid var(--hairline-strong)", borderRadius: "var(--r-sm)", padding: "6px 10px" }}
                 />
-                <select value={mcpTransport} onChange={(e) => setMcpTransport(e.target.value as "stdio" | "http")}>
-                  <option value="stdio">stdio</option>
-                  <option value="http">Streamable HTTP</option>
+                <select aria-label="How to connect" title="stdio starts a local program; Streamable HTTP connects to a URL." value={mcpTransport} onChange={(e) => setMcpTransport(e.target.value as "stdio" | "http")}>
+                  <option value="stdio">Run a program (stdio)</option>
+                  <option value="http">Connect to a URL (HTTP)</option>
                 </select>
                 <input
                   placeholder={mcpTransport === "http" ? "http://127.0.0.1:8900/mcp" : "node C:\\tools\\mcp-server.js"}
@@ -327,7 +345,7 @@ export function WorkspacesSheet({ open, workspaces, onClose, onChanged }: Props)
                   style={{ flex: 1, minInlineSize: "200px", background: "var(--bg-well)", border: "1px solid var(--hairline-strong)", borderRadius: "var(--r-sm)", padding: "6px 10px" }}
                 />
                 <button type="submit" className="btn" disabled={!mcpName.trim() || !mcpTarget.trim()}>
-                  Add MCP
+                  Add tool
                 </button>
               </form>
               {mcpServers.length > 0 ? (
@@ -345,7 +363,7 @@ export function WorkspacesSheet({ open, workspaces, onClose, onChanged }: Props)
                 </ul>
               ) : (
                 <p style={{ margin: 0, color: "var(--ink-2)" }}>
-                  External MCP tool calls pass through the exact same human approval gate as local mutating tools.
+                  Extra tools ask for your approval before they run, just like file changes do.
                 </p>
               )}
             </div>

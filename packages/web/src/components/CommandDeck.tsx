@@ -33,7 +33,14 @@ interface Props {
   readonly open: boolean;
   readonly initialQuery: string;
   /** Show only one group (e.g. the model picker), with its own label. */
-  readonly scope?: { readonly group: string; readonly label: string } | undefined;
+  readonly scope?:
+    | {
+        readonly group: string;
+        readonly label: string;
+        /** What to offer when the group has nothing in it at all (e.g. no models installed yet). */
+        readonly empty?: { readonly message: string; readonly actionLabel: string; readonly run: () => void } | undefined;
+      }
+    | undefined;
   readonly commands: readonly Command[];
   readonly onClose: () => void;
 }
@@ -101,7 +108,27 @@ export function CommandDeck({ open, initialQuery, scope, commands, onClose }: Pr
             onKeyDown={onKeyDown}
           />
           <ul id="deck-list" role="listbox" className="deck__list" ref={listRef} aria-label="Results">
-            {results.length === 0 ? <li className="deck__empty">Nothing matches “{query}”.</li> : null}
+            {results.length === 0 ? (
+              scope?.empty && query.trim() === "" ? (
+                <li className="deck__empty">
+                  {scope.empty.message}{" "}
+                  <button
+                    type="button"
+                    className="btn btn--primary"
+                    onClick={() => {
+                      onClose();
+                      scope.empty?.run();
+                    }}
+                  >
+                    {scope.empty.actionLabel}
+                  </button>
+                </li>
+              ) : query.trim() === "" ? (
+                <li className="deck__empty">Nothing here yet.</li>
+              ) : (
+                <li className="deck__empty">Nothing matches “{query}”.</li>
+              )
+            ) : null}
             {results.map((cmd, i) => {
               const header = !scope && query.trim() === "" && cmd.group !== lastGroup ? cmd.group : null;
               lastGroup = cmd.group;

@@ -16,6 +16,7 @@ import { estimateLoadMs, isTerminalTask, pickFastModel, pickMainModel } from "@c
 import { ApiError, api, subscribeDownloads, subscribeEngineStatus } from "../api/client.ts";
 import { desktop } from "../desktop-bridge.ts";
 import { formatBytes, formatSeconds, modKey } from "../lib/format.ts";
+import { pullTarget, recommendModel, setupStage, type CatalogRec } from "../lib/onboarding.ts";
 import { LayoutMode, THEME_LABELS, ThemeId, usePrefs, type AtelierFrameMode } from "../state/prefs.ts";
 import { useTaskView } from "../state/useTaskView.ts";
 import { useThread } from "../state/useThread.ts";
@@ -35,7 +36,7 @@ const LAYOUT_CYCLE: readonly LayoutMode[] = ["desk", "split", "atelier"];
 
 type Overlay =
   | { kind: "none" }
-  | { kind: "deck"; query: string; scope?: { group: string; label: string } }
+  | { kind: "deck"; query: string; scope?: { group: string; label: string; empty?: { message: string; actionLabel: string; run: () => void } } }
   | { kind: "history" }
   | { kind: "engines" }
   | { kind: "workspaces" }
@@ -144,6 +145,8 @@ export function Desk() {
           finishedDownloads.current.add(d.id);
           void rescan(false);
           if (document.hidden) desktop?.notify("Model downloaded", `${d.model} is ready to use.`);
+          // Also confirm inside the app: with the window open, the model otherwise just appears silently.
+          setToast({ id: Date.now(), message: `${d.model} is downloaded and ready. Say hi!` });
         }
       }
     });
@@ -212,14 +215,46 @@ export function Desk() {
 
   const selectModel = useCallback((provider: ProviderId, model: string) => setPrefs({ provider, model }), [setPrefs]);
 
+  const stage = setupStage(engines, available.length, downloads);
+  const activeDownload = downloads.find((d) => d.finishedAt === null) ?? null;
   const blockedReason =
-    engines === null
-      ? null
-      : available.length === 0
-        ? engines.some((e) => e.reachable)
-          ? "Your engine has no generative models yet. Install one from the catalog, then rescan."
-          : "No engine is running. Start Ollama, LM Studio, llama.cpp or vLLM, then rescan."
-        : null;
+    stage === "no_engine"
+      ? "Almost ready: the free AI engine (Ollama) isn't running yet. You can type now; your message sends once setup is done."
+      : stage === "no_model"
+        ? "Almost ready: download an AI model to start chatting (one time, a few GB)."
+        : stage === "downloading"
+          ? `Downloading ${activeDownload?.model ?? "your model"}… you can type now; your message sends when it's ready.`
+          : null;
+
+  // ---------- first run ----------
+  const [catalog, setCatalog] = useState<CatalogRec[]>([]);
+  const [setupError, setSetupError] = useState<string | null>(null);
+  useEffect(() => {
+    if (stage === "ready" || stage === "checking") return;
+    void api
+      .catalog()
+      .then((res) => setCatalog(res.items))
+      .catch(() => undefined);
+  }, [stage, status?.gpu?.totalMb]);
+  const recommended = useMemo(() => recommendModel(catalog, (status?.gpu ?? null) !== null), [catalog, status?.gpu]);
+  // While no engine answers, look again every 5 s so installing Ollama "just works" without a Rescan click.
+  useEffect(() => {
+    if (stage !== "no_engine") return;
+    const id = window.setInterval(() => {
+      if (!document.hidden) void rescan(false);
+    }, 5_000);
+    return () => window.clearInterval(id);
+  }, [stage, rescan]);
+  const downloadRecommended = useCallback(async () => {
+    const target = pullTarget(engines);
+    if (!recommended || !target) return;
+    setSetupError(null);
+    try {
+      await api.startDownload(target.id, recommended.entry.id);
+    } catch (err) {
+      setSetupError(err instanceof ApiError ? err.message : "Couldn't start the download. Check your internet connection and try again.");
+    }
+  }, [engines, recommended]);
 
   // ---------- thread ----------
   const onConversationCreated = useCallback((c: Conversation) => {
@@ -240,9 +275,16 @@ export function Desk() {
 
   const { view: sharedTaskView, connected: sharedTaskConnected, setView: setSharedTaskView } = useTaskView(observedTaskId);
 
+  // A first message typed during setup waits here and sends itself once a model is ready.
+  const [queued, setQueued] = useState<string | null>(null);
   const onSend = useCallback(
     async (content: string, attachment?: ChatAttachment) => {
-      if (!selection) return false;
+      if (!selection) {
+        if (stage === "ready" || stage === "checking" || attachment) return false;
+        setQueued(content);
+        setToast({ id: Date.now(), message: "Got it. Your message will send as soon as a model is ready." });
+        return true;
+      }
       const ok = await send(content, {
         provider: selection.provider,
         model: selection.model,
@@ -254,8 +296,13 @@ export function Desk() {
       if (document.hidden) desktop?.notify("Reply ready", content.slice(0, 80));
       return ok;
     },
-    [selection, send, prefs.effort, prefs.verifyCode, prefs.groundInWorkspace, workspaceId],
+    [selection, send, prefs.effort, prefs.verifyCode, prefs.groundInWorkspace, workspaceId, stage],
   );
+  useEffect(() => {
+    if (queued === null || !selection) return;
+    setQueued(null);
+    void onSend(queued);
+  }, [queued, selection, onSend]);
 
   const onDelegate = useCallback(
     async (goal: string) => {
@@ -360,6 +407,33 @@ export function Desk() {
   }, [overlay.kind, thread.draft, stop, runs, prefs.layout, setPrefs]);
 
   const close = useCallback(() => setOverlay({ kind: "none" }), []);
+  /** Models & engines, scrolled to the model list (not the advanced "download by name" field). */
+  const openCatalog = useCallback(() => {
+    setOverlay({ kind: "engines" });
+    requestAnimationFrame(() => {
+      const list = document.getElementById("model-catalog");
+      if (list instanceof HTMLDetailsElement) list.open = true;
+      list?.scrollIntoView({ block: "start" });
+    });
+  }, []);
+  const chooseModel = useCallback(
+    () =>
+      setOverlay({
+        kind: "deck",
+        query: "",
+        scope: {
+          group: "Models",
+          label: "Choose a model",
+          empty: { message: "No AI models installed yet.", actionLabel: "Get a model", run: openCatalog },
+        },
+      }),
+    [openCatalog],
+  );
+  const openTasks = useCallback(() => {
+    const latest = runs.find((r) => !isTerminalTask(r.state)) ?? runs[0];
+    if (latest) setActiveRunId(latest.id);
+    else setMode("delegate");
+  }, [runs]);
 
   // ---------- command registry ----------
   const commands = useMemo<Command[]>(() => {
@@ -369,7 +443,7 @@ export function Desk() {
       {
         id: "atelier-split",
         group: "Actions",
-        title: "View: Split Desk + 3D Clockwork Atelier Floor",
+        title: "View: chat + 3D office",
         meta: `${modKey}+Shift+3`,
         keywords: "3d office floor agents split spatial studio",
         run: () => setPrefs({ layout: "split" }),
@@ -377,7 +451,7 @@ export function Desk() {
       {
         id: "atelier-full",
         group: "Actions",
-        title: "View: Fullscreen 3D Clockwork Atelier & Ops Floor",
+        title: "View: 3D office, full screen",
         keywords: "3d office floor agents fullscreen spatial studio",
         run: () => setPrefs({ layout: "atelier" }),
       },
@@ -386,7 +460,7 @@ export function Desk() {
             {
               id: "atelier-desk",
               group: "Actions",
-              title: "View: Standard 2D Dispatch Desk",
+              title: "View: chat only",
               keywords: "2d classic desk close 3d",
               run: () => setPrefs({ layout: "desk" }),
             },
@@ -395,43 +469,40 @@ export function Desk() {
       {
         id: "intel-radar",
         group: "Actions",
-        title: "Scan Trusted Sources: Local AI News & Best Models by Task…",
+        title: "AI news & best models for your PC (online)…",
         meta: `${modKey}+Shift+I`,
         keywords: "news radar best model leaderboard coding reasoning arxiv huggingface ollama",
         run: () => setOverlay({ kind: "intel" }),
       },
-      { id: "lab", group: "Actions", title: "Open Local Intelligence Lab (A/B Benchmark)…", meta: `${modKey}+Shift+L`, keywords: "benchmark test proof compound raw", run: () => setOverlay({ kind: "lab" }) },
-      { id: "history", group: "Actions", title: "Show conversations", meta: `${modKey}+B`, run: () => setOverlay({ kind: "history" }) },
-      { id: "engines", group: "Actions", title: "Engines, VRAM budget & catalog…", keywords: "ollama lm studio llama vllm settings", run: () => setOverlay({ kind: "engines" }) },
-      { id: "delegate", group: "Actions", title: mode === "chat" ? "Delegate a task…" : "Back to chat", meta: `${modKey}+Shift+D`, keywords: "plan run agent", run: () => setMode(mode === "chat" ? "delegate" : "chat") },
+      { id: "lab", group: "Actions", title: "Test my model (with vs without Clockwork)…", meta: `${modKey}+Shift+L`, keywords: "benchmark test proof compound raw", run: () => setOverlay({ kind: "lab" }) },
+      { id: "history", group: "Actions", title: "Your chats", keywords: "history conversations old find", meta: `${modKey}+B`, run: () => setOverlay({ kind: "history" }) },
+      { id: "engines", group: "Actions", title: "Models & engines (download, start, memory)…", keywords: "ollama lm studio llama vllm settings engines vram catalog", run: () => setOverlay({ kind: "engines" }) },
+      { id: "delegate", group: "Actions", title: mode === "chat" ? "Give the AI a task in a folder…" : "Back to chat", meta: `${modKey}+Shift+D`, keywords: "plan run agent", run: () => setMode(mode === "chat" ? "delegate" : "chat") },
       ...(engines ?? []).filter((e) => !e.reachable && e.canStart).map((e) => ({ id: `start-${e.id}`, group: "Actions", title: `Start ${e.label}`, keywords: "run launch engine", run: () => void startEngine(e.id) })),
       {
         id: "shield",
         group: "Actions",
-        title: "Enable Smooth Desktop Shield (BelowNormal runner priority)",
-        keywords: "stutter lag priority affinity windows",
+        title: "Keep my PC smooth while the AI works",
+        keywords: "stutter lag priority affinity windows shield belownormal",
         run: () => {
           void api
             .applyCoTenancyShield()
             .then((r) => setToast({ id: Date.now(), message: r.message }))
-            .catch(() => setToast({ id: Date.now(), message: "Couldn't apply co-tenancy shield." }));
+            .catch(() => setToast({ id: Date.now(), message: "Couldn't lower the AI engine's priority. Try again after starting it." }));
         },
       },
       {
         id: "download",
         group: "Actions",
-        title: "Download a model from catalog…",
-        keywords: "pull install get new model ollama",
-        run: () => {
-          setOverlay({ kind: "engines" });
-          requestAnimationFrame(() => document.querySelector<HTMLInputElement>("input[id^=dl-]")?.focus());
-        },
+        title: "Download a model…",
+        keywords: "pull install get new model ollama catalog",
+        run: () => openCatalog(),
       },
-      { id: "workspaces", group: "Actions", title: "Workspaces, Hybrid RAG & MCP…", keywords: "folders delegate rag instincts mcp", run: () => setOverlay({ kind: "workspaces" }) },
+      { id: "workspaces", group: "Actions", title: "Project folders…", keywords: "folders workspaces delegate rag instincts rules mcp tools", run: () => setOverlay({ kind: "workspaces" }) },
       {
         id: "effort",
         group: "Actions",
-        title: `Cognitive effort: ${prefs.effort} → ${nextEffort}`,
+        title: `Thinking: ${prefs.effort} → ${nextEffort}`,
         keywords: "reasoning thinking instant balanced deep auto",
         run: () => setPrefs({ effort: nextEffort }),
       },
@@ -449,7 +520,7 @@ export function Desk() {
       });
     }
     for (const r of runs.slice(0, 20)) {
-      list.push({ id: `run-${r.id}`, group: "Runs", title: `Open run: ${r.goal}`, meta: r.state.replaceAll("_", " "), run: () => setActiveRunId(r.id) });
+      list.push({ id: `run-${r.id}`, group: "Tasks", title: `Open task: ${r.goal}`, meta: r.state.replaceAll("_", " "), run: () => setActiveRunId(r.id) });
     }
     for (const theme of ThemeId.options) {
       list.push({ id: `theme-${theme}`, group: "Theme", title: `Theme: ${THEME_LABELS[theme]}`, meta: prefs.theme === theme ? "current" : "", run: () => setPrefs({ theme }) });
@@ -458,7 +529,7 @@ export function Desk() {
       list.push({ id: `conv-${c.id}`, group: "Conversations", title: c.title, run: () => setConversationId(c.id) });
     }
     return list;
-  }, [engines, startEngine, available, status?.resident, selection, mainModel, fastModel, mode, runs, prefs.effort, prefs.layout, prefs.theme, conversations, hidden, newConversation, selectModel, setPrefs]);
+  }, [openCatalog, engines, startEngine, available, status?.resident, selection, mainModel, fastModel, mode, runs, prefs.effort, prefs.layout, prefs.theme, conversations, hidden, newConversation, selectModel, setPrefs]);
 
   const onToggleAtelierAutoFollow = useCallback((atelierAutoFollow: boolean) => setPrefs({ atelierAutoFollow }), [setPrefs]);
   const onAtelierFrameModeChange = useCallback((atelierFrameMode: AtelierFrameMode) => setPrefs({ atelierFrameMode }), [setPrefs]);
@@ -481,12 +552,15 @@ export function Desk() {
         warningCount={warningCount}
         layout={prefs.layout}
         onLayoutChange={(layout) => setPrefs({ layout })}
-        onOpenModels={() => setOverlay({ kind: "deck", query: "", scope: { group: "Models", label: "Choose a model" } })}
+        onOpenModels={chooseModel}
         onOpenDeck={() => setOverlay({ kind: "deck", query: "" })}
         onOpenEngines={() => setOverlay({ kind: "engines" })}
         onOpenHistory={() => setOverlay({ kind: "history" })}
         onOpenLab={() => setOverlay({ kind: "lab" })}
         onOpenIntel={() => setOverlay({ kind: "intel" })}
+        onOpenWorkspaces={() => setOverlay({ kind: "workspaces" })}
+        onOpenTasks={openTasks}
+        liveTaskCount={runs.filter((r) => !isTerminalTask(r.state)).length}
         downloads={downloads}
         onOpenApprovals={() => {
           const waiting = runs.find((r) => r.state === "awaiting_tool_approval");
@@ -506,6 +580,8 @@ export function Desk() {
             status={status}
             selectionLabel={selection ? `${selection.model}` : null}
             blockedReason={blockedReason}
+            canQueueWhileBlocked={stage === "no_model" || stage === "downloading" || stage === "no_engine"}
+            blockedActionLabel={stage === "no_model" ? "Choose a model" : stage === "downloading" ? "See progress" : "Set up"}
             effort={prefs.effort}
             onEffortChange={(effort) => setPrefs({ effort })}
             groundInWorkspace={prefs.groundInWorkspace}
@@ -513,7 +589,7 @@ export function Desk() {
             onSend={onSend}
             onStop={stop}
             onDismissError={dismissError}
-            onOpenEngines={() => setOverlay({ kind: "engines" })}
+            onOpenEngines={stage === "no_model" ? openCatalog : () => setOverlay({ kind: "engines" })}
             onRetryLoad={() => conversationId && void reload(conversationId)}
             mode={mode}
             onModeChange={setMode}
@@ -531,17 +607,26 @@ export function Desk() {
                 conversationsLoading={visibleConversations === null}
                 runs={runs}
                 blockedReason={blockedReason}
+                stage={stage}
+                engines={engines}
+                recommended={recommended}
+                activeDownload={activeDownload}
+                startingEngine={starting !== null}
+                setupError={setupError ?? scanError}
+                onStartEngine={(id) => void startEngine(id)}
+                onDownloadRecommended={() => void downloadRecommended()}
+                onSayHello={() => {
+                  setMode("chat");
+                  fill("Hi! What can you help me with?");
+                }}
                 onStarter={(starterMode, text) => {
                   setMode(starterMode);
                   fill(text);
                 }}
                 onOpenConversation={setConversationId}
                 onOpenRun={setActiveRunId}
-                onChooseModel={() => setOverlay({ kind: "deck", query: "", scope: { group: "Models", label: "Choose a model" } })}
-                onDownload={() => {
-                  setOverlay({ kind: "engines" });
-                  requestAnimationFrame(() => document.querySelector<HTMLInputElement>("input[id^=dl-]")?.focus());
-                }}
+                onChooseModel={chooseModel}
+                onDownload={openCatalog}
                 onOpenEngines={() => setOverlay({ kind: "engines" })}
                 onOpenHistory={() => setOverlay({ kind: "history" })}
                 onOpenLab={() => setOverlay({ kind: "lab" })}
@@ -565,7 +650,7 @@ export function Desk() {
           <Suspense
             fallback={
               <section className="atelier atelier--loading" aria-busy="true">
-                <p>Initializing 3D Clockwork Atelier Floor…</p>
+                <p>Loading the 3D office view…</p>
               </section>
             }
           >

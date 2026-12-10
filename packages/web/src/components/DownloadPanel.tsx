@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { ModelName, type CatalogEntry, type Download, type ProviderId } from "@co/core";
+import { ModelName, type Download, type ProviderId } from "@co/core";
 import { ApiError, api } from "../api/client.ts";
 import { formatBytes } from "../lib/format.ts";
+import { recommendModel, sortCatalog, type CatalogRec } from "../lib/onboarding.ts";
 
 const LIBRARY_URL = "https://ollama.com/library";
 
@@ -35,21 +36,20 @@ export function downloadLine(d: Download): string {
   }
 }
 
-interface CatalogRec {
-  readonly entry: CatalogEntry;
-  readonly fitsGpu: boolean;
-  readonly installed: boolean;
-  readonly fitLabel: string;
-}
-
 interface Props {
   readonly provider: ProviderId;
   readonly downloads: readonly Download[];
+  /** A graphics card was detected, so "fits your PC" is meaningful. */
+  readonly gpuKnown: boolean;
+  /** Show the model list expanded (the engine has no chat models yet). */
+  readonly openList: boolean;
 }
 
-export function DownloadPanel({ provider, downloads }: Props) {
+export function DownloadPanel({ provider, downloads, gpuKnown, openList }: Props) {
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
+  /** Where the last download was started from, so its error shows next to that control. */
+  const [errorFrom, setErrorFrom] = useState<"catalog" | "form">("form");
   const [pending, setPending] = useState(false);
   const [catalog, setCatalog] = useState<CatalogRec[]>([]);
   const mine = downloads.filter((d) => d.provider === provider);
@@ -61,8 +61,9 @@ export function DownloadPanel({ provider, downloads }: Props) {
       .catch(() => undefined);
   }, [downloads.length]);
 
-  const triggerDownload = async (modelTag: string) => {
+  const triggerDownload = async (modelTag: string, from: "catalog" | "form") => {
     if (pending) return;
+    setErrorFrom(from);
     const parsed = ModelName.safeParse(modelTag);
     if (!parsed.success) {
       setError(parsed.error.issues[0]?.message ?? "Check the model name.");
@@ -82,59 +83,72 @@ export function DownloadPanel({ provider, downloads }: Props) {
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    void triggerDownload(name);
+    void triggerDownload(name, "form");
   };
 
+  const recommended = recommendModel(catalog, gpuKnown);
+  const sorted = sortCatalog(catalog, recommended?.entry.id ?? null);
   return (
     <div className="downloads">
       {catalog.length > 0 ? (
-        <details className="receipt">
+        <details className="receipt" id="model-catalog" open={openList || undefined}>
           <summary>
-            <span>Curated 2026 Hardware-Fitted Model Roster ({catalog.filter((c) => c.fitsGpu).length} fit your GPU)</span>
+            <span>
+              Pick an AI model to download
+              {gpuKnown ? ` (${catalog.filter((c) => c.fitsGpu).length} fit your graphics card)` : ""}
+            </span>
           </summary>
           <div className="catalog-grid">
-            {catalog.map(({ entry, fitsGpu, installed, fitLabel }) => (
+            {sorted.map(({ entry, fitsGpu, installed, fitLabel }) => (
               <div key={entry.id} className="catalog-card" data-fits={fitsGpu}>
                 <div className="catalog-card__head">
                   <strong>{entry.title}</strong>
+                  {entry.id === recommended?.entry.id ? <span className="pill pill--accent">Recommended for your PC</span> : null}
                   <span className={`pill ${fitsGpu ? "pill--ok" : "pill--warn"}`}>{entry.roleLabel}</span>
                 </div>
                 <p className="catalog-card__desc">{entry.summary}</p>
                 {entry.caution ? <p className="downloads__warning">⚠ {entry.caution}</p> : null}
                 <div className="catalog-card__foot num">
-                  <span>
-                    <code>{entry.id}</code> · {entry.license} · {(entry.rulerSafeCtx / 1024).toFixed(0)}K RULER · {fitLabel}
+                  <span title={`${entry.id} · ${entry.quantization} · reliable context (RULER) ${entry.rulerSafeCtx} tokens`}>
+                    {fitLabel} · remembers ~{Math.round((entry.rulerSafeCtx * 0.75) / 1000)}K words · free ({entry.license})
                   </span>
                   {installed ? (
                     <span className="pill pill--ok">Installed ✓</span>
                   ) : (
                     <button
                       type="button"
-                      className="btn"
+                      className={entry.id === recommended?.entry.id ? "btn btn--primary" : "btn"}
                       disabled={pending}
-                      onClick={() => void triggerDownload(entry.id)}
+                      onClick={() => void triggerDownload(entry.id, "catalog")}
                     >
-                      Install
+                      Download
                     </button>
                   )}
                 </div>
               </div>
             ))}
           </div>
+          {error && errorFrom === "catalog" ? (
+            <p className="field__error" role="alert">
+              {error}
+            </p>
+          ) : null}
         </details>
       ) : null}
 
+      <details className="downloads__advanced">
+      <summary>Advanced: download any model by its exact name</summary>
       <form className="downloads__form" onSubmit={submit} noValidate>
         <div className="field" style={{ flex: 1 }}>
-          <label htmlFor={`dl-${provider}`}>Download a model by tag</label>
+          <label htmlFor={`dl-${provider}`}>Model name (tag)</label>
           <input
             id={`dl-${provider}`}
             value={name}
             placeholder="qwen3.8:27b or qwen3-embedding:0.6b"
             autoComplete="off"
             spellCheck={false}
-            aria-invalid={error !== null}
-            aria-describedby={`dl-help-${provider}${error ? ` dl-err-${provider}` : ""}`}
+            aria-invalid={error !== null && errorFrom === "form"}
+            aria-describedby={`dl-help-${provider}${error && errorFrom === "form" ? ` dl-err-${provider}` : ""}`}
             onChange={(e) => (setName(e.target.value), setError(null))}
           />
           <span id={`dl-help-${provider}`} className="downloads__help">
@@ -142,9 +156,9 @@ export function DownloadPanel({ provider, downloads }: Props) {
             <a href={LIBRARY_URL} target="_blank" rel="noreferrer noopener">
               ollama.com/library
             </a>
-            . Prefer ≥4-bit quants (Q4_K_M / Q5_K_M) that fit completely in your GPU memory.
+            . Pick a size that fits your graphics card memory; 4-bit or 5-bit versions (Q4_K_M, Q5_K_M) are a good balance.
           </span>
-          {error ? (
+          {error && errorFrom === "form" ? (
             <span id={`dl-err-${provider}`} className="field__error" role="alert">
               {error}
             </span>
@@ -154,6 +168,7 @@ export function DownloadPanel({ provider, downloads }: Props) {
           {pending ? "Starting…" : "Download"}
         </button>
       </form>
+      </details>
 
       {mine.length > 0 ? (
         <ul className="downloads__list" aria-label="Downloads">

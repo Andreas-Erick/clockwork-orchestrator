@@ -231,7 +231,7 @@ export function deriveAtelierScene(input: DeriveAtelierInput): AtelierSceneModel
     headline: swap ? `Swapping → ${swap.to}` : escapement.modelLabel,
     screenLines: [
       gpu ? `VRAM ${(gpu.usedMb / 1024).toFixed(1)} / ${(gpu.totalMb / 1024).toFixed(1)} GB` : "VRAM telemetry standby",
-      b ? `KV(${b.kvPrecision}) ${(b.kvCacheMb / 1024).toFixed(2)} GB · Weights ${(b.weightsMb / 1024).toFixed(1)} GB` : "FIFO concurrency: 1",
+      b ? `Model ${(b.weightsMb / 1024).toFixed(1)} GB · conversation memory ${(b.kvCacheMb / 1024).toFixed(2)} GB` : "One request at a time",
       gpu?.temperatureC !== undefined
         ? `${Math.round(gpu.temperatureC)}°C · ${gpu.powerWatts !== undefined ? `${Math.round(gpu.powerWatts)}W` : "local"}`
         : "100% air-gapped local engine",
@@ -271,7 +271,7 @@ export function deriveAtelierScene(input: DeriveAtelierInput): AtelierSceneModel
           ? [
               `State: ${task.state.replaceAll("_", " ")}`,
               (activeTask?.instinctsApplied?.length ?? 0) > 0
-                ? `${activeTask?.instinctsApplied?.length ?? 0} Workspace Instincts active`
+                ? `Using ${activeTask?.instinctsApplied?.length ?? 0} saved rules`
                 : `${activeTask?.subtasks.length ?? 0} steps scheduled`,
             ]
           : ["Delegate a goal to wake the Planner"],
@@ -378,7 +378,7 @@ export function deriveAtelierScene(input: DeriveAtelierInput): AtelierSceneModel
           ]
         : [
             indexedChunks > 0 ? `${indexedChunks} contextual chunks indexed` : "Index a workspace to enable CRAG",
-            ledgerFacts.length > 0 ? `Episodic ledger: ${ledgerFacts.length} pinned facts` : "6.5K RULER anti-rot window active",
+            ledgerFacts.length > 0 ? `Remembering ${ledgerFacts.length} key facts from earlier` : "Keeping the chat within what it can reliably remember",
           ],
     badge: liveCitations.length > 0 ? `${liveCitations.length} citations` : indexedChunks > 0 ? `${indexedChunks} chunks` : null,
     subtaskOrdinal: null,

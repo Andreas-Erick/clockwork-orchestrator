@@ -24,7 +24,7 @@ export function IntelligenceLabSheet({ open, selection, onClose }: Props) {
     void api
       .benchCases()
       .then((r) => setCases(r.cases))
-      .catch((err: unknown) => setError(err instanceof ApiError ? err.message : "Couldn't load the lab cases."));
+      .catch((err: unknown) => setError(err instanceof ApiError ? err.message : "Couldn't load the test questions."));
   }, [open]);
 
   useEffect(() => () => abortRef.current?.abort(), []);
@@ -37,7 +37,7 @@ export function IntelligenceLabSheet({ open, selection, onClose }: Props) {
     setError(null);
     setResults([]);
     setSummary(null);
-    setProgressLabel("Starting A/B evaluation…");
+    setProgressLabel("Starting the test…");
 
     try {
       await streamBenchRun(
@@ -46,7 +46,7 @@ export function IntelligenceLabSheet({ open, selection, onClose }: Props) {
           if (ev.type === "started") {
             setCases(ev.cases);
           } else if (ev.type === "progress") {
-            setProgressLabel(`Case ${ev.index + 1} · running ${ev.arm === "raw" ? "Ordinary Raw Baseline" : "Clockwork Compound Pipeline"}…`);
+            setProgressLabel(`Question ${ev.index + 1} · running ${ev.arm === "raw" ? "Model alone" : "Model + Clockwork"}…`);
           } else if (ev.type === "case_done") {
             setResults((prev) => [...prev, ev.result]);
           } else if (ev.type === "done") {
@@ -59,7 +59,7 @@ export function IntelligenceLabSheet({ open, selection, onClose }: Props) {
         ac.signal,
       );
     } catch (err) {
-      if (!ac.signal.aborted) setError(err instanceof ApiError ? err.message : "Benchmark failed.");
+      if (!ac.signal.aborted) setError(err instanceof ApiError ? err.message : "The test didn't finish.");
     } finally {
       abortRef.current = null;
       setRunning(false);
@@ -79,9 +79,12 @@ export function IntelligenceLabSheet({ open, selection, onClose }: Props) {
         <div className="panel">
           <div className="panel__head">
             <div>
-              <h2 id="lab-title">Local Intelligence Lab · A/B Proof</h2>
-              <p style={{ margin: "var(--s-1) 0 0", fontSize: "var(--fs-small)", color: "var(--ink-2)" }}>
-                Runs the exact same local checkpoint twice on 6 sealed, deterministic challenges: once as an ordinary single-pass chat wrapper and once through Clockwork&apos;s Compound AI pipeline.
+              <h2 id="lab-title">Test my model</h2>
+              <p
+                style={{ margin: "var(--s-1) 0 0", fontSize: "var(--fs-small)", color: "var(--ink-2)" }}
+                title="A/B test: the same local checkpoint runs 6 sealed, deterministic challenges once as an ordinary single-pass chat wrapper and once through Clockwork's compound AI pipeline."
+              >
+                Does Clockwork make your model smarter? Run the same questions with and without it.
               </p>
             </div>
             <div style={{ display: "flex", gap: "var(--s-2)" }}>
@@ -91,7 +94,7 @@ export function IntelligenceLabSheet({ open, selection, onClose }: Props) {
                 </button>
               ) : (
                 <button type="button" className="btn btn--primary" disabled={!selection} title={selection?.model} onClick={() => void startBench()}>
-                  {selection ? `Run A/B on ${selection.model}` : "Choose a model first"}
+                  {selection ? `Run the test on ${selection.model}` : "Choose a model first"}
                 </button>
               )}
               <button type="button" className="btn btn--quiet" onClick={onClose}>
@@ -113,23 +116,23 @@ export function IntelligenceLabSheet({ open, selection, onClose }: Props) {
           ) : null}
 
           {summary ? (
-            <section className="lab-scorecard" aria-label="A/B Summary">
+            <section className="lab-scorecard" aria-label="Test summary">
               <div className="lab-stat">
-                <span className="lab-stat__label">Ordinary Raw Wrapper</span>
+                <span className="lab-stat__label" title="Ordinary single-pass chat (raw baseline)">Model alone</span>
                 <span className="lab-stat__value num">
                   {summary.rawAccuracyPct}% <small>({summary.rawPassed}/{summary.totalCases})</small>
                 </span>
                 <span className="lab-stat__meta num">{summary.rawTotalTokens.toLocaleString()} tok · {(summary.rawTotalDurationMs / 1000).toFixed(1)} s</span>
               </div>
               <div className="lab-stat lab-stat--highlight">
-                <span className="lab-stat__label">Clockwork Compound Engine</span>
+                <span className="lab-stat__label" title="Clockwork compound AI pipeline">Model + Clockwork</span>
                 <span className="lab-stat__value num">
                   {summary.compoundAccuracyPct}% <small>({summary.compoundPassed}/{summary.totalCases})</small>
                 </span>
                 <span className="lab-stat__meta num">{summary.compoundTotalTokens.toLocaleString()} tok · {(summary.compoundTotalDurationMs / 1000).toFixed(1)} s</span>
               </div>
               <div className="lab-stat">
-                <span className="lab-stat__label">Intelligence Lift (Same Weights)</span>
+                <span className="lab-stat__label" title="Accuracy gain with the same model weights">Improvement</span>
                 <span className="lab-stat__value num" style={{ color: summary.accuracyDeltaPct >= 0 ? "var(--ok)" : "var(--warn)" }}>
                   {summary.accuracyDeltaPct >= 0 ? `+${summary.accuracyDeltaPct}%` : `${summary.accuracyDeltaPct}%`}
                 </span>
@@ -152,14 +155,14 @@ export function IntelligenceLabSheet({ open, selection, onClose }: Props) {
                     <div className="lab-case__arms">
                       <div className="lab-arm" data-pass={r.raw.passed}>
                         <div className="lab-arm__head num">
-                          <span>{r.raw.passed ? "✓" : "✕"} Raw Baseline</span>
+                          <span title="Raw baseline">{r.raw.passed ? "✓" : "✕"} Model alone</span>
                           <span>{r.raw.tokensUsed} tok · {(r.raw.durationMs / 1000).toFixed(1)} s</span>
                         </div>
                         <p className="lab-arm__reason">{r.raw.reason}</p>
                       </div>
                       <div className="lab-arm" data-pass={r.compound.passed}>
                         <div className="lab-arm__head num">
-                          <span>{r.compound.passed ? "✓" : "✕"} Clockwork Compound</span>
+                          <span title="Clockwork compound pipeline">{r.compound.passed ? "✓" : "✕"} Model + Clockwork</span>
                           <span>{r.compound.tokensUsed} tok · {(r.compound.durationMs / 1000).toFixed(1)} s</span>
                         </div>
                         <p className="lab-arm__reason">{r.compound.reason}</p>

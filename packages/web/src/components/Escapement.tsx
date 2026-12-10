@@ -26,6 +26,11 @@ interface Props {
   readonly onOpenApprovals: () => void;
   readonly onOpenLab: () => void;
   readonly onOpenIntel: () => void;
+  readonly onOpenWorkspaces: () => void;
+  /** Opens the latest task (or Delegate mode when there is none). */
+  readonly onOpenTasks: () => void;
+  /** Tasks still running or waiting on the user. */
+  readonly liveTaskCount: number;
   readonly downloads: readonly Download[];
 }
 
@@ -47,6 +52,9 @@ export function Escapement({
   onOpenApprovals,
   onOpenLab,
   onOpenIntel,
+  onOpenWorkspaces,
+  onOpenTasks,
+  liveTaskCount,
   downloads,
 }: Props) {
   const activeDownloads = downloads.filter((d) => d.finishedAt === null);
@@ -63,7 +71,7 @@ export function Escapement({
   const swapProgress = swap ? Math.min(0.95, (now - Date.parse(swap.startedAt)) / Math.max(1, swap.estMs)) : 0;
   const spillover = status?.coTenancy?.spilloverDetected ?? false;
 
-  const chipLabel = swap ? `→ ${swap.to}` : (selection?.model ?? (enginesLoading ? "Checking engines…" : "Choose a model"));
+  const chipLabel = swap ? `→ ${swap.to}` : (selection?.model ?? (enginesLoading ? "Checking engines…" : engineReachable ? "Choose a model" : "Set up AI"));
   const chipStatus = !connected
     ? "server disconnected"
     : enginesLoading
@@ -85,14 +93,15 @@ export function Escapement({
   if (status?.vramBreakdown) {
     const b = status.vramBreakdown;
     gpuTitleParts.push(
-      `Weights ${formatGb(b.weightsMb)}G + KV(${b.kvPrecision}) ${formatGb(b.kvCacheMb)}G + Compute ${formatGb(b.computeMb)}G + Display ${formatGb(b.displayOsMb)}G`,
+      `Model ${formatGb(b.weightsMb)}G + conversation memory (${b.kvPrecision}) ${formatGb(b.kvCacheMb)}G + working space ${formatGb(b.computeMb)}G + display ${formatGb(b.displayOsMb)}G`,
     );
   }
 
   return (
     <header className="escapement">
-      <button type="button" className="btn btn--quiet icon-btn" onClick={onOpenHistory} aria-label={`Conversations (${modKey}+B)`} title={`Conversations (${modKey}+B)`}>
+      <button type="button" className="btn btn--quiet" onClick={onOpenHistory} title={`Your conversations (${modKey}+B)`}>
         <Mark className="escapement__mark" />
+        <span className="escapement__hide-narrow">Chats</span>
       </button>
       <button type="button" className="chip" onClick={onOpenModels} aria-label={`Model: ${chipLabel}, ${chipStatus}. Change model`} title={`${chipLabel}: ${chipStatus}`}>
         <span className="dot" data-state={dotState} aria-hidden="true" />
@@ -112,7 +121,7 @@ export function Escapement({
           className="btn btn--quiet escapement__item"
           style={{ paddingInline: "var(--s-2)", minBlockSize: "26px" }}
           onClick={onOpenEngines}
-          title={gpuTitleParts.join(" · ")}
+          title={`Graphics card memory in use. ${gpuTitleParts.join(" · ")}`}
         >
           <span
             className="vram"
@@ -140,13 +149,14 @@ export function Escapement({
       ) : null}
 
       {status && status.pendingGates > 0 ? (
-        <button type="button" className="btn btn--quiet" onClick={onOpenApprovals} style={{ color: "var(--warn)" }} aria-label={`${status.pendingGates} approval${status.pendingGates === 1 ? "" : "s"} waiting`}>
+        <button type="button" className="btn btn--quiet" onClick={onOpenApprovals} style={{ color: "var(--warn)" }} title="A task is waiting for your approval" aria-label={`${status.pendingGates} approval${status.pendingGates === 1 ? "" : "s"} waiting`}>
           ⚑ <span className="num">{status.pendingGates}</span>
+          <span className="escapement__hide-narrow">to approve</span>
         </button>
       ) : null}
 
       {activeDownloads.length > 0 ? (
-        <button type="button" className="btn btn--quiet num" onClick={onOpenEngines} aria-label={`Downloading ${activeDownloads.map((d) => d.model).join(", ")}. Open engines`}>
+        <button type="button" className="btn btn--quiet num" onClick={onOpenEngines} aria-label={`Downloading ${activeDownloads.map((d) => d.model).join(", ")}. Open models`}>
           ↓ {dlTotal > 0 ? `${Math.floor((dlDone / dlTotal) * 100)}%` : "…"}
           <span className="escapement__hide-narrow escapement__dl-name" title={activeDownloads.length === 1 ? activeDownloads[0]?.model : undefined}>
             {activeDownloads.length === 1 ? activeDownloads[0]?.model : `${activeDownloads.length} models`}
@@ -155,7 +165,7 @@ export function Escapement({
       ) : null}
 
       {warningCount > 0 ? (
-        <button type="button" className="btn btn--quiet" onClick={onOpenEngines} style={{ color: "var(--warn)" }} aria-label={`${warningCount} engine warning${warningCount === 1 ? "" : "s"}. Open engines`}>
+        <button type="button" className="btn btn--quiet" onClick={onOpenEngines} style={{ color: "var(--warn)" }} title="Suggestions for your AI setup" aria-label={`${warningCount} setup suggestion${warningCount === 1 ? "" : "s"}. Open models`}>
           ⚠ <span className="num">{warningCount}</span>
         </button>
       ) : null}
@@ -167,20 +177,33 @@ export function Escapement({
       ) : null}
 
       <span className="escapement__spacer" />
-      <div className="mode-switch escapement__layout-switch" role="group" aria-label={`Workspace layout (${modKey}+Shift+3)`}>
+      <button type="button" className="btn btn--quiet" onClick={onOpenEngines} title="Download models, start your AI engine, check memory" aria-label="Models & engines">
+        <span aria-hidden="true">▤</span>
+        <span className="escapement__hide-narrow">Models</span>
+      </button>
+      <button type="button" className="btn btn--quiet" onClick={onOpenWorkspaces} title="Project folders the AI may read and (with your approval) change" aria-label="Project folders">
+        <span aria-hidden="true">▢</span>
+        <span className="escapement__hide-narrow">Folders</span>
+      </button>
+      <button type="button" className="btn btn--quiet" onClick={onOpenTasks} title={`Tasks you've handed to the AI (${modKey}+\\)`} aria-label={liveTaskCount > 0 ? `Tasks, ${liveTaskCount} in progress` : "Tasks"}>
+        <span aria-hidden="true">✓</span>
+        <span className="escapement__hide-narrow">Tasks</span>
+        {liveTaskCount > 0 ? <span className="num">({liveTaskCount})</span> : null}
+      </button>
+      <div className="mode-switch escapement__layout-switch" role="group" aria-label={`View (${modKey}+Shift+3)`}>
         <button
           type="button"
           aria-pressed={layout === "desk"}
           onClick={() => onLayoutChange("desk")}
-          title="Standard 2D Dispatch Desk"
+          title="Chat only"
         >
-          Desk
+          Chat
         </button>
         <button
           type="button"
           aria-pressed={layout === "split"}
           onClick={() => onLayoutChange("split")}
-          title="50/50 Split: Chat & Run Ledger + Live 3D Atelier Floor"
+          title="Chat + 3D office view, where you can watch the AI work"
         >
           Split
         </button>
@@ -188,33 +211,33 @@ export function Escapement({
           type="button"
           aria-pressed={layout === "atelier"}
           onClick={() => onLayoutChange("atelier")}
-          title={`Fullscreen 3D Clockwork Atelier & Ops Floor (${modKey}+Shift+3)`}
+          title={`3D office view, full screen (${modKey}+Shift+3)`}
         >
-          3D Floor
+          3D
         </button>
       </div>
       <button
         type="button"
         className="btn btn--quiet"
         onClick={onOpenIntel}
-        title={`Scan Trusted Sources for Local AI News & Best Models (${modKey}+Shift+I)`}
-        aria-label="AI Radar"
+        title={`AI news and the best models for your PC, from official sources (uses the internet; ${modKey}+Shift+I)`}
+        aria-label="AI News"
       >
         {/* The glyph keeps the button visible and labelled when the strip hides text at narrow widths. */}
         <span aria-hidden="true">◎</span>
-        <span className="escapement__hide-narrow">AI Radar</span>
+        <span className="escapement__hide-narrow">AI News</span>
       </button>
       <button
         type="button"
         className="btn btn--quiet"
         onClick={onOpenLab}
-        title={`Open Local Intelligence A/B Lab (${modKey}+Shift+L)`}
-        aria-label="A/B Lab"
+        title={`Test my model: same questions with and without Clockwork (${modKey}+Shift+L)`}
+        aria-label="Test my model"
       >
         <span aria-hidden="true">⇄</span>
-        <span className="escapement__hide-narrow">A/B Lab</span>
+        <span className="escapement__hide-narrow">Test model</span>
       </button>
-      <button type="button" className="btn btn--quiet" onClick={onOpenDeck} aria-keyshortcuts="Control+K">
+      <button type="button" className="btn btn--quiet" onClick={onOpenDeck} aria-keyshortcuts="Control+K" title="Search every action, model and conversation">
         <span className="escapement__hide-narrow">Commands</span>
         <kbd>{modKey}</kbd>
         <kbd>K</kbd>

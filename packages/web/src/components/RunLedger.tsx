@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useState, type KeyboardEvent } from "react";
 import {
   MAX_SUBTASKS,
   MAX_TOOL_ITERATIONS,
@@ -72,6 +72,20 @@ function checkLabel(check: AcceptanceCheck): string {
   }
 }
 
+/** Plain-language names for built-in tools; unknown (e.g. MCP) tools keep their raw name. */
+const TOOL_PLAIN: Readonly<Record<string, string>> = {
+  fs_list: "list files",
+  fs_search: "search files",
+  fs_read: "read files",
+  fs_write: "write files",
+  fs_edit: "edit files",
+  shell: "run commands",
+};
+
+function plainToolList(tools: readonly string[]): string {
+  return [...new Set(tools.map((t) => TOOL_PLAIN[t] ?? t))].join(", ");
+}
+
 function elapsed(fromIso: string | null, toIso: string | null, now: number): string {
   if (!fromIso) return "";
   const ms = (toIso ? Date.parse(toIso) : now) - Date.parse(fromIso);
@@ -132,7 +146,7 @@ export function PlanReview({ view, onError }: { view: TaskView; onError: (m: str
       {view.instinctsApplied?.length ? (
         <div className="receipt-badges">
           <span className="pill pill--accent" title={view.instinctsApplied.join(" | ")}>
-            {view.instinctsApplied.length} workspace instinct{view.instinctsApplied.length === 1 ? "" : "s"} routed (PCO)
+            Using {view.instinctsApplied.length} of your saved rules
           </span>
         </div>
       ) : null}
@@ -164,9 +178,9 @@ export function PlanReview({ view, onError }: { view: TaskView; onError: (m: str
                   if (e.altKey && e.key === "ArrowDown") (e.preventDefault(), move(i, 1));
                 }}
               />
-              <div className="plan__meta">
-                {s.tools.length ? s.tools.map((t) => <code key={t}>{t}</code>) : <span>no tools</span>}
-                <span>· {checkLabel(s.check)}</span>
+              <div className="plan__meta" title={`Tools: ${s.tools.length ? s.tools.join(", ") : "none"} · ${checkLabel(s.check)}`}>
+                <span>{s.tools.length ? `Will use: ${plainToolList(s.tools)}` : "No tools needed"}</span>
+                {s.check.kind !== "none" ? <span>· checked automatically when done</span> : null}
               </div>
             </div>
             <div className="plan__actions">
@@ -200,6 +214,9 @@ export function PlanReview({ view, onError }: { view: TaskView; onError: (m: str
   );
 }
 
+const EDIT_PARSE_ERROR = 'That edit couldn\'t be read. Keep each part in quotes, e.g. ["npm", "test"]. Your text is still here.';
+const RULE_PLACEHOLDER = "Optional: remember this as a rule for future tasks";
+
 export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError: (m: string) => void }) {
   const [pending, setPending] = useState(false);
   const [mode, setMode] = useState<"review" | "edit" | "deny">("review");
@@ -216,8 +233,8 @@ export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError:
           : JSON.stringify(call.args, null, 2);
   const [editedText, setEditedText] = useState(initialEditText);
   const [instinctText, setInstinctText] = useState("");
-  const ref = useRef<HTMLElement>(null);
-  useEffect(() => ref.current?.focus(), []);
+  // Deliberately NOT auto-focused: a gate appearing mid-typing must not let a stray "A" approve a write.
+  // The A/E/D shortcuts work once the user clicks into the card or tabs to one of its buttons.
 
   const decide = async (d: DecideToolCallBody) => {
     if (pending) return;
@@ -238,7 +255,7 @@ export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError:
       } else if (p.kind === "command") {
         const parsedArgv = JSON.parse(editedText) as unknown;
         if (!Array.isArray(parsedArgv) || !parsedArgv.every((x) => typeof x === "string")) {
-          onError('Command arguments must be a JSON string array, e.g. ["cmd", "/c", "npm", "test"].');
+          onError(EDIT_PARSE_ERROR);
           return;
         }
         nextArgs = { argv: parsedArgv };
@@ -251,8 +268,9 @@ export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError:
         args: nextArgs,
         ...(instinct.length >= 3 ? { saveInstinct: instinct } : {}),
       });
-    } catch (err) {
-      onError(`Invalid edited JSON: ${err instanceof Error ? err.message : String(err)}`);
+    } catch {
+      // editedText is untouched and mode stays "edit", so the user's text remains in the box.
+      onError(EDIT_PARSE_ERROR);
     }
   };
 
@@ -285,12 +303,15 @@ export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError:
       : p.kind === "command"
         ? "Run command"
         : p.kind === "mcp"
-          ? `MCP ${p.server} · ${p.tool}`
+          ? `Use tool "${p.tool}" from ${p.server}`
           : call.name;
 
   return (
-    <section className="gate" role="group" aria-label={`Approval needed: ${title}`} tabIndex={-1} ref={ref} onKeyDown={onKeyDown}>
-      <h3 className="gate__title">⚑ {title}</h3>
+    <section className="gate" role="group" aria-label={`Approval needed: ${title}`} tabIndex={-1} onKeyDown={onKeyDown}>
+      <h3 className="gate__title" title={p.kind === "mcp" ? `MCP ${p.server} · ${p.tool}` : undefined}>
+        ⚑ {title}
+      </h3>
+      <p className="ledger__hint">Press A to approve, D to deny, E to edit — after clicking here.</p>
       {p.kind === "write" ? (
         <>
           <p className="gate__path">
@@ -307,7 +328,8 @@ export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError:
                 onChange={(e) => setEditedText(e.target.value)}
               />
               <input
-                placeholder="Optional: save a rule for future runs (Workspace Instinct)…"
+                placeholder={RULE_PLACEHOLDER}
+                aria-label={RULE_PLACEHOLDER}
                 value={instinctText}
                 onChange={(e) => setInstinctText(e.target.value)}
               />
@@ -327,7 +349,9 @@ export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError:
         <>
           {mode === "edit" ? (
             <div className="field">
-              <label htmlFor={`edit-cmd-${call.id}`}>Edit argv JSON array</label>
+              <label htmlFor={`edit-cmd-${call.id}`} title="A JSON array of strings (argv)">
+                Edit the command
+              </label>
               <textarea
                 id={`edit-cmd-${call.id}`}
                 className="gate__editor"
@@ -336,7 +360,8 @@ export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError:
                 onChange={(e) => setEditedText(e.target.value)}
               />
               <input
-                placeholder="Optional: save a rule for future runs (Workspace Instinct)…"
+                placeholder={RULE_PLACEHOLDER}
+                aria-label={RULE_PLACEHOLDER}
                 value={instinctText}
                 onChange={(e) => setInstinctText(e.target.value)}
               />
@@ -372,7 +397,7 @@ export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError:
           {reason.trim().length >= 3 ? (
             <label className="toggle" style={{ paddingInline: 0 }}>
               <input type="checkbox" checked={rememberRule} onChange={(e) => setRememberRule(e.target.checked)} />
-              Save as a Workspace Instinct so future runs remember this rule
+              Remember this as a rule for future tasks
             </label>
           ) : null}
         </div>
@@ -437,8 +462,15 @@ export function RunLedger({
   const [revertNotice, setRevertNotice] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState(false);
   const [revertArmed, setRevertArmed] = useState(false);
+  const [cancelArmed, setCancelArmed] = useState(false);
   const active = view !== null && !isTerminalTask(view.task.state);
   const now = useNow(active);
+
+  useEffect(() => {
+    if (!cancelArmed) return;
+    const t = window.setTimeout(() => setCancelArmed(false), 4_000);
+    return () => window.clearTimeout(t);
+  }, [cancelArmed]);
 
   useEffect(() => {
     setError(null);
@@ -496,10 +528,30 @@ export function RunLedger({
         </div>
         {/* Cancel run stops the run at once, so keep it well away from the harmless close button. */}
         <div style={{ display: "flex", gap: "var(--s-4)", flexShrink: 0 }}>
+          {/* Stopping can't be undone: the first click arms it (auto-disarms after 4 s), like Revert. */}
           {active ? (
-            <button type="button" className="btn btn--quiet btn--danger" onClick={() => void api.cancelTask(task.id).catch((err: unknown) => setError(err instanceof ApiError ? err.message : "Couldn't cancel."))}>
-              Cancel run
-            </button>
+            cancelArmed ? (
+              <div role="group" aria-label="Stop task?" style={{ display: "flex", gap: "var(--s-2)", alignItems: "center" }}>
+                <span className="ledger__hint">Stop task?</span>
+                <button
+                  type="button"
+                  className="btn btn--danger"
+                  onClick={() => {
+                    setCancelArmed(false);
+                    void api.cancelTask(task.id).catch((err: unknown) => setError(err instanceof ApiError ? err.message : "Couldn't cancel."));
+                  }}
+                >
+                  Yes, stop
+                </button>
+                <button type="button" className="btn" onClick={() => setCancelArmed(false)}>
+                  Keep running
+                </button>
+              </div>
+            ) : (
+              <button type="button" className="btn btn--quiet btn--danger" onClick={() => setCancelArmed(true)}>
+                Cancel run
+              </button>
+            )
           ) : null}
           <button type="button" className="btn btn--quiet icon-btn" aria-label="Close run pane" onClick={onClose}>
             ✕
@@ -522,7 +574,7 @@ export function RunLedger({
         </div>
       ) : null}
 
-      {task.state === "planning" || task.state === "draft" ? <p className="ledger__hint">Scouting the workspace tree and drafting single-step actions…</p> : null}
+      {task.state === "planning" || task.state === "draft" ? <p className="ledger__hint">Looking through your folder and writing a plan…</p> : null}
       {task.state === "awaiting_plan_approval" ? <PlanReview view={view} onError={setError} /> : null}
 
       {task.state !== "awaiting_plan_approval" && subtasks.length > 0 ? (
@@ -544,8 +596,8 @@ export function RunLedger({
                     {s.iterations > 0 ? <span>iteration {s.iterations}/{MAX_TOOL_ITERATIONS}</span> : null}
                     {s.attempts > 1 ? <span>attempt {s.attempts}</span> : null}
                     {s.tokensUsed > 0 ? (
-                      <span>
-                        <meter min={0} max={SUBTASK_TOKEN_BUDGET} value={s.tokensUsed} aria-label="Tokens used" /> {(s.tokensUsed / 1000).toFixed(1)}K / {SUBTASK_TOKEN_BUDGET / 1000}K tokens
+                      <span title={`${(s.tokensUsed / 1000).toFixed(1)}K / ${SUBTASK_TOKEN_BUDGET / 1000}K tokens`}>
+                        <meter min={0} max={SUBTASK_TOKEN_BUDGET} value={s.tokensUsed} aria-label="Tokens used" /> {(s.tokensUsed / 1000).toFixed(1)}K / {SUBTASK_TOKEN_BUDGET / 1000}K effort used
                       </span>
                     ) : null}
                     {s.startedAt ? <time>{elapsed(s.startedAt, s.finishedAt, now)}</time> : null}
@@ -579,7 +631,7 @@ export function RunLedger({
         <div style={{ display: "flex", gap: "var(--s-3)", flexWrap: "wrap", justifyContent: "space-between" }}>
           {task.state === "failed" && onSwitchTask ? (
             <button type="button" className="btn btn--primary" disabled={busyAction} onClick={() => void handleReplan()}>
-              Adaptive Re-plan
+              Try again with a new plan
             </button>
           ) : null}
           {view.canRevert ? (

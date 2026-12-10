@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { OLLAMA_DOWNLOAD_URL } from "../lib/onboarding.ts";
 import { estimateLoadMs, type Download, type EngineStatus, type ProviderStatus } from "@co/core";
 import { ApiError, api } from "../api/client.ts";
 import { formatBytes, formatGb, formatSeconds } from "../lib/format.ts";
@@ -68,23 +69,28 @@ export function EnginesSheet({ open, engines, scanning, scanError, status, selec
       {open ? (
         <div className="panel">
           <div className="panel__head">
-            <h2 id="engines-title">Engines &amp; Workstation Physics</h2>
+            <div>
+              <h2 id="engines-title">Models &amp; engines</h2>
+              <p style={{ margin: "var(--s-1) 0 0", fontSize: "var(--fs-meta)", color: "var(--ink-2)" }}>
+                The engine is the free helper app that runs AI models on your PC; models are the AI &quot;brains&quot; you download into it.
+              </p>
+            </div>
             <div style={{ display: "flex", gap: "var(--s-2)" }}>
               <button type="button" className="btn" onClick={onRescan} disabled={scanning} aria-busy={scanning}>
-                {scanning ? "Scanning…" : "Rescan"}
+                {scanning ? "Checking…" : "Check again"}
               </button>
-              <button type="button" className="btn btn--quiet" onClick={onClose} aria-label="Close engines">
+              <button type="button" className="btn btn--quiet" onClick={onClose} aria-label="Close models and engines">
                 Close
               </button>
             </div>
           </div>
 
           {gpu ? (
-            <section className="hw-card" aria-label="GPU Hardware Telemetry">
+            <section className="hw-card" aria-label="Your graphics card">
               <div className="hw-card__row num">
                 <strong>{gpu.name}</strong>
                 <span>
-                  {formatGb(gpu.usedMb)} / {formatGb(gpu.totalMb)} GB VRAM
+                  {formatGb(gpu.usedMb)} / {formatGb(gpu.totalMb)} GB graphics memory
                   {gpu.temperatureC !== undefined ? ` · ${Math.round(gpu.temperatureC)} °C` : ""}
                   {gpu.powerWatts !== undefined
                     ? ` · ${Math.round(gpu.powerWatts)}${gpu.powerLimitWatts ? `/${Math.round(gpu.powerLimitWatts)}` : ""} W`
@@ -95,18 +101,18 @@ export function EnginesSheet({ open, engines, scanning, scanError, status, selec
 
               {breakdown ? (
                 <div className="vram-breakdown num">
-                  <div className="vram-seg" aria-label="Four-part GPU memory budget">
-                    <span style={{ flex: breakdown.weightsMb, background: "var(--accent)" }} title={`Weights: ${formatGb(breakdown.weightsMb)} GB`} />
-                    <span style={{ flex: breakdown.kvCacheMb, background: "var(--ok)" }} title={`KV Cache (${breakdown.kvPrecision}): ${formatGb(breakdown.kvCacheMb)} GB`} />
-                    <span style={{ flex: breakdown.computeMb, background: "var(--warn)" }} title={`Compute buffers: ${formatGb(breakdown.computeMb)} GB`} />
+                  <div className="vram-seg" aria-label="What is using your graphics memory">
+                    <span style={{ flex: breakdown.weightsMb, background: "var(--accent)" }} title={`The model itself (weights): ${formatGb(breakdown.weightsMb)} GB`} />
+                    <span style={{ flex: breakdown.kvCacheMb, background: "var(--ok)" }} title={`Conversation memory (KV cache, ${breakdown.kvPrecision}): ${formatGb(breakdown.kvCacheMb)} GB`} />
+                    <span style={{ flex: breakdown.computeMb, background: "var(--warn)" }} title={`Working space (compute buffers): ${formatGb(breakdown.computeMb)} GB`} />
                     <span style={{ flex: breakdown.displayOsMb, background: "var(--ink-2)" }} title={`Display & OS: ${formatGb(breakdown.displayOsMb)} GB`} />
                     <span style={{ flex: Math.max(1, breakdown.freeMb), background: "transparent" }} />
                   </div>
                   <div className="vram-legend">
-                    <span>● Weights {formatGb(breakdown.weightsMb)}G</span>
-                    <span>● KV ({breakdown.kvPrecision}) {formatGb(breakdown.kvCacheMb)}G</span>
-                    <span>● Compute {formatGb(breakdown.computeMb)}G</span>
-                    <span>● Display/OS {formatGb(breakdown.displayOsMb)}G</span>
+                    <span>● Model {formatGb(breakdown.weightsMb)}G</span>
+                    <span title={`KV cache, ${breakdown.kvPrecision}`}>● Conversation memory {formatGb(breakdown.kvCacheMb)}G</span>
+                    <span>● Working space {formatGb(breakdown.computeMb)}G</span>
+                    <span>● Screen &amp; Windows {formatGb(breakdown.displayOsMb)}G</span>
                     <span>Free ~{formatGb(breakdown.freeMb)}G</span>
                   </div>
                 </div>
@@ -117,11 +123,11 @@ export function EnginesSheet({ open, engines, scanning, scanError, status, selec
                   {shieldBusy
                     ? "Tuning…"
                     : status?.coTenancy?.runnerPriorityOptimized
-                      ? "Smooth Desktop Shield active ✓"
-                      : "Enable Smooth Desktop Shield"}
+                      ? "Keeping your PC smooth ✓"
+                      : "Keep my PC smooth"}
                 </button>
-                <span style={{ fontSize: "var(--fs-meta)", color: "var(--ink-2)" }}>
-                  Demotes background runner priority to BelowNormal &amp; reserves OS CPU cores so browsers and IDEs never stutter.
+                <span style={{ fontSize: "var(--fs-meta)", color: "var(--ink-2)" }} title="Sets the engine to BelowNormal priority and keeps CPU cores free for Windows">
+                  Runs the AI at lower priority, so your browser and other apps stay responsive while it works.
                 </span>
               </div>
               {shieldNote ? (
@@ -142,20 +148,39 @@ export function EnginesSheet({ open, engines, scanning, scanError, status, selec
           ) : null}
 
           {engines !== null && reachable.length === 0 && !scanError ? (
-            <div className="empty" style={{ paddingBlock: "var(--s-4)" }}>
-              {startable.length > 0 ? (
-                <div style={{ display: "flex", gap: "var(--s-2)", flexWrap: "wrap" }}>
-                  {startable.map((e, i) => (
-                    <button key={e.id} type="button" className={i === 0 ? "btn btn--primary" : "btn"} disabled={starting !== null} onClick={() => onStart(e.id)}>
-                      {starting === e.id ? `Starting ${e.label}…` : `Start ${e.label} (with q8_0 KV & Flash Attention)`}
-                    </button>
-                  ))}
-                </div>
-              ) : null}
-              <p>
-                No engine is running. Start one of these, then press Rescan: <strong>Ollama</strong> (port 11434), <strong>LM Studio</strong>&apos;s local server (port 1234),{" "}
-                <strong>llama.cpp</strong>&apos;s llama-server (port 8080), or a <strong>vLLM</strong> server (port 8000).
+            <div className="empty" style={{ paddingBlock: "var(--s-4)", display: "grid", gap: "var(--s-3)", justifyItems: "start", textAlign: "start" }}>
+              <p style={{ margin: 0 }}>
+                {startable.length > 0
+                  ? "Your AI engine is installed but not running. Start it with one click:"
+                  : "Clockwork needs a free helper app called Ollama to run AI on your PC. Install it, open it once, and come back: it's detected automatically."}
               </p>
+              <div style={{ display: "flex", gap: "var(--s-2)", flexWrap: "wrap" }}>
+                {startable.length > 0 ? (
+                  startable.map((e, i) => (
+                    <button
+                      key={e.id}
+                      type="button"
+                      className={i === 0 ? "btn btn--primary" : "btn"}
+                      disabled={starting !== null}
+                      onClick={() => onStart(e.id)}
+                      title={e.id === "ollama" ? "Starts Ollama with memory-saving settings (q8_0 KV cache, Flash Attention)" : undefined}
+                    >
+                      {starting === e.id ? `Starting ${e.label}…` : `Start ${e.label}`}
+                    </button>
+                  ))
+                ) : (
+                  <a className="btn btn--primary" href={OLLAMA_DOWNLOAD_URL} target="_blank" rel="noreferrer noopener">
+                    Download Ollama (free)
+                  </a>
+                )}
+              </div>
+              <details>
+                <summary>Already use LM Studio, llama.cpp or vLLM?</summary>
+                <p style={{ margin: "var(--s-2) 0 0" }}>
+                  Start its local server and press Check again. Clockwork looks for <strong>Ollama</strong> on port 11434, <strong>LM Studio</strong> on 1234,{" "}
+                  <strong>llama.cpp</strong>&apos;s llama-server on 8080 and <strong>vLLM</strong> on 8000.
+                </p>
+              </details>
             </div>
           ) : null}
 
@@ -191,11 +216,11 @@ export function EnginesSheet({ open, engines, scanning, scanError, status, selec
                   <table className="models">
                     <thead>
                       <tr>
-                        <th scope="col">Model &amp; Precision</th>
+                        <th scope="col">Model</th>
                         <th scope="col" className="num">
                           Size
                         </th>
-                        <th scope="col">RULER / Status</th>
+                        <th scope="col">Memory &amp; status</th>
                         <th scope="col">
                           <span className="sr-only">Use</span>
                         </th>
@@ -211,9 +236,9 @@ export function EnginesSheet({ open, engines, scanning, scanError, status, selec
                               <div>
                                 <strong>{m.id}</strong>
                                 {m.parameterSize ? <span style={{ color: "var(--ink-2)" }}> · {m.parameterSize}</span> : null}
-                                {m.quantization ? <span className="pill" style={{ marginInlineStart: "var(--s-2)" }}>{m.quantization}</span> : null}
+                                {m.quantization ? <span className="pill" style={{ marginInlineStart: "var(--s-2)" }} title="Compression level (quantization)">{m.quantization}</span> : null}
                                 {m.bitsPerWeight ? <span className="num" style={{ color: "var(--ink-2)", fontSize: "var(--fs-meta)", marginInlineStart: "var(--s-1)" }}>({m.bitsPerWeight} bpw)</span> : null}
-                                {m.isEmbeddingOnly ? <span className="pill pill--accent" style={{ marginInlineStart: "var(--s-2)" }}>RAG Embedder</span> : null}
+                                {m.isEmbeddingOnly ? <span className="pill pill--accent" style={{ marginInlineStart: "var(--s-2)" }} title="Embedding model used by RAG">Helper for file search</span> : null}
                               </div>
                               {m.qualityWarnings?.map((qw) => (
                                 <div key={qw} className="downloads__warning" style={{ marginBlockStart: "2px" }}>
@@ -223,12 +248,12 @@ export function EnginesSheet({ open, engines, scanning, scanError, status, selec
                             </td>
                             <td className="num">{formatBytes(m.sizeBytes)}</td>
                             <td style={{ color: "var(--ink-2)", fontVariantNumeric: "tabular-nums" }}>
-                              {m.rulerEffectiveCtx ? `${Math.round(m.rulerEffectiveCtx / 1024)}K RULER · ` : ""}
-                              {resident ? "Loaded" : e.id === "ollama" ? `~${formatSeconds(estimateLoadMs(m.sizeBytes))} load` : "Engine-managed"}
+                              {m.rulerEffectiveCtx ? <span title={`Reliable context (RULER): ${m.rulerEffectiveCtx} tokens`}>remembers ~{Math.round((m.rulerEffectiveCtx * 0.75) / 1000)}K words · </span> : null}
+                              {resident ? "Ready" : e.id === "ollama" ? `~${formatSeconds(estimateLoadMs(m.sizeBytes))} to load` : "Managed by the engine"}
                             </td>
                             <td style={{ textAlign: "end" }}>
                               {m.isEmbeddingOnly ? (
-                                <span style={{ fontSize: "var(--fs-meta)", color: "var(--ok)" }}>Auto-used by RAG</span>
+                                <span style={{ fontSize: "var(--fs-meta)", color: "var(--ok)" }}>Used automatically</span>
                               ) : chosen ? (
                                 <span style={{ fontSize: "var(--fs-meta)", color: "var(--accent)" }}>In use</span>
                               ) : (
@@ -245,15 +270,15 @@ export function EnginesSheet({ open, engines, scanning, scanError, status, selec
                 </div>
               ) : (
                 <p style={{ margin: 0, color: "var(--ink-2)", fontSize: "var(--fs-small)" }}>
-                  {e.canPull ? "This engine has no models yet. Install a recommended checkpoint below." : "This engine has no models yet. Download one with the engine's own tools, then rescan."}
+                  {e.canPull ? "No models yet. Pick one below: the recommended one fits your PC." : "No models yet. Download one with this engine's own app, then press Check again."}
                 </p>
               )}
-              {e.canPull ? <DownloadPanel provider={e.id} downloads={downloads} /> : null}
+              {e.canPull ? <DownloadPanel provider={e.id} downloads={downloads} gpuKnown={gpu !== null} openList={e.models.every((m) => m.isEmbeddingOnly)} /> : null}
             </section>
           ))}
 
           {offline.length > 0 ? (
-            <section className="engine" aria-label="Not running">
+            <section className="engine" aria-label="Other engines (not running)">
               {offline.map((e) => (
                 <div key={e.id} className="engine__row" style={{ color: "var(--ink-2)" }}>
                   <span className="dot" data-state="idle" aria-hidden="true" />

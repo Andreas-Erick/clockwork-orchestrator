@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ApiError, api } from "./api/client.ts";
 import { Desk } from "./components/Desk.tsx";
 import { ErrorBoundary } from "./components/ErrorBoundary.tsx";
+import { Mark } from "./components/Mark.tsx";
 import { SessionGate } from "./components/SessionGate.tsx";
 import { readSignInLink } from "./lib/session-link.ts";
 
@@ -27,7 +28,15 @@ export function App() {
 
   useEffect(() => void check(), [check]);
 
-  if (boot.kind === "checking") return null;
+  if (boot.kind === "checking")
+    return (
+      <main className="gate-screen" aria-busy="true">
+        <div role="status" style={{ display: "grid", justifyItems: "center", gap: "var(--s-3)", color: "var(--ink-2)", fontSize: "var(--fs-small)" }}>
+          <Mark className="escapement__mark" />
+          <span>Starting Clockwork…</span>
+        </div>
+      </main>
+    );
   if (boot.kind === "signin") return <SessionGate onSignedIn={() => setBoot({ kind: "ready" })} />;
   if (boot.kind === "offline")
     return (

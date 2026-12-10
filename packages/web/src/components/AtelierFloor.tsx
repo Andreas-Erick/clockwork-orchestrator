@@ -1714,7 +1714,7 @@ export default function AtelierFloor({
     selectedStation.id === "drafting-table" && activeTask?.task.state === "awaiting_plan_approval";
 
   return (
-    <section className="atelier" aria-label="3D Clockwork Atelier & Ops Floor" data-fullscreen={fullscreen ? "true" : "false"}>
+    <section className="atelier" aria-label="3D office view" data-fullscreen={fullscreen ? "true" : "false"}>
       <div className="atelier__canvas" ref={mountRef} />
 
       {/* Projected 3D Station Header Pills */}
@@ -1822,7 +1822,7 @@ export default function AtelierFloor({
             }
             onClick={() => onFrameModeChange(frameMode === "smooth" ? "eco" : "smooth")}
           >
-            {frameMode === "smooth" ? "Smooth WebGL" : "Eco WebGL"} · 0 LLM tokens
+            {frameMode === "smooth" ? "Smooth animation" : "Battery-saver animation"}
           </button>
           {fullscreen && onExitFullscreen ? (
             <button type="button" className="btn" onClick={onExitFullscreen}>
@@ -1978,8 +1978,8 @@ export default function AtelierFloor({
             className="atelier__dispatch-input"
             placeholder={
               quickMode === "chat"
-                ? "Send a prompt to the Synthesis Console…"
-                : "Assign a multi-step goal to the Atelier Planner & Artisans…"
+                ? "Ask anything…"
+                : "Describe a task for the AI team, e.g. \"summarize this folder into notes.md\"…"
             }
             value={quickPrompt}
             onChange={(e) => setQuickPrompt(e.target.value)}
