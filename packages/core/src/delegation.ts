@@ -1,0 +1,264 @@
+import { z } from "zod";
+import { ProviderId } from "./schemas.ts";
+import { SUBTASK_TRANSITIONS, TASK_TRANSITIONS, type SubtaskState, type TaskState } from "./lifecycle.ts";
+
+/**
+ * Delegation contracts. Rules from the research PDFs:
+ * - single-step subtasks: splitting multi-step instructions raised small-model accuracy 56% ([MI] p.2)
+ * - at most 4 tools per step (≤5–10 per turn, [MS] p.26)
+ * - reasoning key first, answer keys after it ([MI] p.12)
+ * - deterministic acceptance checks, never model self-review ([MI] p.2, p.15)
+ */
+export const MAX_SUBTASKS = 8;
+export const MAX_TOOLS_PER_SUBTASK = 4;
+export const MAX_TOOL_ITERATIONS = 8;
+export const SUBTASK_TOKEN_BUDGET = 20_000;
+
+export const TaskId = z.string().uuid().brand<"TaskId">();
+export type TaskId = z.infer<typeof TaskId>;
+export const SubtaskId = z.string().uuid().brand<"SubtaskId">();
+export type SubtaskId = z.infer<typeof SubtaskId>;
+export const ToolCallId = z.string().uuid().brand<"ToolCallId">();
+export type ToolCallId = z.infer<typeof ToolCallId>;
+export const WorkspaceId = z.string().uuid().brand<"WorkspaceId">();
+export type WorkspaceId = z.infer<typeof WorkspaceId>;
+
+export const AcceptanceCheck = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("none") }),
+  z.strictObject({ kind: z.literal("file_exists"), path: z.string().min(1).max(400) }),
+  z.strictObject({ kind: z.literal("file_contains"), path: z.string().min(1).max(400), needle: z.string().min(1).max(400) }),
+  z.strictObject({ kind: z.literal("json_valid"), path: z.string().min(1).max(400) }),
+  z.strictObject({ kind: z.literal("command"), argv: z.array(z.string().max(400)).min(1).max(20) }),
+]);
+export type AcceptanceCheck = z.infer<typeof AcceptanceCheck>;
+
+export const PlannedSubtask = z.strictObject({
+  goal: z.string().trim().min(3).max(600),
+  tools: z.array(z.string().max(64)).max(MAX_TOOLS_PER_SUBTASK),
+  check: AcceptanceCheck,
+});
+export type PlannedSubtask = z.infer<typeof PlannedSubtask>;
+
+/** Exactly what the planner model must return (also used to build its JSON schema). */
+export const Plan = z.strictObject({
+  reasoning: z.string().max(4000),
+  subtasks: z.array(PlannedSubtask).min(1).max(MAX_SUBTASKS),
+});
+export type Plan = z.infer<typeof Plan>;
+
+/** Tools whose output is content the model didn't write (files, MCP results): the prompt-injection surface. */
+const UNTRUSTED_INGEST_TOOLS: ReadonlySet<string> = new Set(["fs_read", "fs_search", "fs_list"]);
+/** Tools that can carry data off the machine: shell (curl, git push…) and any MCP tool. */
+const EGRESS_TOOLS: ReadonlySet<string> = new Set(["shell"]);
+const isMcpTool = (t: string) => t.startsWith("mcp__");
+
+/**
+ * How a tool affects the lethal-trifecta check. The server's tool registry declares the same two flags per tool,
+ * and a test asserts they agree, so a new tool can't be added without classifying it here.
+ */
+export function classifyToolRisk(name: string): { readonly ingestsUntrusted: boolean; readonly egress: boolean } {
+  return { ingestsUntrusted: UNTRUSTED_INGEST_TOOLS.has(name) || isMcpTool(name), egress: EGRESS_TOOLS.has(name) || isMcpTool(name) };
+}
+
+export interface PlanRisk {
+  readonly trifecta: boolean;
+  readonly ingestTools: readonly string[];
+  readonly egressTools: readonly string[];
+}
+
+/**
+ * Flags the "lethal trifecta" in a plan: a run that reads untrusted content (workspace files, MCP output) while
+ * also holding a tool that can send data out. Injected text read in step 1 could then steer step 3 into
+ * exfiltration. Every such call still hits the Approval Gate; this flags the combination before the run starts.
+ */
+export function assessPlanRisk(plan: Plan): PlanRisk {
+  const tools = new Set(plan.subtasks.flatMap((s) => s.tools));
+  const ingest = [...tools].filter((t) => classifyToolRisk(t).ingestsUntrusted);
+  const egress = [...tools].filter((t) => classifyToolRisk(t).egress);
+  if (plan.subtasks.some((s) => s.check.kind === "command")) egress.push("check command");
+  return { trifecta: ingest.length > 0 && egress.length > 0, ingestTools: ingest.sort(), egressTools: [...new Set(egress)].sort() };
+}
+
+/** The structured result of one subtask (second, schema-only pass, [MS] p.27). */
+export const SubtaskReport = z.strictObject({
+  reasoning: z.string().max(2000),
+  outcome: z.enum(["completed", "blocked"]),
+  summary: z.string().max(2000),
+});
+export type SubtaskReport = z.infer<typeof SubtaskReport>;
+
+export const TaskStateSchema = z.enum(Object.keys(TASK_TRANSITIONS) as [TaskState, ...TaskState[]]);
+export const SubtaskStateSchema = z.enum(Object.keys(SUBTASK_TRANSITIONS) as [SubtaskState, ...SubtaskState[]]);
+
+export const Workspace = z.strictObject({
+  id: WorkspaceId,
+  name: z.string(),
+  path: z.string(),
+  readOnly: z.boolean(),
+  /** Every tool call, reads included, waits at the Approval Gate, and the folder is never indexed for RAG. */
+  sensitive: z.boolean().default(false),
+  createdAt: z.string(),
+  indexedChunks: z.number().int().nonnegative().optional(),
+  indexedAt: z.string().nullable().optional(),
+});
+export type Workspace = z.infer<typeof Workspace>;
+
+/** Discrete, dynamically routed workspace rules (Prompt Codebook Optimization / ACE, [MI] p.10–11). */
+export const WorkspaceInstinct = z.strictObject({
+  id: z.string().uuid(),
+  workspaceId: WorkspaceId,
+  rule: z.string().trim().min(3).max(400),
+  source: z.enum(["user", "denial", "gate_edit"]),
+  createdAt: z.string(),
+});
+export type WorkspaceInstinct = z.infer<typeof WorkspaceInstinct>;
+
+/** Pluggable MCP server definition (stdio or Streamable HTTP, research G12). */
+export const McpServerConfig = z.strictObject({
+  id: z.string().uuid(),
+  name: z.string().trim().min(1).max(80),
+  transport: z.enum(["stdio", "http"]),
+  command: z.string().max(400).nullable(),
+  args: z.array(z.string().max(400)),
+  url: z.string().max(400).nullable(),
+  enabled: z.boolean(),
+  createdAt: z.string(),
+});
+export type McpServerConfig = z.infer<typeof McpServerConfig>;
+
+export const McpToolInfo = z.strictObject({
+  serverId: z.string().uuid(),
+  serverName: z.string(),
+  qualifiedName: z.string(),
+  name: z.string(),
+  description: z.string(),
+  parameters: z.record(z.string(), z.unknown()),
+});
+export type McpToolInfo = z.infer<typeof McpToolInfo>;
+
+export const Task = z.strictObject({
+  id: TaskId,
+  goal: z.string(),
+  workspaceId: WorkspaceId,
+  provider: ProviderId,
+  model: z.string(),
+  state: TaskStateSchema,
+  plan: Plan.nullable(),
+  summary: z.string().nullable(),
+  error: z.string().nullable(),
+  stage: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type Task = z.infer<typeof Task>;
+
+export const Subtask = z.strictObject({
+  id: SubtaskId,
+  taskId: TaskId,
+  index: z.number().int().nonnegative(),
+  goal: z.string(),
+  tools: z.array(z.string()),
+  check: AcceptanceCheck,
+  state: SubtaskStateSchema,
+  iterations: z.number().int().nonnegative(),
+  tokensUsed: z.number().int().nonnegative(),
+  attempts: z.number().int().nonnegative(),
+  summary: z.string().nullable(),
+  error: z.string().nullable(),
+  startedAt: z.string().nullable(),
+  finishedAt: z.string().nullable(),
+});
+export type Subtask = z.infer<typeof Subtask>;
+
+export const ToolCallStatus = z.enum(["pending_approval", "approved", "denied", "running", "done", "failed"]);
+export type ToolCallStatus = z.infer<typeof ToolCallStatus>;
+
+/** What the user sees before approving a mutating call: the exact change or command. */
+export const ToolPreview = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("write"),
+    path: z.string(),
+    workspace: z.string(),
+    diff: z.string(),
+    added: z.number().int(),
+    removed: z.number().int(),
+    isNew: z.boolean(),
+    proposedContent: z.string().optional(),
+  }),
+  z.strictObject({ kind: z.literal("command"), argv: z.array(z.string()), cwd: z.string(), timeoutMs: z.number().int() }),
+  z.strictObject({ kind: z.literal("mcp"), server: z.string(), tool: z.string(), argsJson: z.string() }),
+  z.strictObject({ kind: z.literal("none") }),
+]);
+export type ToolPreview = z.infer<typeof ToolPreview>;
+
+export const ToolCallRecord = z.strictObject({
+  id: ToolCallId,
+  taskId: TaskId,
+  subtaskId: SubtaskId,
+  name: z.string(),
+  args: z.record(z.string(), z.unknown()),
+  mutating: z.boolean(),
+  status: ToolCallStatus,
+  preview: ToolPreview,
+  output: z.string().nullable(),
+  denyReason: z.string().nullable(),
+  createdAt: z.string(),
+  decidedAt: z.string().nullable(),
+  editedByUser: z.boolean().optional(),
+});
+export type ToolCallRecord = z.infer<typeof ToolCallRecord>;
+
+export const TaskView = z.strictObject({
+  task: Task,
+  subtasks: z.array(Subtask),
+  toolCalls: z.array(ToolCallRecord),
+  canRevert: z.boolean().optional(),
+  revertedFiles: z.array(z.string()).optional(),
+  instinctsApplied: z.array(z.string()).optional(),
+});
+export type TaskView = z.infer<typeof TaskView>;
+
+// ---------- API bodies ----------
+export const CreateTaskBody = z.strictObject({
+  goal: z.string().trim().min(3, "Describe the task in a few words").max(4000),
+  workspaceId: WorkspaceId,
+  provider: ProviderId,
+  model: z.string().min(1).max(200),
+});
+export const EditPlanBody = z.strictObject({ plan: Plan });
+export const DecideToolCallBody = z.discriminatedUnion("decision", [
+  z.strictObject({ decision: z.literal("approve") }),
+  z.strictObject({
+    decision: z.literal("edit"),
+    args: z.record(z.string(), z.unknown()),
+    saveInstinct: z.string().trim().min(3).max(400).optional(),
+  }),
+  z.strictObject({
+    decision: z.literal("deny"),
+    reason: z.string().trim().max(500).optional(),
+    saveInstinct: z.string().trim().min(3).max(400).optional(),
+  }),
+]);
+export type DecideToolCallBody = z.infer<typeof DecideToolCallBody>;
+
+export const CreateWorkspaceBody = z.strictObject({
+  path: z.string().trim().min(3).max(500),
+  name: z.string().trim().max(80).optional(),
+  readOnly: z.boolean().optional(),
+  sensitive: z.boolean().optional(),
+});
+
+export const CreateInstinctBody = z.strictObject({
+  rule: z.string().trim().min(3).max(400),
+});
+
+export const CreateMcpServerBody = z.strictObject({
+  name: z.string().trim().min(1).max(80),
+  transport: z.enum(["stdio", "http"]),
+  command: z.string().trim().max(400).optional(),
+  args: z.array(z.string().max(400)).max(30).optional(),
+  url: z.string().trim().url().max(400).optional(),
+});
+
+export const TaskSummary = Task.pick({ id: true, goal: true, state: true, updatedAt: true });
+export type TaskSummary = z.infer<typeof TaskSummary>;

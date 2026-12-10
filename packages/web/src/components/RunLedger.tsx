@@ -1,0 +1,614 @@
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import {
+  MAX_SUBTASKS,
+  MAX_TOOL_ITERATIONS,
+  SUBTASK_TOKEN_BUDGET,
+  assertNever,
+  assessPlanRisk,
+  isTerminalTask,
+  type AcceptanceCheck,
+  type DecideToolCallBody,
+  type Plan,
+  type SubtaskState,
+  type TaskState,
+  type TaskView,
+  type ToolCallRecord,
+} from "@co/core";
+import { ApiError, api, subscribeTask } from "../api/client.ts";
+import { useNow } from "../lib/hooks.ts";
+import { modKey } from "../lib/format.ts";
+import { gateShortcut } from "../lib/gate-keys.ts";
+
+/** Typed registry: adding a state is a compile error until it has an icon and label. */
+const STEP_VIEW = {
+  queued: { icon: "○", label: "Queued" },
+  running: { icon: "●", label: "Running" },
+  blocked_on_approval: { icon: "⚑", label: "Needs your approval" },
+  succeeded: { icon: "✓", label: "Done" },
+  failed: { icon: "✕", label: "Failed" },
+  cancelled: { icon: "–", label: "Cancelled" },
+  timed_out: { icon: "◷", label: "Timed out" },
+} as const satisfies Record<SubtaskState, { icon: string; label: string }>;
+
+function taskLabel(state: TaskState): string {
+  switch (state) {
+    case "draft":
+      return "Starting";
+    case "planning":
+      return "Planning";
+    case "awaiting_plan_approval":
+      return "Review the plan";
+    case "running":
+      return "Running";
+    case "awaiting_tool_approval":
+      return "Needs your approval";
+    case "verifying":
+      return "Checking";
+    case "done":
+      return "Done";
+    case "failed":
+      return "Failed";
+    case "cancelled":
+      return "Cancelled";
+    default:
+      return assertNever(state);
+  }
+}
+
+function checkLabel(check: AcceptanceCheck): string {
+  switch (check.kind) {
+    case "none":
+      return "no automatic check";
+    case "file_exists":
+      return `check: ${check.path} exists`;
+    case "file_contains":
+      return `check: ${check.path} contains "${check.needle}"`;
+    case "json_valid":
+      return `check: ${check.path} is valid JSON`;
+    case "command":
+      return `check: \`${check.argv.join(" ")}\` exits 0`;
+    default:
+      return assertNever(check);
+  }
+}
+
+function elapsed(fromIso: string | null, toIso: string | null, now: number): string {
+  if (!fromIso) return "";
+  const ms = (toIso ? Date.parse(toIso) : now) - Date.parse(fromIso);
+  const s = Math.max(0, Math.round(ms / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+export function PlanReview({ view, onError }: { view: TaskView; onError: (m: string) => void }) {
+  const initial = view.task.plan;
+  const [plan, setPlan] = useState<Plan | null>(initial);
+  const [dirty, setDirty] = useState(false);
+  const [pending, setPending] = useState(false);
+  useEffect(() => {
+    if (!dirty) setPlan(view.task.plan);
+  }, [view.task.plan, dirty]);
+  if (!plan) return null;
+  const risk = assessPlanRisk(plan);
+
+  const update = (next: Plan) => {
+    setPlan(next);
+    setDirty(true);
+  };
+  const move = (i: number, delta: number) => {
+    const j = i + delta;
+    if (j < 0 || j >= plan.subtasks.length) return;
+    const steps = [...plan.subtasks];
+    [steps[i], steps[j]] = [steps[j]!, steps[i]!];
+    update({ ...plan, subtasks: steps });
+  };
+  const run = async () => {
+    if (pending) return;
+    setPending(true);
+    try {
+      if (dirty) await api.editPlan(view.task.id, plan);
+      await api.approvePlan(view.task.id);
+      setDirty(false);
+    } catch (err) {
+      onError(err instanceof ApiError ? err.message : "Couldn't start the run.");
+    } finally {
+      setPending(false);
+    }
+  };
+  const onKeyDown = (e: KeyboardEvent) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      e.preventDefault();
+      void run();
+    }
+  };
+
+  return (
+    <div className="plan" onKeyDown={onKeyDown}>
+      {plan.reasoning ? (
+        <details className="thinking">
+          <summary>Why this plan</summary>
+          <div className="thinking__body">{plan.reasoning}</div>
+        </details>
+      ) : null}
+      {view.instinctsApplied?.length ? (
+        <div className="receipt-badges">
+          <span className="pill pill--accent" title={view.instinctsApplied.join(" | ")}>
+            {view.instinctsApplied.length} workspace instinct{view.instinctsApplied.length === 1 ? "" : "s"} routed (PCO)
+          </span>
+        </div>
+      ) : null}
+      {risk.trifecta ? (
+        <div className="receipt-badges" role="note">
+          <span
+            className="pill pill--warn pill--wrap"
+            title={`Reads untrusted content (${risk.ingestTools.join(", ")}) and can send data out (${risk.egressTools.join(", ")}). Text in a file or tool result could try to steer a later step. Check each outbound call at the gate.`}
+          >
+            ⚠ Untrusted input + outbound tools: review each gated call carefully
+          </span>
+        </div>
+      ) : null}
+      <ol className="plan__steps">
+        {plan.subtasks.map((s, i) => (
+          <li key={i} className="plan__step">
+            <span className="plan__num num">{i + 1}</span>
+            <div className="plan__body">
+              <label className="sr-only" htmlFor={`step-${i}`}>
+                Step {i + 1} goal
+              </label>
+              <textarea
+                id={`step-${i}`}
+                rows={2}
+                value={s.goal}
+                onChange={(e) => update({ ...plan, subtasks: plan.subtasks.map((x, k) => (k === i ? { ...x, goal: e.target.value } : x)) })}
+                onKeyDown={(e) => {
+                  if (e.altKey && e.key === "ArrowUp") (e.preventDefault(), move(i, -1));
+                  if (e.altKey && e.key === "ArrowDown") (e.preventDefault(), move(i, 1));
+                }}
+              />
+              <div className="plan__meta">
+                {s.tools.length ? s.tools.map((t) => <code key={t}>{t}</code>) : <span>no tools</span>}
+                <span>· {checkLabel(s.check)}</span>
+              </div>
+            </div>
+            <div className="plan__actions">
+              <button type="button" className="btn btn--quiet icon-btn" aria-label={`Move step ${i + 1} up`} disabled={i === 0} onClick={() => move(i, -1)}>
+                ↑
+              </button>
+              <button type="button" className="btn btn--quiet icon-btn" aria-label={`Move step ${i + 1} down`} disabled={i === plan.subtasks.length - 1} onClick={() => move(i, 1)}>
+                ↓
+              </button>
+              <button
+                type="button"
+                className="btn btn--quiet icon-btn"
+                aria-label={`Remove step ${i + 1}`}
+                disabled={plan.subtasks.length === 1}
+                onClick={() => update({ ...plan, subtasks: plan.subtasks.filter((_, k) => k !== i) })}
+              >
+                ✕
+              </button>
+            </div>
+          </li>
+        ))}
+      </ol>
+      <p className="ledger__hint">
+        Edit steps before running. Every file change and command still asks for your approval. Up to {MAX_SUBTASKS} steps.
+      </p>
+      <button type="button" className="btn btn--primary" disabled={pending || plan.subtasks.some((s) => s.goal.trim().length < 3)} onClick={() => void run()}>
+        {pending ? "Starting…" : "Run plan"} <kbd>{modKey}</kbd>
+        <kbd>Enter</kbd>
+      </button>
+    </div>
+  );
+}
+
+export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError: (m: string) => void }) {
+  const [pending, setPending] = useState(false);
+  const [mode, setMode] = useState<"review" | "edit" | "deny">("review");
+  const [reason, setReason] = useState("");
+  const [rememberRule, setRememberRule] = useState(false);
+  const p = call.preview;
+  const initialEditText =
+    p.kind === "write"
+      ? (p.proposedContent ?? String(call.args["content"] ?? ""))
+      : p.kind === "command"
+        ? JSON.stringify(p.argv)
+        : p.kind === "mcp"
+          ? p.argsJson
+          : JSON.stringify(call.args, null, 2);
+  const [editedText, setEditedText] = useState(initialEditText);
+  const [instinctText, setInstinctText] = useState("");
+  const ref = useRef<HTMLElement>(null);
+  useEffect(() => ref.current?.focus(), []);
+
+  const decide = async (d: DecideToolCallBody) => {
+    if (pending) return;
+    setPending(true);
+    try {
+      await api.decide(call.id, d);
+    } catch (err) {
+      onError(err instanceof ApiError ? err.message : "Couldn't send your decision.");
+      setPending(false);
+    }
+  };
+
+  const submitEdit = () => {
+    try {
+      let nextArgs: Record<string, unknown>;
+      if (p.kind === "write") {
+        nextArgs = { path: String(call.args["path"] ?? p.path), content: editedText };
+      } else if (p.kind === "command") {
+        const parsedArgv = JSON.parse(editedText) as unknown;
+        if (!Array.isArray(parsedArgv) || !parsedArgv.every((x) => typeof x === "string")) {
+          onError('Command arguments must be a JSON string array, e.g. ["cmd", "/c", "npm", "test"].');
+          return;
+        }
+        nextArgs = { argv: parsedArgv };
+      } else {
+        nextArgs = JSON.parse(editedText) as Record<string, unknown>;
+      }
+      const instinct = instinctText.trim();
+      void decide({
+        decision: "edit",
+        args: nextArgs,
+        ...(instinct.length >= 3 ? { saveInstinct: instinct } : {}),
+      });
+    } catch (err) {
+      onError(`Invalid edited JSON: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const submitDeny = () => {
+    const trimmed = reason.trim();
+    void decide({
+      decision: "deny",
+      ...(trimmed ? { reason: trimmed } : {}),
+      ...(rememberRule && trimmed.length >= 3 ? { saveInstinct: trimmed } : {}),
+    });
+  };
+
+  const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
+    const target = e.target instanceof HTMLElement ? e.target : null;
+    const action = gateShortcut({
+      key: e.key,
+      ctrlKey: e.ctrlKey,
+      metaKey: e.metaKey,
+      altKey: e.altKey,
+      targetTag: target?.tagName ?? "",
+      targetEditable: target?.isContentEditable ?? false,
+    });
+    if (action === "approve") (e.preventDefault(), void decide({ decision: "approve" }));
+    if (action === "edit") (e.preventDefault(), setMode("edit"));
+    if (action === "deny") (e.preventDefault(), setMode("deny"));
+  };
+  const title =
+    p.kind === "write"
+      ? `${p.isNew ? "Create" : "Change"} file`
+      : p.kind === "command"
+        ? "Run command"
+        : p.kind === "mcp"
+          ? `MCP ${p.server} · ${p.tool}`
+          : call.name;
+
+  return (
+    <section className="gate" role="group" aria-label={`Approval needed: ${title}`} tabIndex={-1} ref={ref} onKeyDown={onKeyDown}>
+      <h3 className="gate__title">⚑ {title}</h3>
+      {p.kind === "write" ? (
+        <>
+          <p className="gate__path">
+            <code>{p.path}</code> <span className="num">· +{p.added} −{p.removed}</span>
+          </p>
+          {mode === "edit" ? (
+            <div className="field">
+              <label htmlFor={`edit-${call.id}`}>Edit file content before writing</label>
+              <textarea
+                id={`edit-${call.id}`}
+                className="gate__editor"
+                rows={10}
+                value={editedText}
+                onChange={(e) => setEditedText(e.target.value)}
+              />
+              <input
+                placeholder="Optional: save a rule for future runs (Workspace Instinct)…"
+                value={instinctText}
+                onChange={(e) => setInstinctText(e.target.value)}
+              />
+            </div>
+          ) : (
+            <pre className="gate__diff" aria-label={`Proposed changes: ${p.added} lines added, ${p.removed} removed`}>
+              {p.diff.split("\n").map((line, i) => (
+                <span key={i} className={line.startsWith("+ ") ? "diff-add" : line.startsWith("- ") ? "diff-del" : undefined}>
+                  {line}
+                  {"\n"}
+                </span>
+              ))}
+            </pre>
+          )}
+        </>
+      ) : p.kind === "command" ? (
+        <>
+          {mode === "edit" ? (
+            <div className="field">
+              <label htmlFor={`edit-cmd-${call.id}`}>Edit argv JSON array</label>
+              <textarea
+                id={`edit-cmd-${call.id}`}
+                className="gate__editor"
+                rows={3}
+                value={editedText}
+                onChange={(e) => setEditedText(e.target.value)}
+              />
+              <input
+                placeholder="Optional: save a rule for future runs (Workspace Instinct)…"
+                value={instinctText}
+                onChange={(e) => setInstinctText(e.target.value)}
+              />
+            </div>
+          ) : (
+            <pre className="gate__diff">{p.argv.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(" ")}</pre>
+          )}
+          <p className="gate__path">
+            in <code>{p.cwd}</code> · stops after <span className="num">{p.timeoutMs / 1000}</span> s · no secrets in its environment
+          </p>
+        </>
+      ) : p.kind === "mcp" ? (
+        mode === "edit" ? (
+          <textarea className="gate__editor" rows={6} value={editedText} onChange={(e) => setEditedText(e.target.value)} />
+        ) : (
+          <pre className="gate__diff">{p.argsJson}</pre>
+        )
+      ) : null}
+
+      {mode === "deny" ? (
+        <div className="field">
+          <label htmlFor={`deny-${call.id}`}>Reason for the model (optional)</label>
+          <input
+            id={`deny-${call.id}`}
+            autoFocus
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") (e.preventDefault(), submitDeny());
+              if (e.key === "Escape") (e.preventDefault(), e.stopPropagation(), setMode("review"));
+            }}
+          />
+          {reason.trim().length >= 3 ? (
+            <label className="toggle" style={{ paddingInline: 0 }}>
+              <input type="checkbox" checked={rememberRule} onChange={(e) => setRememberRule(e.target.checked)} />
+              Save as a Workspace Instinct so future runs remember this rule
+            </label>
+          ) : null}
+        </div>
+      ) : null}
+
+      <div className="gate__actions">
+        {mode === "edit" ? (
+          <>
+            <button type="button" className="btn btn--primary" disabled={pending} onClick={submitEdit}>
+              Save &amp; Approve
+            </button>
+            <button type="button" className="btn" disabled={pending} onClick={() => setMode("review")}>
+              Back
+            </button>
+          </>
+        ) : (
+          <>
+            <button type="button" className="btn btn--primary" disabled={pending} onClick={() => void decide({ decision: "approve" })} aria-keyshortcuts="A">
+              Approve <kbd>A</kbd>
+            </button>
+            <button type="button" className="btn" disabled={pending} onClick={() => setMode("edit")} aria-keyshortcuts="E">
+              Edit <kbd>E</kbd>
+            </button>
+            {mode === "deny" ? (
+              <button type="button" className="btn btn--danger" disabled={pending} onClick={submitDeny}>
+                Confirm Deny
+              </button>
+            ) : (
+              <button type="button" className="btn" disabled={pending} onClick={() => setMode("deny")} aria-keyshortcuts="D">
+                Deny <kbd>D</kbd>
+              </button>
+            )}
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
+
+export function RunLedger({
+  taskId,
+  onClose,
+  onSwitchTask,
+  sharedView,
+  sharedConnected,
+  onUpdateView,
+}: {
+  taskId: string;
+  onClose: () => void;
+  onSwitchTask?: ((nextTaskId: string) => void) | undefined;
+  sharedView?: TaskView | null | undefined;
+  sharedConnected?: boolean | undefined;
+  onUpdateView?: ((next: TaskView | null) => void) | undefined;
+}) {
+  const usesShared = sharedView !== undefined;
+  const [localView, setLocalView] = useState<TaskView | null>(null);
+  const [localConnected, setLocalConnected] = useState(true);
+  const view = usesShared ? sharedView : localView;
+  const connected = usesShared ? (sharedConnected ?? true) : localConnected;
+  const setView = usesShared ? (onUpdateView ?? (() => undefined)) : setLocalView;
+  const [error, setError] = useState<string | null>(null);
+  const [revertNotice, setRevertNotice] = useState<string | null>(null);
+  const [busyAction, setBusyAction] = useState(false);
+  const [revertArmed, setRevertArmed] = useState(false);
+  const active = view !== null && !isTerminalTask(view.task.state);
+  const now = useNow(active);
+
+  useEffect(() => {
+    setError(null);
+    setRevertNotice(null);
+    if (usesShared) return;
+    setLocalView(null);
+    return subscribeTask(taskId, setLocalView, setLocalConnected);
+  }, [taskId, usesShared]);
+
+  if (!view)
+    return (
+      <aside className="ledger" aria-label="Run" aria-busy="true">
+        <p className="ledger__hint">Loading run…</p>
+      </aside>
+    );
+  const { task, subtasks, toolCalls } = view;
+  const pendingCalls = toolCalls.filter((c) => c.status === "pending_approval");
+
+  const handleRevert = async () => {
+    if (busyAction) return;
+    setBusyAction(true);
+    try {
+      const res = await api.revertTask(task.id);
+      setView(res.view);
+      setRevertNotice(`Reverted ${res.revertedFiles.length} file${res.revertedFiles.length === 1 ? "" : "s"} (${res.revertedFiles.join(", ")}).`);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Couldn't revert file changes.");
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleReplan = async () => {
+    if (busyAction) return;
+    setBusyAction(true);
+    try {
+      const res = await api.replanTask(task.id);
+      onSwitchTask?.(res.task.id);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Couldn't draft a recovery plan.");
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  return (
+    <aside className="ledger" aria-label="Run">
+      <header className="ledger__head">
+        <div style={{ minInlineSize: 0 }}>
+          <div className="ledger__eyebrow">RUN · {taskLabel(task.state).toUpperCase()}</div>
+          <h2 className="ledger__title">{task.goal}</h2>
+          <p className="ledger__stage num" role="status">
+            {task.stage ?? (connected ? "" : "Reconnecting…")}
+          </p>
+        </div>
+        {/* Cancel run stops the run at once, so keep it well away from the harmless close button. */}
+        <div style={{ display: "flex", gap: "var(--s-4)", flexShrink: 0 }}>
+          {active ? (
+            <button type="button" className="btn btn--quiet btn--danger" onClick={() => void api.cancelTask(task.id).catch((err: unknown) => setError(err instanceof ApiError ? err.message : "Couldn't cancel."))}>
+              Cancel run
+            </button>
+          ) : null}
+          <button type="button" className="btn btn--quiet icon-btn" aria-label="Close run pane" onClick={onClose}>
+            ✕
+          </button>
+        </div>
+      </header>
+
+      {error ? (
+        <div className="turn__error" role="alert">
+          <p>{error}</p>
+          <button type="button" className="btn btn--quiet" onClick={() => setError(null)}>
+            Dismiss
+          </button>
+        </div>
+      ) : null}
+
+      {revertNotice ? (
+        <div className="notice" role="status">
+          <p>↺ {revertNotice}</p>
+        </div>
+      ) : null}
+
+      {task.state === "planning" || task.state === "draft" ? <p className="ledger__hint">Scouting the workspace tree and drafting single-step actions…</p> : null}
+      {task.state === "awaiting_plan_approval" ? <PlanReview view={view} onError={setError} /> : null}
+
+      {task.state !== "awaiting_plan_approval" && subtasks.length > 0 ? (
+        <ol className="ledger__steps" aria-label="Steps">
+          {subtasks.map((s) => {
+            const v = STEP_VIEW[s.state];
+            const isCurrent = s.state === "running" || s.state === "blocked_on_approval";
+            return (
+              <li key={s.id} className="step" data-state={s.state} aria-current={isCurrent ? "step" : undefined}>
+                <span className="step__icon" aria-hidden="true">
+                  {v.icon}
+                </span>
+                <div className="step__body">
+                  <div className="step__title">
+                    {s.index + 1}. {s.goal}
+                  </div>
+                  <div className="step__meta num">
+                    <span>{v.label}</span>
+                    {s.iterations > 0 ? <span>iteration {s.iterations}/{MAX_TOOL_ITERATIONS}</span> : null}
+                    {s.attempts > 1 ? <span>attempt {s.attempts}</span> : null}
+                    {s.tokensUsed > 0 ? (
+                      <span>
+                        <meter min={0} max={SUBTASK_TOKEN_BUDGET} value={s.tokensUsed} aria-label="Tokens used" /> {(s.tokensUsed / 1000).toFixed(1)}K / {SUBTASK_TOKEN_BUDGET / 1000}K tokens
+                      </span>
+                    ) : null}
+                    {s.startedAt ? <time>{elapsed(s.startedAt, s.finishedAt, now)}</time> : null}
+                  </div>
+                  {s.summary && s.state === "succeeded" ? <p className="step__summary">{s.summary}</p> : null}
+                  {s.error && s.state !== "succeeded" ? <p className="step__error">{s.error}</p> : null}
+                </div>
+              </li>
+            );
+          })}
+        </ol>
+      ) : null}
+
+      {pendingCalls.map((c) => (
+        <ApprovalGate key={c.id} call={c} onError={setError} />
+      ))}
+
+      {task.state === "done" && task.summary ? (
+        <section className="ledger__result">
+          <h3>Result</h3>
+          <p style={{ whiteSpace: "pre-wrap" }}>{task.summary}</p>
+        </section>
+      ) : null}
+      {task.state === "failed" && task.error ? (
+        <div className="turn__error" role="alert">
+          <p>{task.error}</p>
+        </div>
+      ) : null}
+
+      {!active && (view.canRevert || task.state === "failed") ? (
+        <div style={{ display: "flex", gap: "var(--s-3)", flexWrap: "wrap", justifyContent: "space-between" }}>
+          {task.state === "failed" && onSwitchTask ? (
+            <button type="button" className="btn btn--primary" disabled={busyAction} onClick={() => void handleReplan()}>
+              Adaptive Re-plan
+            </button>
+          ) : null}
+          {view.canRevert ? (
+            // Revert can't be undone: the first click arms it, the second (within 4 s) reverts. Same pattern as Deny.
+            <button
+              type="button"
+              className={revertArmed ? "btn btn--danger" : "btn"}
+              title={
+                toolCalls.some((c) => c.name === "shell" && c.status === "done")
+                  ? "Restores the files this run edited. Shell commands it ran (installs, git, generated files) can't be undone."
+                  : "Restores the files this run edited to how they were before it started."
+              }
+              disabled={busyAction}
+              onClick={() => {
+                if (!revertArmed) {
+                  setRevertArmed(true);
+                  window.setTimeout(() => setRevertArmed(false), 4_000);
+                  return;
+                }
+                setRevertArmed(false);
+                void handleRevert();
+              }}
+            >
+              {revertArmed ? "Confirm revert ↺" : "Revert file changes ↺"}
+              {toolCalls.some((c) => c.name === "shell" && c.status === "done") ? " (shell effects stay)" : ""}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </aside>
+  );
+}

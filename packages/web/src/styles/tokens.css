@@ -1,0 +1,107 @@
+/* Clockwork Orchestrator design tokens (from the /design-wow studio). Hex first, OKLCH when supported. */
+:root {
+  color-scheme: dark;
+  --bg-well: #0e1415;
+  --bg-canvas: #131a1b;
+  --bg-surface: #1a2224;
+  --bg-elevated: #222c2f;
+  --ink-1: #ecf1f2;
+  --ink-2: #a0acaf;
+  --accent: #60d3cd;
+  --accent-ink: #001b1a;
+  --ok: #77cb7b;
+  --warn: #efb656;
+  --danger: #f3766f;
+  --hairline: color-mix(in srgb, var(--ink-1) 8%, transparent);
+  --hairline-strong: color-mix(in srgb, var(--ink-1) 14%, transparent);
+  --rim: inset 0 1px 0 color-mix(in srgb, var(--ink-1) 7%, transparent);
+  --shadow-pop: 0 1px 2px rgb(0 0 0 / 0.35), 0 12px 28px -8px rgb(0 0 0 / 0.45);
+  --scrim: rgb(5 8 9 / 0.55);
+
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Cascadia Code", "Cascadia Mono", Consolas, ui-monospace, monospace;
+  --fs-meta: 12px;
+  --fs-small: 13px;
+  --fs-body: 14.5px;
+  --fs-title: 18px;
+  --fs-display: 24px;
+  --lh-body: 1.55;
+  --lh-tight: 1.2;
+  --measure: 72ch;
+
+  --s-1: 4px; --s-2: 8px; --s-3: 12px; --s-4: 16px; --s-5: 20px; --s-6: 24px; --s-8: 32px; --s-12: 48px;
+  --r-sm: 6px; --r-md: 10px; --r-lg: 14px;
+
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --t-micro: 140ms;
+  --t-space: 240ms;
+  --t-exit: 180ms;
+
+  --strip-h: 38px;
+}
+
+@supports (color: oklch(0.5 0.1 200)) {
+  :root {
+    --bg-well: oklch(0.185 0.010 215);
+    --bg-canvas: oklch(0.210 0.011 215);
+    --bg-surface: oklch(0.245 0.013 215);
+    --bg-elevated: oklch(0.285 0.015 215);
+    --ink-1: oklch(0.955 0.006 210);
+    --ink-2: oklch(0.735 0.014 215);
+    --accent: oklch(0.80 0.105 190);
+    --accent-ink: oklch(0.20 0.035 190);
+    --ok: oklch(0.77 0.14 145);
+    --warn: oklch(0.81 0.13 78);
+    --danger: oklch(0.71 0.155 25);
+  }
+}
+
+[data-theme="paper"] {
+  color-scheme: light;
+  --bg-well: #ece9e4; --bg-canvas: #f8f5f1; --bg-surface: #fefdfc; --bg-elevated: #f2efe9;
+  --ink-1: #171c23; --ink-2: #575d65;
+  --accent: #21579c; --accent-ink: #fbfaf7;
+  --ok: #277539; --warn: #a25f12; --danger: #ba3630;
+  --rim: inset 0 1px 0 rgb(255 255 255 / 0.85);
+  --shadow-pop: 0 1px 2px rgb(23 28 35 / 0.08), 0 12px 28px -10px rgb(23 28 35 / 0.18);
+  --scrim: rgb(23 28 35 / 0.28);
+}
+
+[data-theme="walnut"] {
+  --bg-well: #171310; --bg-canvas: #1d1815; --bg-surface: #26201c; --bg-elevated: #312a25;
+  --ink-1: #f2eee7; --ink-2: #b3aba1;
+  --accent: #e2bc64; --accent-ink: #201702;
+  --ok: #6fc884; --warn: #f39254; --danger: #ee6d69;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body, #root { margin: 0; height: 100%; }
+html {
+  background: var(--bg-canvas);
+  color: var(--ink-1);
+  font: var(--fs-body) / var(--lh-body) var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+  overflow-x: clip;
+}
+::selection { background: color-mix(in srgb, var(--accent) 30%, transparent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-sm); }
+* { scrollbar-width: thin; scrollbar-color: var(--hairline-strong) transparent; }
+button, input, textarea, select { font: inherit; color: inherit; }
+.num, time, .tok { font-variant-numeric: tabular-nums; }
+kbd {
+  font: 11px / 1 var(--font-mono);
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: var(--bg-well);
+  border: 1px solid var(--hairline-strong);
+  box-shadow: inset 0 -1px 0 var(--hairline-strong);
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+@media (prefers-reduced-motion: reduce) {
+  /* iteration-count 1: infinite loops (busy dot, caret) would otherwise strobe at a random phase every 1ms. */
+  *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; scroll-behavior: auto !important; }
+}

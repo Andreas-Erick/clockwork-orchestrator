@@ -1,0 +1,396 @@
+import { mkdirSync } from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import {
+  Conversation,
+  ConversationId,
+  ConversationLedger,
+  IntelligenceReceipt,
+  MessageId,
+  StoredMessage,
+  UsageStats,
+  type MessageStatus,
+  type ProviderId,
+} from "@co/core";
+
+/** Numbered, forward-only migrations, applied in a transaction at startup. */
+export const MIGRATIONS: readonly { version: number; sql: string }[] = [
+  {
+    version: 1,
+    sql: `
+      CREATE TABLE conversations (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX conversations_updated_at ON conversations(updated_at DESC);
+      CREATE TABLE messages (
+        id TEXT PRIMARY KEY,
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL,
+        role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+        content TEXT NOT NULL,
+        thinking TEXT,
+        provider TEXT,
+        model TEXT,
+        status TEXT NOT NULL CHECK (status IN ('complete', 'streaming', 'error', 'aborted')),
+        usage_json TEXT,
+        error TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE (conversation_id, seq)
+      );
+    `,
+  },
+  {
+    version: 2,
+    sql: `
+      CREATE TABLE workspaces (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        path TEXT NOT NULL UNIQUE,
+        read_only INTEGER NOT NULL CHECK (read_only IN (0, 1)),
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE tasks (
+        id TEXT PRIMARY KEY,
+        goal TEXT NOT NULL,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        state TEXT NOT NULL,
+        plan_json TEXT,
+        summary TEXT,
+        error TEXT,
+        stage TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX tasks_updated_at ON tasks(updated_at DESC);
+      CREATE INDEX tasks_workspace ON tasks(workspace_id);
+      CREATE TABLE subtasks (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        idx INTEGER NOT NULL,
+        goal TEXT NOT NULL,
+        tools_json TEXT NOT NULL,
+        check_json TEXT NOT NULL,
+        state TEXT NOT NULL,
+        iterations INTEGER NOT NULL DEFAULT 0,
+        tokens_used INTEGER NOT NULL DEFAULT 0,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        summary TEXT,
+        error TEXT,
+        started_at TEXT,
+        finished_at TEXT,
+        UNIQUE (task_id, idx)
+      );
+      CREATE TABLE tool_calls (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        subtask_id TEXT NOT NULL REFERENCES subtasks(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        args_json TEXT NOT NULL,
+        mutating INTEGER NOT NULL CHECK (mutating IN (0, 1)),
+        status TEXT NOT NULL,
+        preview_json TEXT NOT NULL,
+        output TEXT,
+        deny_reason TEXT,
+        created_at TEXT NOT NULL,
+        decided_at TEXT
+      );
+      CREATE INDEX tool_calls_task ON tool_calls(task_id, created_at);
+      CREATE INDEX tool_calls_subtask ON tool_calls(subtask_id);
+    `,
+  },
+  {
+    version: 3,
+    sql: `
+      ALTER TABLE conversations ADD COLUMN ledger_json TEXT;
+      ALTER TABLE messages ADD COLUMN receipt_json TEXT;
+      ALTER TABLE workspaces ADD COLUMN indexed_chunks INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE workspaces ADD COLUMN indexed_at TEXT;
+      ALTER TABLE tool_calls ADD COLUMN edited_by_user INTEGER NOT NULL DEFAULT 0;
+
+      CREATE TABLE task_snapshots (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        subtask_id TEXT NOT NULL REFERENCES subtasks(id) ON DELETE CASCADE,
+        rel_path TEXT NOT NULL,
+        existed INTEGER NOT NULL CHECK (existed IN (0, 1)),
+        before_content TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX task_snapshots_task ON task_snapshots(task_id, created_at DESC);
+
+      CREATE TABLE workspace_instincts (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        rule TEXT NOT NULL,
+        source TEXT NOT NULL CHECK (source IN ('user', 'denial', 'gate_edit')),
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX workspace_instincts_ws ON workspace_instincts(workspace_id, created_at DESC);
+
+      CREATE TABLE rag_chunks (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        rel_path TEXT NOT NULL,
+        start_line INTEGER NOT NULL,
+        end_line INTEGER NOT NULL,
+        header TEXT NOT NULL,
+        content TEXT NOT NULL,
+        embedding_json TEXT,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX rag_chunks_ws ON rag_chunks(workspace_id, rel_path);
+
+      CREATE VIRTUAL TABLE rag_chunks_fts USING fts5(
+        chunk_id UNINDEXED,
+        workspace_id UNINDEXED,
+        header,
+        content,
+        tokenize='unicode61'
+      );
+
+      CREATE TABLE mcp_servers (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        transport TEXT NOT NULL CHECK (transport IN ('stdio', 'http')),
+        command TEXT,
+        args_json TEXT NOT NULL,
+        url TEXT,
+        enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+        created_at TEXT NOT NULL
+      );
+    `,
+  },
+  {
+    version: 4,
+    sql: `
+      CREATE TABLE intel_snapshots (
+        cache_key TEXT PRIMARY KEY,
+        task TEXT NOT NULL,
+        custom_query TEXT,
+        report_json TEXT NOT NULL,
+        scanned_at TEXT NOT NULL
+      );
+    `,
+  },
+  {
+    version: 5,
+    sql: `
+      ALTER TABLE workspaces ADD COLUMN sensitive INTEGER NOT NULL DEFAULT 0;
+    `,
+  },
+];
+
+export interface MessagePatch {
+  readonly content?: string;
+  readonly thinking?: string | null;
+  readonly status?: MessageStatus;
+  readonly usage?: UsageStats | null;
+  readonly error?: string | null;
+  readonly receipt?: IntelligenceReceipt | null;
+}
+
+export interface Store {
+  createConversation(title: string): Conversation;
+  listConversations(limit: number, beforeUpdatedAt?: string): Conversation[];
+  getConversation(id: ConversationId): Conversation | undefined;
+  renameConversation(id: ConversationId, title: string): Conversation | undefined;
+  updateConversationLedger(id: ConversationId, ledger: ConversationLedger | null): Conversation | undefined;
+  deleteConversation(id: ConversationId): boolean;
+  listMessages(conversationId: ConversationId): StoredMessage[];
+  insertMessage(input: {
+    conversationId: ConversationId;
+    role: "user" | "assistant";
+    content: string;
+    status: MessageStatus;
+    provider: ProviderId | null;
+    model: string | null;
+  }): StoredMessage;
+  updateMessage(id: MessageId, patch: MessagePatch): StoredMessage;
+  /** Marks messages left streaming by a crash or restart as errors. Returns how many. */
+  recoverInterrupted(): number;
+  /** The underlying database, for sibling repositories that share the connection. */
+  readonly database: DatabaseSync;
+  close(): void;
+}
+
+/** Shape of a messages row as node:sqlite returns it; parsed, not cast, at the storage boundary. */
+const MessageRow = z.object({
+  id: z.string(),
+  conversation_id: z.string(),
+  role: z.string(),
+  content: z.string(),
+  thinking: z.string().nullable(),
+  provider: z.string().nullable(),
+  model: z.string().nullable(),
+  status: z.string(),
+  usage_json: z.string().nullable(),
+  receipt_json: z.string().nullable(),
+  error: z.string().nullable(),
+  created_at: z.string(),
+});
+
+function parseOptionalJson<T>(schema: { safeParse: (v: unknown) => { success: true; data: T } | { success: false } }, json: unknown): T | null {
+  if (typeof json !== "string") return null;
+  try {
+    const parsed = schema.safeParse(JSON.parse(json));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+function rowToMessage(raw: unknown): StoredMessage {
+  const row = MessageRow.parse(raw);
+  const receipt = parseOptionalJson(IntelligenceReceipt, row.receipt_json);
+  // Persisted rows are external input too: validate on read.
+  return StoredMessage.parse({
+    id: row.id,
+    conversationId: row.conversation_id,
+    role: row.role,
+    content: row.content,
+    thinking: row.thinking,
+    provider: row.provider,
+    model: row.model,
+    status: row.status,
+    usage: parseOptionalJson(UsageStats, row.usage_json),
+    error: row.error,
+    createdAt: row.created_at,
+    ...(receipt ? { receipt } : {}),
+  });
+}
+
+function rowToConversation(row: Record<string, unknown>): Conversation {
+  const ledger = parseOptionalJson(ConversationLedger, row["ledger_json"]);
+  return Conversation.parse({
+    id: row["id"],
+    title: row["title"],
+    createdAt: row["created_at"],
+    updatedAt: row["updated_at"],
+    ...(ledger ? { ledger } : {}),
+  });
+}
+
+export function openStore(file: string, now: () => Date = () => new Date()): Store {
+  if (file !== ":memory:") mkdirSync(path.dirname(file), { recursive: true });
+  const db = new DatabaseSync(file);
+  db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
+  db.exec("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)");
+  const applied = new Set(
+    (db.prepare("SELECT version FROM schema_migrations").all() as { version: number }[]).map((r) => r.version),
+  );
+  for (const m of MIGRATIONS) {
+    if (applied.has(m.version)) continue;
+    db.exec("BEGIN");
+    try {
+      db.exec(m.sql);
+      db.prepare("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)").run(m.version, now().toISOString());
+      db.exec("COMMIT");
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw new Error(`Migration ${m.version} failed`, { cause: err });
+    }
+  }
+
+  const stmt = {
+    insertConv: db.prepare("INSERT INTO conversations (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)"),
+    listConv: db.prepare("SELECT * FROM conversations ORDER BY updated_at DESC, id DESC LIMIT ?"),
+    listConvBefore: db.prepare("SELECT * FROM conversations WHERE updated_at < ? ORDER BY updated_at DESC, id DESC LIMIT ?"),
+    getConv: db.prepare("SELECT * FROM conversations WHERE id = ?"),
+    renameConv: db.prepare("UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?"),
+    ledgerConv: db.prepare("UPDATE conversations SET ledger_json = ?, updated_at = ? WHERE id = ?"),
+    touchConv: db.prepare("UPDATE conversations SET updated_at = ? WHERE id = ?"),
+    deleteConv: db.prepare("DELETE FROM conversations WHERE id = ?"),
+    listMsg: db.prepare("SELECT * FROM messages WHERE conversation_id = ? ORDER BY seq ASC"),
+    nextSeq: db.prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM messages WHERE conversation_id = ?"),
+    insertMsg: db.prepare(
+      "INSERT INTO messages (id, conversation_id, seq, role, content, thinking, provider, model, status, usage_json, receipt_json, error, created_at) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, NULL, NULL, NULL, ?)",
+    ),
+    getMsg: db.prepare("SELECT * FROM messages WHERE id = ?"),
+    recover: db.prepare("UPDATE messages SET status = 'error', error = 'Interrupted: the server stopped while this reply was streaming.' WHERE status = 'streaming'"),
+  };
+
+  function transaction<T>(fn: () => T): T {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = fn();
+      db.exec("COMMIT");
+      return result;
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
+  return {
+    createConversation(title) {
+      const ts = now().toISOString();
+      const id = randomUUID();
+      stmt.insertConv.run(id, title, ts, ts);
+      return Conversation.parse({ id, title, createdAt: ts, updatedAt: ts });
+    },
+    listConversations(limit, before) {
+      const rows = before ? stmt.listConvBefore.all(before, limit) : stmt.listConv.all(limit);
+      return rows.map((r) => rowToConversation(r as Record<string, unknown>));
+    },
+    getConversation(id) {
+      const row = stmt.getConv.get(id);
+      return row ? rowToConversation(row as Record<string, unknown>) : undefined;
+    },
+    renameConversation(id, title) {
+      stmt.renameConv.run(title, now().toISOString(), id);
+      const row = stmt.getConv.get(id);
+      return row ? rowToConversation(row as Record<string, unknown>) : undefined;
+    },
+    updateConversationLedger(id, ledger) {
+      stmt.ledgerConv.run(ledger === null ? null : JSON.stringify(ledger), now().toISOString(), id);
+      const row = stmt.getConv.get(id);
+      return row ? rowToConversation(row as Record<string, unknown>) : undefined;
+    },
+    deleteConversation(id) {
+      return Number(stmt.deleteConv.run(id).changes) > 0;
+    },
+    listMessages(conversationId) {
+      return stmt.listMsg.all(conversationId).map((r) => rowToMessage(r));
+    },
+    insertMessage(input) {
+      return transaction(() => {
+        const ts = now().toISOString();
+        const id = randomUUID();
+        const { seq } = stmt.nextSeq.get(input.conversationId) as { seq: number };
+        stmt.insertMsg.run(id, input.conversationId, seq, input.role, input.content, input.provider, input.model, input.status, ts);
+        stmt.touchConv.run(ts, input.conversationId);
+        return rowToMessage(stmt.getMsg.get(id));
+      });
+    },
+    updateMessage(id, patch) {
+      const sets: string[] = [];
+      const values: (string | null)[] = [];
+      if (patch.content !== undefined) (sets.push("content = ?"), values.push(patch.content));
+      if (patch.thinking !== undefined) (sets.push("thinking = ?"), values.push(patch.thinking));
+      if (patch.status !== undefined) (sets.push("status = ?"), values.push(patch.status));
+      if (patch.usage !== undefined) (sets.push("usage_json = ?"), values.push(patch.usage === null ? null : JSON.stringify(patch.usage)));
+      if (patch.receipt !== undefined) (sets.push("receipt_json = ?"), values.push(patch.receipt === null ? null : JSON.stringify(patch.receipt)));
+      if (patch.error !== undefined) (sets.push("error = ?"), values.push(patch.error));
+      if (sets.length > 0) db.prepare(`UPDATE messages SET ${sets.join(", ")} WHERE id = ?`).run(...values, id);
+      const row = stmt.getMsg.get(id);
+      if (!row) throw new Error(`Message ${id} not found`);
+      return rowToMessage(row);
+    },
+    recoverInterrupted() {
+      return Number(stmt.recover.run().changes);
+    },
+    database: db,
+    close() {
+      db.close();
+    },
+  };
+}
+
+export { ConversationId, MessageId };

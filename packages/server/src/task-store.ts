@@ -1,0 +1,396 @@
+import { randomUUID } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+import { z } from "zod";
+import {
+  AcceptanceCheck,
+  McpServerConfig,
+  Plan,
+  Subtask,
+  Task,
+  ToolCallRecord,
+  ToolPreview,
+  Workspace,
+  WorkspaceInstinct,
+  type PlannedSubtask,
+  type SubtaskId,
+  type TaskId,
+  type TaskSummary,
+  type TaskView,
+  type ToolCallId,
+  type WorkspaceId,
+} from "@co/core";
+
+type Row = Record<string, unknown>;
+
+function parseJson<S extends z.ZodType>(schema: S, raw: unknown, fallback: z.output<S>): z.output<S> {
+  if (typeof raw !== "string") return fallback;
+  try {
+    const parsed = schema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+const rowToWorkspace = (r: Row): Workspace =>
+  Workspace.parse({
+    id: r["id"],
+    name: r["name"],
+    path: r["path"],
+    readOnly: r["read_only"] === 1,
+    sensitive: r["sensitive"] === 1,
+    createdAt: r["created_at"],
+    ...(typeof r["indexed_chunks"] === "number" ? { indexedChunks: r["indexed_chunks"] } : {}),
+    ...(r["indexed_at"] !== undefined ? { indexedAt: (r["indexed_at"] as string | null) ?? null } : {}),
+  });
+
+const rowToInstinct = (r: Row): WorkspaceInstinct =>
+  WorkspaceInstinct.parse({
+    id: r["id"],
+    workspaceId: r["workspace_id"],
+    rule: r["rule"],
+    source: r["source"],
+    createdAt: r["created_at"],
+  });
+
+const rowToMcpServer = (r: Row): McpServerConfig =>
+  McpServerConfig.parse({
+    id: r["id"],
+    name: r["name"],
+    transport: r["transport"],
+    command: (r["command"] as string | null) ?? null,
+    args: parseJson(z.array(z.string()), r["args_json"], []),
+    url: (r["url"] as string | null) ?? null,
+    enabled: r["enabled"] === 1,
+    createdAt: r["created_at"],
+  });
+
+const rowToTask = (r: Row): Task =>
+  Task.parse({
+    id: r["id"],
+    goal: r["goal"],
+    workspaceId: r["workspace_id"],
+    provider: r["provider"],
+    model: r["model"],
+    state: r["state"],
+    plan: parseJson(Plan.nullable(), r["plan_json"], null),
+    summary: r["summary"] ?? null,
+    error: r["error"] ?? null,
+    stage: r["stage"] ?? null,
+    createdAt: r["created_at"],
+    updatedAt: r["updated_at"],
+  });
+
+const rowToSubtask = (r: Row): Subtask =>
+  Subtask.parse({
+    id: r["id"],
+    taskId: r["task_id"],
+    index: r["idx"],
+    goal: r["goal"],
+    tools: parseJson(z.array(z.string()), r["tools_json"], []),
+    check: parseJson(AcceptanceCheck, r["check_json"], { kind: "none" }),
+    state: r["state"],
+    iterations: r["iterations"],
+    tokensUsed: r["tokens_used"],
+    attempts: r["attempts"],
+    summary: r["summary"] ?? null,
+    error: r["error"] ?? null,
+    startedAt: r["started_at"] ?? null,
+    finishedAt: r["finished_at"] ?? null,
+  });
+
+const rowToToolCall = (r: Row): ToolCallRecord =>
+  ToolCallRecord.parse({
+    id: r["id"],
+    taskId: r["task_id"],
+    subtaskId: r["subtask_id"],
+    name: r["name"],
+    args: parseJson(z.record(z.string(), z.unknown()), r["args_json"], {}),
+    mutating: r["mutating"] === 1,
+    status: r["status"],
+    preview: parseJson(ToolPreview, r["preview_json"], { kind: "none" }),
+    output: r["output"] ?? null,
+    denyReason: r["deny_reason"] ?? null,
+    createdAt: r["created_at"],
+    decidedAt: r["decided_at"] ?? null,
+    ...(r["edited_by_user"] === 1 ? { editedByUser: true } : {}),
+  });
+
+type TaskPatch = Partial<Pick<Task, "state" | "plan" | "summary" | "error" | "stage">>;
+type SubtaskPatch = Partial<Pick<Subtask, "state" | "iterations" | "tokensUsed" | "attempts" | "summary" | "error" | "startedAt" | "finishedAt">>;
+type ToolCallPatch = Partial<Pick<ToolCallRecord, "status" | "args" | "preview" | "output" | "denyReason" | "decidedAt" | "editedByUser">>;
+
+const TASK_COLS: Record<keyof TaskPatch, string> = { state: "state", plan: "plan_json", summary: "summary", error: "error", stage: "stage" };
+const SUBTASK_COLS: Record<keyof SubtaskPatch, string> = {
+  state: "state",
+  iterations: "iterations",
+  tokensUsed: "tokens_used",
+  attempts: "attempts",
+  summary: "summary",
+  error: "error",
+  startedAt: "started_at",
+  finishedAt: "finished_at",
+};
+const TOOLCALL_COLS: Record<keyof ToolCallPatch, string> = {
+  status: "status",
+  args: "args_json",
+  preview: "preview_json",
+  output: "output",
+  denyReason: "deny_reason",
+  decidedAt: "decided_at",
+  editedByUser: "edited_by_user",
+};
+
+function buildUpdate(table: string, cols: Record<string, string>, patch: Record<string, unknown>, extra: Record<string, unknown> = {}) {
+  const sets: string[] = [];
+  const values: (string | number | null)[] = [];
+  for (const [k, v] of Object.entries({ ...patch })) {
+    const col = cols[k];
+    if (!col || v === undefined) continue;
+    sets.push(`${col} = ?`);
+    if (v === null) values.push(null);
+    else if (typeof v === "boolean") values.push(v ? 1 : 0);
+    else if (typeof v === "object") values.push(JSON.stringify(v));
+    else values.push(v as string | number);
+  }
+  for (const [col, v] of Object.entries(extra)) (sets.push(`${col} = ?`), values.push(v as string));
+  return { sql: `UPDATE ${table} SET ${sets.join(", ")} WHERE id = ?`, values, empty: sets.length === 0 };
+}
+
+function snapshotBytes(value: unknown): Uint8Array | null {
+  if (value instanceof Uint8Array) return value;
+  if (typeof value === "string") return Buffer.from(value, "utf8");
+  return null;
+}
+
+export interface FileSnapshot {
+  readonly relPath: string;
+  readonly existed: boolean;
+  /** Exact pre-run bytes (BLOB), so non-UTF-8 files restore byte-for-byte. */
+  readonly beforeContent: Uint8Array | null;
+}
+
+export interface TaskStore {
+  listWorkspaces(): Workspace[];
+  getWorkspace(id: WorkspaceId): Workspace | undefined;
+  createWorkspace(input: { name: string; path: string; readOnly: boolean; sensitive?: boolean }): Workspace;
+  deleteWorkspace(id: WorkspaceId): boolean;
+  listInstincts(workspaceId: WorkspaceId): WorkspaceInstinct[];
+  addInstinct(input: { workspaceId: WorkspaceId; rule: string; source: WorkspaceInstinct["source"] }): WorkspaceInstinct;
+  deleteInstinct(id: string): boolean;
+  /** Prompt Codebook Optimization ([MI] p.10): dynamically routes top S = 4 relevant instincts per task. */
+  selectRelevantInstincts(workspaceId: WorkspaceId, query: string, maxSelect?: number): WorkspaceInstinct[];
+  listMcpServers(): McpServerConfig[];
+  addMcpServer(input: { name: string; transport: "stdio" | "http"; command?: string | undefined; args?: readonly string[] | undefined; url?: string | undefined }): McpServerConfig;
+  deleteMcpServer(id: string): boolean;
+  createTask(input: { goal: string; workspaceId: WorkspaceId; provider: Task["provider"]; model: string }): Task;
+  getTask(id: TaskId): Task | undefined;
+  listTasks(limit: number): TaskSummary[];
+  updateTask(id: TaskId, patch: TaskPatch): Task;
+  replaceSubtasks(taskId: TaskId, planned: readonly PlannedSubtask[]): Subtask[];
+  listSubtasks(taskId: TaskId): Subtask[];
+  updateSubtask(id: SubtaskId, patch: SubtaskPatch): Subtask;
+  insertToolCall(input: Omit<ToolCallRecord, "id" | "createdAt" | "decidedAt" | "output" | "denyReason" | "editedByUser">): ToolCallRecord;
+  updateToolCall(id: ToolCallId, patch: ToolCallPatch): ToolCallRecord;
+  getToolCall(id: ToolCallId): ToolCallRecord | undefined;
+  recordSnapshot(input: { taskId: TaskId; subtaskId: SubtaskId; relPath: string; existed: boolean; beforeContent: Uint8Array | null }): void;
+  listSnapshots(taskId: TaskId): FileSnapshot[];
+  clearSnapshots(taskId: TaskId): void;
+  countPendingApprovals(): number;
+  view(taskId: TaskId): TaskView | undefined;
+  recoverInterrupted(): number;
+}
+
+export function openTaskStore(db: DatabaseSync, now: () => Date = () => new Date()): TaskStore {
+  const ts = () => now().toISOString();
+  const one = (sql: string, ...params: (string | number | null)[]) => db.prepare(sql).get(...params) as Row | undefined;
+  const all = (sql: string, ...params: (string | number | null)[]) => db.prepare(sql).all(...params) as Row[];
+
+  const store: TaskStore = {
+    listWorkspaces: () => all("SELECT * FROM workspaces ORDER BY name COLLATE NOCASE").map(rowToWorkspace),
+    getWorkspace: (id) => {
+      const r = one("SELECT * FROM workspaces WHERE id = ?", id);
+      return r ? rowToWorkspace(r) : undefined;
+    },
+    createWorkspace(input) {
+      const id = randomUUID();
+      db.prepare("INSERT INTO workspaces (id, name, path, read_only, sensitive, created_at) VALUES (?, ?, ?, ?, ?, ?)").run(
+        id,
+        input.name,
+        input.path,
+        input.readOnly ? 1 : 0,
+        input.sensitive ? 1 : 0,
+        ts(),
+      );
+      return rowToWorkspace(one("SELECT * FROM workspaces WHERE id = ?", id)!);
+    },
+    deleteWorkspace: (id) => Number(db.prepare("DELETE FROM workspaces WHERE id = ?").run(id).changes) > 0,
+
+    listInstincts: (workspaceId) =>
+      all("SELECT * FROM workspace_instincts WHERE workspace_id = ? ORDER BY created_at DESC", workspaceId).map(rowToInstinct),
+
+    addInstinct(input) {
+      const normalized = input.rule.trim();
+      const existing = all("SELECT * FROM workspace_instincts WHERE workspace_id = ?", input.workspaceId)
+        .map(rowToInstinct)
+        .find((i) => i.rule.toLowerCase() === normalized.toLowerCase());
+      if (existing) return existing;
+      const id = randomUUID();
+      db.prepare("INSERT INTO workspace_instincts (id, workspace_id, rule, source, created_at) VALUES (?, ?, ?, ?, ?)").run(
+        id,
+        input.workspaceId,
+        normalized,
+        input.source,
+        ts(),
+      );
+      return rowToInstinct(one("SELECT * FROM workspace_instincts WHERE id = ?", id)!);
+    },
+
+    deleteInstinct: (id) => Number(db.prepare("DELETE FROM workspace_instincts WHERE id = ?").run(id).changes) > 0,
+
+    selectRelevantInstincts(workspaceId, query, maxSelect = 4) {
+      const allRules = store.listInstincts(workspaceId);
+      if (allRules.length <= maxSelect) return allRules;
+      const terms = (query.toLowerCase().match(/[a-z0-9_.-]{2,40}/g) ?? []).filter((t) => t.length >= 2);
+      return [...allRules]
+        .map((instinct, idx) => {
+          const lower = instinct.rule.toLowerCase();
+          let score = 0;
+          for (const term of terms) {
+            if (lower.includes(term)) score += 2;
+          }
+          // Recent user/denial corrections break ties.
+          score += Math.max(0, 1 - idx * 0.05);
+          return { instinct, score };
+        })
+        .sort((a, b) => b.score - a.score)
+        .slice(0, maxSelect)
+        .map((s) => s.instinct);
+    },
+
+    listMcpServers: () => all("SELECT * FROM mcp_servers ORDER BY name COLLATE NOCASE").map(rowToMcpServer),
+
+    addMcpServer(input) {
+      const id = randomUUID();
+      db.prepare("INSERT INTO mcp_servers (id, name, transport, command, args_json, url, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)").run(
+        id,
+        input.name.trim(),
+        input.transport,
+        input.command?.trim() || null,
+        JSON.stringify(input.args ?? []),
+        input.url?.trim() || null,
+        ts(),
+      );
+      return rowToMcpServer(one("SELECT * FROM mcp_servers WHERE id = ?", id)!);
+    },
+
+    deleteMcpServer: (id) => Number(db.prepare("DELETE FROM mcp_servers WHERE id = ?").run(id).changes) > 0,
+
+    createTask(input) {
+      const id = randomUUID();
+      const t = ts();
+      db.prepare("INSERT INTO tasks (id, goal, workspace_id, provider, model, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'draft', ?, ?)").run(
+        id, input.goal, input.workspaceId, input.provider, input.model, t, t,
+      );
+      return rowToTask(one("SELECT * FROM tasks WHERE id = ?", id)!);
+    },
+    getTask: (id) => {
+      const r = one("SELECT * FROM tasks WHERE id = ?", id);
+      return r ? rowToTask(r) : undefined;
+    },
+    listTasks: (limit) =>
+      all("SELECT id, goal, state, updated_at FROM tasks ORDER BY updated_at DESC LIMIT ?", limit).map((r) => ({
+        id: r["id"] as TaskId,
+        goal: String(r["goal"]),
+        state: r["state"] as Task["state"],
+        updatedAt: String(r["updated_at"]),
+      })),
+    updateTask(id, patch) {
+      const u = buildUpdate("tasks", TASK_COLS, patch, { updated_at: ts() });
+      db.prepare(u.sql).run(...u.values, id);
+      const r = one("SELECT * FROM tasks WHERE id = ?", id);
+      if (!r) throw new Error(`Task ${id} not found`);
+      return rowToTask(r);
+    },
+    replaceSubtasks(taskId, planned) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        db.prepare("DELETE FROM subtasks WHERE task_id = ?").run(taskId);
+        const insert = db.prepare("INSERT INTO subtasks (id, task_id, idx, goal, tools_json, check_json, state) VALUES (?, ?, ?, ?, ?, ?, 'queued')");
+        planned.forEach((p, i) => insert.run(randomUUID(), taskId, i, p.goal, JSON.stringify(p.tools), JSON.stringify(p.check)));
+        db.exec("COMMIT");
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
+      return store.listSubtasks(taskId);
+    },
+    listSubtasks: (taskId) => all("SELECT * FROM subtasks WHERE task_id = ? ORDER BY idx", taskId).map(rowToSubtask),
+    updateSubtask(id, patch) {
+      const u = buildUpdate("subtasks", SUBTASK_COLS, patch);
+      if (!u.empty) db.prepare(u.sql).run(...u.values, id);
+      const r = one("SELECT * FROM subtasks WHERE id = ?", id);
+      if (!r) throw new Error(`Subtask ${id} not found`);
+      return rowToSubtask(r);
+    },
+    insertToolCall(input) {
+      const id = randomUUID();
+      db.prepare(
+        "INSERT INTO tool_calls (id, task_id, subtask_id, name, args_json, mutating, status, preview_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      ).run(id, input.taskId, input.subtaskId, input.name, JSON.stringify(input.args), input.mutating ? 1 : 0, input.status, JSON.stringify(input.preview), ts());
+      return rowToToolCall(one("SELECT * FROM tool_calls WHERE id = ?", id)!);
+    },
+    updateToolCall(id, patch) {
+      const u = buildUpdate("tool_calls", TOOLCALL_COLS, patch);
+      if (!u.empty) db.prepare(u.sql).run(...u.values, id);
+      const r = one("SELECT * FROM tool_calls WHERE id = ?", id);
+      if (!r) throw new Error(`Tool call ${id} not found`);
+      return rowToToolCall(r);
+    },
+    getToolCall: (id) => {
+      const r = one("SELECT * FROM tool_calls WHERE id = ?", id);
+      return r ? rowToToolCall(r) : undefined;
+    },
+    recordSnapshot(input) {
+      const existing = one("SELECT id FROM task_snapshots WHERE task_id = ? AND rel_path = ?", input.taskId, input.relPath);
+      if (existing) return; // preserve the pristine pre-task baseline for 1-click full rollback
+      db.prepare(
+        "INSERT INTO task_snapshots (id, task_id, subtask_id, rel_path, existed, before_content, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      ).run(randomUUID(), input.taskId, input.subtaskId, input.relPath, input.existed ? 1 : 0, input.beforeContent, ts());
+    },
+    listSnapshots(taskId) {
+      return all("SELECT rel_path, existed, before_content FROM task_snapshots WHERE task_id = ? ORDER BY created_at DESC", taskId).map((r) => ({
+        relPath: String(r["rel_path"]),
+        existed: r["existed"] === 1,
+        // Rows written before snapshots became BLOBs hold UTF-8 text.
+        beforeContent: snapshotBytes(r["before_content"]),
+      }));
+    },
+    clearSnapshots(taskId) {
+      db.prepare("DELETE FROM task_snapshots WHERE task_id = ?").run(taskId);
+    },
+    countPendingApprovals: () => Number((one("SELECT COUNT(*) AS n FROM tool_calls WHERE status = 'pending_approval'") ?? { n: 0 })["n"]),
+    view(taskId) {
+      const task = store.getTask(taskId);
+      if (!task) return undefined;
+      const canRevert = store.listSnapshots(taskId).length > 0;
+      const instincts = store.selectRelevantInstincts(task.workspaceId, task.goal, 4).map((i) => i.rule);
+      return {
+        task,
+        subtasks: store.listSubtasks(taskId),
+        toolCalls: all("SELECT * FROM tool_calls WHERE task_id = ? ORDER BY created_at DESC LIMIT 100", taskId).map(rowToToolCall).reverse(),
+        ...(canRevert ? { canRevert: true } : {}),
+        ...(instincts.length > 0 ? { instinctsApplied: instincts } : {}),
+      };
+    },
+    recoverInterrupted() {
+      const reason = "Interrupted: the server stopped while this was running.";
+      db.prepare("UPDATE tool_calls SET status = 'denied', deny_reason = ? WHERE status IN ('pending_approval', 'running', 'approved')").run(reason);
+      db.prepare("UPDATE subtasks SET state = 'failed', error = ? WHERE state IN ('running', 'blocked_on_approval')").run(reason);
+      return Number(
+        db.prepare("UPDATE tasks SET state = 'failed', error = ?, stage = NULL, updated_at = ? WHERE state IN ('planning', 'running', 'awaiting_tool_approval', 'verifying')").run(reason, ts()).changes,
+      );
+    },
+  };
+  return store;
+}

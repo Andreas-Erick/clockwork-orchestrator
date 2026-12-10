@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+# Least privilege: the job only reads the repo. Nothing here needs to write, so a compromised dependency or
+# action can't push, tag or comment with the GITHUB_TOKEN.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Typecheck, test and build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # Windows is the primary target (paths, netstat, junctions); Linux keeps the core portable.
+        os: [windows-latest, ubuntu-latest]
+    env:
+      CI: "true"
+      # The Electron binary isn't needed to typecheck, test or bundle.
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Don't leave the token in .git/config for later steps (npm install scripts, tests) to read.
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build

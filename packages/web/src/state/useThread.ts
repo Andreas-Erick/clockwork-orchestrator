@@ -1,0 +1,221 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type {
+  ChatAttachment,
+  CognitiveEffort,
+  Conversation,
+  ConversationId,
+  PalCallSummary,
+  ProviderId,
+  RagCitation,
+  StoredMessage,
+  UsageStats,
+} from "@co/core";
+import { ApiError, api, streamMessage } from "../api/client.ts";
+import { createDeltaBatcher } from "../lib/delta-batcher.ts";
+
+export type DraftPhase = "sending" | "queued" | "loading" | "streaming";
+
+export interface Draft {
+  readonly phase: DraftPhase;
+  readonly queuePosition: number;
+  readonly content: string;
+  readonly thinking: string;
+  readonly usage: UsageStats | null;
+  readonly palCalls: readonly PalCallSummary[];
+  readonly ragCitations: readonly RagCitation[];
+  readonly ragMode: "fts5" | "hybrid" | null;
+  readonly verificationNote: string | null;
+  readonly startedAt: number;
+}
+
+export type ThreadLoad = { status: "idle" } | { status: "loading" } | { status: "ready" } | { status: "error"; message: string };
+
+export interface ThreadState {
+  readonly conversation: Conversation | null;
+  readonly messages: readonly StoredMessage[];
+  readonly draft: Draft | null;
+  readonly load: ThreadLoad;
+  readonly sendError: string | null;
+  /** Advice from the server about the current reply, e.g. predicted GPU memory overflow. */
+  readonly notice: string | null;
+}
+
+export interface SendTarget {
+  readonly provider: ProviderId;
+  readonly model: string;
+  readonly effort: CognitiveEffort;
+  readonly verifyCode: boolean;
+  readonly workspaceId?: string | undefined;
+  readonly attachment?: ChatAttachment | undefined;
+}
+
+export function useThread(conversationId: ConversationId | null, onConversationCreated: (c: Conversation) => void, onChanged: () => void) {
+  const [state, setState] = useState<ThreadState>({ conversation: null, messages: [], draft: null, load: { status: "idle" }, sendError: null, notice: null });
+  const streamAbort = useRef<AbortController | null>(null);
+  const skipNextLoad = useRef<ConversationId | null>(null);
+
+  const reload = useCallback(
+    async (id: ConversationId, signal?: AbortSignal) => {
+      setState((s) => ({ ...s, load: { status: "loading" } }));
+      try {
+        const res = await api.messages(id, signal);
+        setState((s) => ({ ...s, conversation: res.conversation, messages: res.messages, load: { status: "ready" } }));
+      } catch (err) {
+        if (signal?.aborted) return;
+        setState((s) => ({ ...s, load: { status: "error", message: err instanceof ApiError ? err.message : "Couldn't load this conversation." } }));
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!conversationId) {
+      setState((s) => (s.draft ? s : { conversation: null, messages: [], draft: null, load: { status: "idle" }, sendError: null, notice: null }));
+      return;
+    }
+    if (skipNextLoad.current === conversationId) {
+      skipNextLoad.current = null;
+      return;
+    }
+    const ac = new AbortController();
+    void reload(conversationId, ac.signal);
+    return () => ac.abort();
+  }, [conversationId, reload]);
+
+  useEffect(() => () => streamAbort.current?.abort(), []);
+
+  const stop = useCallback(() => streamAbort.current?.abort(), []);
+
+  const send = useCallback(
+    async (content: string, target: SendTarget) => {
+      if (streamAbort.current) return false; // one reply at a time per thread (double-submit lock)
+      const ac = new AbortController();
+      streamAbort.current = ac;
+      const previewContent = target.attachment
+        ? `${content}\n\n[Attached: ${target.attachment.name}]`
+        : content;
+      setState((s) => ({
+        ...s,
+        sendError: null,
+        notice: null,
+        draft: {
+          phase: "sending",
+          queuePosition: 0,
+          content: "",
+          thinking: "",
+          usage: null,
+          palCalls: [],
+          ragCitations: [],
+          ragMode: null,
+          verificationNote: null,
+          startedAt: Date.now(),
+        },
+        messages: [
+          ...s.messages,
+          {
+            // Optimistic placeholder until the server echoes the stored message (ids are branded types).
+            id: "pending-user" as StoredMessage["id"],
+            conversationId: (conversationId ?? "pending") as ConversationId,
+            role: "user",
+            content: previewContent,
+            thinking: null,
+            provider: null,
+            model: null,
+            status: "complete",
+            usage: null,
+            error: null,
+            createdAt: new Date().toISOString(),
+          } satisfies StoredMessage,
+        ],
+      }));
+      let accepted = false;
+      let failure: string | null = null;
+      // Tokens arrive at 50-150 Hz; commit them at most once per animation frame (see delta-batcher.ts).
+      const deltas = createDeltaBatcher((text, thinking) =>
+        setState((s) =>
+          s.draft ? { ...s, draft: { ...s.draft, phase: "streaming", content: s.draft.content + text, thinking: s.draft.thinking + thinking } } : s,
+        ),
+      );
+      try {
+        let id = conversationId;
+        if (!id) {
+          const { conversation } = await api.createConversation();
+          id = conversation.id;
+          skipNextLoad.current = id;
+          setState((s) => ({ ...s, conversation }));
+          onConversationCreated(conversation);
+        }
+        await streamMessage(
+          id,
+          {
+            content,
+            provider: target.provider,
+            model: target.model,
+            effort: target.effort,
+            verifyCode: target.verifyCode,
+            ...(target.workspaceId ? { workspaceId: target.workspaceId } : {}),
+            ...(target.attachment ? { attachment: target.attachment } : {}),
+          },
+          (ev) => {
+            if (ev.type === "text" || ev.type === "thinking") {
+              deltas.push(ev.type, ev.delta);
+              return;
+            }
+            deltas.flush();
+            if (ev.type === "accepted") accepted = true;
+            if (ev.type === "error") failure = ev.message;
+            setState((s) => {
+              const d = s.draft;
+              switch (ev.type) {
+                case "accepted":
+                  return { ...s, messages: s.messages.map((m) => (m.id === ("pending-user" as string) ? ev.userMessage : m)) };
+                case "queued":
+                  return d ? { ...s, draft: { ...d, phase: "queued", queuePosition: ev.position } } : s;
+                case "notice":
+                  return { ...s, notice: ev.message };
+                case "started":
+                  return d ? { ...s, draft: { ...d, phase: "loading", queuePosition: 0 } } : s;
+                case "pal":
+                  return d ? { ...s, draft: { ...d, phase: "streaming", palCalls: [...d.palCalls, ev.call] } } : s;
+                case "rag":
+                  return d ? { ...s, draft: { ...d, ragMode: ev.mode, ragCitations: ev.citations } } : s;
+                case "verification":
+                  return d ? { ...s, draft: { ...d, verificationNote: ev.detail } } : s;
+                case "usage":
+                  return d ? { ...s, draft: { ...d, usage: ev.usage } } : s;
+                case "done":
+                  return { ...s, draft: null, messages: [...s.messages, ev.message] };
+                case "error":
+                  return { ...s, draft: null };
+              }
+            });
+          },
+          ac.signal,
+        );
+        deltas.flush();
+        if (ac.signal.aborted || failure !== null) {
+          await reload(id);
+          setState((s) => ({ ...s, draft: null, sendError: accepted ? null : failure }));
+        }
+        return failure === null;
+      } catch (err) {
+        setState((s) => ({
+          ...s,
+          draft: null,
+          messages: s.messages.filter((m) => m.id !== ("pending-user" as string)),
+          sendError: err instanceof ApiError ? err.message : "The message couldn't be sent.",
+        }));
+        return false;
+      } finally {
+        deltas.discard();
+        streamAbort.current = null;
+        onChanged();
+      }
+    },
+    [conversationId, onConversationCreated, onChanged, reload],
+  );
+
+  const dismissError = useCallback(() => setState((s) => ({ ...s, sendError: null })), []);
+
+  return { state, send, stop, reload, dismissError };
+}

@@ -1,0 +1,249 @@
+import { realpath, stat } from "node:fs/promises";
+import path from "node:path";
+import { z } from "zod";
+import {
+  AppError,
+  CreateInstinctBody,
+  CreateMcpServerBody,
+  CreateTaskBody,
+  CreateWorkspaceBody,
+  DecideToolCallBody,
+  EditPlanBody,
+  ListQuery,
+  TaskId,
+  ToolCallId,
+  WorkspaceId,
+  type TaskView,
+} from "@co/core";
+import type { DelegationService } from "./delegation.ts";
+import type { EnginesService } from "./engines.ts";
+import { SECURITY_HEADERS, openSse, parseOrThrow, readJsonBody, sendJson, type Route } from "./http.ts";
+import { assertSafeMcpUrl, discoverMcpTools } from "./mcp.ts";
+import { assertWorkspaceRootAllowed } from "./path-guard.ts";
+import type { RagService } from "./rag.ts";
+import type { TaskStore } from "./task-store.ts";
+
+const ID = "([0-9a-fA-F-]{36})";
+const UuidParam = z.string().uuid();
+
+export function buildDelegationRoutes(deps: {
+  tasks: TaskStore;
+  delegation: DelegationService;
+  engines: EnginesService;
+  rag: RagService;
+}): Route[] {
+  const { tasks, delegation, engines, rag } = deps;
+  const requireTask = (raw: string | undefined) => {
+    const id = parseOrThrow(TaskId, raw);
+    if (!tasks.getTask(id)) throw new AppError("not_found", "That run doesn't exist.");
+    return id;
+  };
+  const requireWorkspace = (raw: string | undefined) => {
+    const id = parseOrThrow(WorkspaceId, raw);
+    const ws = tasks.getWorkspace(id);
+    if (!ws) throw new AppError("not_found", "That workspace doesn't exist.");
+    return ws;
+  };
+  const noContent = (res: Parameters<Route["handler"]>[0]["res"]) => {
+    res.writeHead(204, SECURITY_HEADERS);
+    res.end();
+  };
+
+  return [
+    { method: "GET", pattern: /^\/api\/workspaces$/, handler: async ({ res }) => sendJson(res, 200, { workspaces: tasks.listWorkspaces() }) },
+    {
+      method: "POST",
+      pattern: /^\/api\/workspaces$/,
+      handler: async ({ req, res }) => {
+        const body = await readJsonBody(req, CreateWorkspaceBody);
+        if (!path.isAbsolute(body.path) || body.path.startsWith("\\\\") || body.path.startsWith("//")) {
+          throw new AppError("validation_failed", "Give the full path of a folder on this computer, like C:\\dev\\project.");
+        }
+        const info = await stat(body.path).catch(() => null);
+        if (!info?.isDirectory()) throw new AppError("validation_failed", "That folder doesn't exist.");
+        const real = await realpath(body.path);
+        assertWorkspaceRootAllowed(real);
+        if (tasks.listWorkspaces().some((w) => w.path.toLowerCase() === real.toLowerCase())) throw new AppError("conflict", "That folder is already a workspace.");
+        sendJson(res, 201, { workspace: tasks.createWorkspace({ name: body.name || path.basename(real) || real, path: real, readOnly: body.readOnly ?? false, sensitive: body.sensitive ?? false }) });
+      },
+    },
+    {
+      method: "DELETE",
+      pattern: new RegExp(`^/api/workspaces/${ID}$`),
+      handler: async ({ res, params }) => {
+        const id = parseOrThrow(WorkspaceId, params[0]);
+        if (delegation.isActive(id)) throw new AppError("conflict", "A run is still working in this folder. Cancel it first.");
+        if (!tasks.deleteWorkspace(id)) throw new AppError("not_found", "That workspace doesn't exist.");
+        noContent(res);
+      },
+    },
+    {
+      method: "POST",
+      pattern: new RegExp(`^/api/workspaces/${ID}/index$`),
+      handler: async ({ res, params, signal }) => {
+        const ws = requireWorkspace(params[0]);
+        // Indexing reads every file with no gate, which would bypass a sensitive workspace's per-read approval.
+        if (ws.sensitive) throw new AppError("forbidden", "This workspace is marked sensitive, so it is never indexed for chat. Each file read is approved one by one.");
+        const stats = await rag.indexWorkspace(ws, signal);
+        sendJson(res, 200, { workspace: tasks.getWorkspace(ws.id)!, ...stats });
+      },
+    },
+    {
+      method: "GET",
+      pattern: new RegExp(`^/api/workspaces/${ID}/instincts$`),
+      handler: async ({ res, params }) => {
+        const ws = requireWorkspace(params[0]);
+        sendJson(res, 200, { instincts: tasks.listInstincts(ws.id) });
+      },
+    },
+    {
+      method: "POST",
+      pattern: new RegExp(`^/api/workspaces/${ID}/instincts$`),
+      handler: async ({ req, res, params }) => {
+        const ws = requireWorkspace(params[0]);
+        const body = await readJsonBody(req, CreateInstinctBody);
+        sendJson(res, 201, { instinct: tasks.addInstinct({ workspaceId: ws.id, rule: body.rule, source: "user" }) });
+      },
+    },
+    {
+      method: "DELETE",
+      pattern: new RegExp(`^/api/instincts/${ID}$`),
+      handler: async ({ res, params }) => {
+        const id = parseOrThrow(UuidParam, params[0]);
+        if (!tasks.deleteInstinct(id)) throw new AppError("not_found", "That workspace instinct doesn't exist.");
+        noContent(res);
+      },
+    },
+    {
+      method: "GET",
+      pattern: /^\/api\/mcp\/servers$/,
+      handler: async ({ res }) => sendJson(res, 200, { servers: tasks.listMcpServers(), tools: [] }),
+    },
+    {
+      // Discovery starts every registered stdio server, so it is a POST, never a GET with side effects ([SEC-04]).
+      method: "POST",
+      pattern: /^\/api\/mcp\/servers\/discover$/,
+      handler: async ({ res, signal }) => {
+        const servers = tasks.listMcpServers();
+        sendJson(res, 200, { servers, tools: await discoverMcpTools(servers, signal) });
+      },
+    },
+    {
+      method: "POST",
+      pattern: /^\/api\/mcp\/servers$/,
+      handler: async ({ req, res }) => {
+        const body = await readJsonBody(req, CreateMcpServerBody);
+        if (body.transport === "stdio" && !body.command) {
+          throw new AppError("validation_failed", "Give the executable command for a stdio MCP server.");
+        }
+        if (body.transport === "http") {
+          if (!body.url) throw new AppError("validation_failed", "Give the HTTP URL for a Streamable HTTP MCP server.");
+          assertSafeMcpUrl(body.url);
+        }
+        if (tasks.listMcpServers().some((s) => s.name.toLowerCase() === body.name.toLowerCase())) {
+          throw new AppError("conflict", `An MCP server named "${body.name}" already exists.`);
+        }
+        sendJson(res, 201, {
+          server: tasks.addMcpServer({
+            name: body.name,
+            transport: body.transport,
+            command: body.command,
+            args: body.args,
+            url: body.url,
+          }),
+        });
+      },
+    },
+    {
+      method: "DELETE",
+      pattern: new RegExp(`^/api/mcp/servers/${ID}$`),
+      handler: async ({ res, params }) => {
+        const id = parseOrThrow(UuidParam, params[0]);
+        if (!tasks.deleteMcpServer(id)) throw new AppError("not_found", "That MCP server doesn't exist.");
+        noContent(res);
+      },
+    },
+    {
+      method: "GET",
+      pattern: /^\/api\/tasks$/,
+      handler: async ({ res, url }) => {
+        const q = parseOrThrow(ListQuery, Object.fromEntries(url.searchParams));
+        sendJson(res, 200, { tasks: tasks.listTasks(q.limit) });
+      },
+    },
+    {
+      method: "POST",
+      pattern: /^\/api\/tasks$/,
+      handler: async ({ req, res }) => {
+        const body = await readJsonBody(req, CreateTaskBody);
+        const workspace = tasks.getWorkspace(body.workspaceId);
+        if (!workspace) throw new AppError("not_found", "That workspace doesn't exist.");
+        if (!engines.provider(body.provider)) throw new AppError("validation_failed", `Unknown engine "${body.provider}".`);
+        sendJson(res, 201, { task: delegation.createTask({ goal: body.goal, workspace, provider: body.provider, model: body.model }) });
+      },
+    },
+    { method: "GET", pattern: new RegExp(`^/api/tasks/${ID}$`), handler: async ({ res, params }) => sendJson(res, 200, tasks.view(requireTask(params[0]))) },
+    {
+      method: "GET",
+      pattern: new RegExp(`^/api/tasks/${ID}/stream$`),
+      handler: async ({ res, params, signal }) => {
+        const id = requireTask(params[0]);
+        const sse = openSse<TaskView>(res);
+        const unsubscribe = delegation.subscribe(id, (view) => sse.send(view));
+        await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+        unsubscribe();
+        sse.end();
+      },
+    },
+    {
+      method: "PUT",
+      pattern: new RegExp(`^/api/tasks/${ID}/plan$`),
+      handler: async ({ req, res, params }) => {
+        const id = requireTask(params[0]);
+        const { plan } = await readJsonBody(req, EditPlanBody);
+        sendJson(res, 200, delegation.editPlan(id, plan));
+      },
+    },
+    {
+      method: "POST",
+      pattern: new RegExp(`^/api/tasks/${ID}/approve$`),
+      handler: async ({ res, params }) => {
+        delegation.approvePlan(requireTask(params[0]));
+        noContent(res);
+      },
+    },
+    {
+      method: "POST",
+      pattern: new RegExp(`^/api/tasks/${ID}/cancel$`),
+      handler: async ({ res, params }) => {
+        delegation.cancel(requireTask(params[0]));
+        noContent(res);
+      },
+    },
+    {
+      method: "POST",
+      pattern: new RegExp(`^/api/tasks/${ID}/replan$`),
+      handler: async ({ res, params }) => {
+        const task = delegation.replanFromTask(requireTask(params[0]));
+        sendJson(res, 201, { task });
+      },
+    },
+    {
+      method: "POST",
+      pattern: new RegExp(`^/api/tasks/${ID}/revert$`),
+      handler: async ({ res, params }) => {
+        const out = await delegation.revertTask(requireTask(params[0]));
+        sendJson(res, 200, out);
+      },
+    },
+    {
+      method: "POST",
+      pattern: new RegExp(`^/api/tool-calls/${ID}/decision$`),
+      handler: async ({ req, res, params }) => {
+        const id = parseOrThrow(ToolCallId, params[0]);
+        delegation.decide(id, await readJsonBody(req, DecideToolCallBody));
+        noContent(res);
+      },
+    },
+  ];
+}

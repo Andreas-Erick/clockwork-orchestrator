@@ -1,0 +1,540 @@
+import { memo, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from "react";
+import type { ChatAttachment, CognitiveEffort, EngineStatus, IntelligenceReceipt, StoredMessage, Workspace } from "@co/core";
+import { Markdown } from "../lib/markdown.tsx";
+import { formatSeconds, modKey } from "../lib/format.ts";
+import { useDelayedFlag, useNow } from "../lib/hooks.ts";
+import type { ThreadState } from "../state/useThread.ts";
+
+const PIN_THRESHOLD_PX = 48;
+
+const EFFORT_OPTIONS: readonly { id: CognitiveEffort; label: string; hint: string }[] = [
+  { id: "auto", label: "Auto", hint: "Routes easy queries to /no_think and hard reasoning to capped thinking" },
+  { id: "instant", label: "Instant", hint: "Skips thinking overhead (/no_think) for fast answers" },
+  { id: "balanced", label: "Balanced", hint: "~2K thinking budget for multi-step questions" },
+  { id: "deep", label: "Deep", hint: "~6K thinking budget + s1 verification & code repair" },
+];
+
+interface Props {
+  readonly thread: ThreadState;
+  readonly status: EngineStatus | null;
+  readonly selectionLabel: string | null;
+  readonly blockedReason: string | null;
+  readonly effort: CognitiveEffort;
+  readonly onEffortChange: (effort: CognitiveEffort) => void;
+  readonly groundInWorkspace: boolean;
+  readonly onGroundInWorkspaceChange: (on: boolean) => void;
+  readonly onSend: (content: string, attachment?: ChatAttachment) => Promise<boolean>;
+  readonly onStop: () => void;
+  readonly onDismissError: () => void;
+  readonly onOpenEngines: () => void;
+  readonly onRetryLoad: () => void;
+  readonly mode: "chat" | "delegate";
+  readonly onModeChange: (mode: "chat" | "delegate") => void;
+  readonly workspaces: readonly Workspace[];
+  readonly workspaceId: string | null;
+  readonly onWorkspaceChange: (id: string) => void;
+  readonly onOpenWorkspaces: () => void;
+  readonly onDelegate: (goal: string) => Promise<boolean>;
+  /** The start screen, given a way to put text into the message box. */
+  readonly renderHome: (fill: (text: string) => void) => ReactNode;
+}
+
+function usageLine(m: StoredMessage): string[] {
+  const parts: string[] = [];
+  if (m.model) parts.push(m.model);
+  if (m.usage?.tokensPerSecond) parts.push(`${Math.round(m.usage.tokensPerSecond)} tok/s`);
+  if (m.usage?.prefillTokensPerSecond) parts.push(`prefill ${Math.round(m.usage.prefillTokensPerSecond)} tok/s`);
+  if (m.usage?.completionTokens) parts.push(`${m.usage.completionTokens.toLocaleString()} tokens`);
+  if (m.status === "aborted") parts.push("stopped");
+  if (m.usage?.truncated) parts.push("cut off at the length limit");
+  return parts;
+}
+
+function ReceiptBadges({ r }: { r: IntelligenceReceipt }) {
+  return (
+    <div className="receipt-badges">
+      <span className="pill" title={r.effortReason}>
+        {r.effortRequested === "auto" ? `Auto → ${r.effortResolved}` : r.effortResolved}
+      </span>
+      {r.thinkingTokensSavedEstimate ? (
+        <span className="pill pill--ok" title="Skipped redundant LRM thinking on a routine query">
+          ~{r.thinkingTokensSavedEstimate} overthinking tok saved
+        </span>
+      ) : null}
+      {r.oscillationStopped ? (
+        <span className="pill pill--warn" title={r.oscillationReason ?? "Early-exit overthinking guard"}>
+          oscillation guard ✓
+        </span>
+      ) : null}
+      {r.budgetForcedCount ? (
+        <span className="pill pill--accent" title="s1 decode-time Wait verification triggered on premature </think>">
+          s1 verified ({r.budgetForcedCount}×)
+        </span>
+      ) : null}
+      {r.palCalls?.length ? (
+        <span className="pill pill--ok" title="Calculated in air-gapped Node/SQLite sandbox">
+          PAL compute ({r.palCalls.length}) ✓
+        </span>
+      ) : null}
+      {r.codeVerification && r.codeVerification.checkedBlocks > 0 ? (
+        <span className="pill pill--ok">
+          {r.codeVerification.repaired ? "code self-repaired ✓" : `${r.codeVerification.checkedBlocks} code block${r.codeVerification.checkedBlocks === 1 ? "" : "s"} verified ✓`}
+        </span>
+      ) : null}
+      {r.rag && r.rag.retrieved > 0 ? (
+        <span className="pill pill--accent">
+          {r.rag.mode === "hybrid" ? "Hybrid RAG" : "FTS5 RAG"} · {r.rag.retrieved} chunk{r.rag.retrieved === 1 ? "" : "s"}
+        </span>
+      ) : null}
+      {r.divideAndConquerChunks ? (
+        <span className="pill pill--accent">D&C {r.divideAndConquerChunks} chunks</span>
+      ) : null}
+    </div>
+  );
+}
+
+function GlassBoxReceipt({ message }: { message: StoredMessage }) {
+  const r = message.receipt;
+  if (!r) return null;
+  return (
+    <details className="receipt">
+      <summary>
+        <span>Intelligence receipt</span>
+        <ReceiptBadges r={r} />
+      </summary>
+      <div className="receipt__body num">
+        <div>
+          <strong>Cognitive route:</strong> {r.effortReason}
+          {r.thinkingBudgetTokens > 0 ? ` (cap ${r.thinkingBudgetTokens.toLocaleString()} tok)` : " (/no_think)"}
+          {r.promptSanitizedForThinking ? " · stripped redundant manual CoT" : ""}
+          {r.conciseCotApplied ? " · concise CoT active" : ""}
+        </div>
+        <div>
+          <strong>Context hygiene:</strong> {r.activeHistoryTokens.toLocaleString()} active history tokens inside{" "}
+          {(r.rulerSafeCtx / 1024).toFixed(0)}K RULER safe ceiling (allocated {(r.numCtx / 1024).toFixed(0)}K)
+          {r.compactedTurns ? ` · ${r.compactedTurns} older turns compacted into ledger` : ""}
+        </div>
+        {r.oscillationStopped && r.oscillationReason ? (
+          <div>
+            <strong>Overthinking guard:</strong> {r.oscillationReason}
+          </div>
+        ) : null}
+        {r.palCalls?.length ? (
+          <div className="receipt__section">
+            <strong>Deterministic PAL sandbox:</strong>
+            {r.palCalls.map((c, idx) => (
+              <pre key={idx} className="receipt__code">
+                {`// ${c.tool} (${c.durationMs} ms)\n${c.code}\n=> ${c.output}`}
+              </pre>
+            ))}
+          </div>
+        ) : null}
+        {r.codeVerification?.notes.length ? (
+          <div>
+            <strong>Extrinsic verifier:</strong> {r.codeVerification.notes.join(" · ")}
+          </div>
+        ) : null}
+        {r.rag?.citations.length ? (
+          <div className="receipt__section">
+            <strong>
+              Grounded citations ({r.rag.mode.toUpperCase()}, CRAG: {r.rag.cragStatus}):
+            </strong>
+            <ul className="receipt__citations">
+              {r.rag.citations.map((c, idx) => (
+                <li key={idx}>
+                  <code>
+                    {c.source}
+                    {c.startLine ? `:L${c.startLine}-L${c.endLine ?? c.startLine}` : ""}
+                  </code>{" "}
+                  <span>— {c.snippet.slice(0, 120)}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+      </div>
+    </details>
+  );
+}
+
+/**
+ * Memoised: finished messages keep their object identity while a reply streams, so history turns skip
+ * re-rendering and Markdown re-parsing on every streamed frame. onRetry is null for every turn while streaming.
+ */
+const Turn = memo(function Turn({ message, onRetry }: { message: StoredMessage; onRetry: (() => void) | null }) {
+  if (message.role === "user") {
+    return (
+      <article className="turn turn--user" aria-label="You">
+        <div className="turn__body">{message.content}</div>
+      </article>
+    );
+  }
+  return (
+    <article className="turn turn--assistant" aria-label="Assistant">
+      <header className="turn__meta num">
+        {usageLine(message).map((p) => (
+          <span key={p}>{p}</span>
+        ))}
+      </header>
+      {message.thinking ? (
+        <details className="thinking">
+          <summary>Thinking</summary>
+          <div className="thinking__body">{message.thinking}</div>
+        </details>
+      ) : null}
+      {message.content ? <Markdown source={message.content} /> : null}
+      {message.receipt ? <GlassBoxReceipt message={message} /> : null}
+      {message.status === "error" ? (
+        <div className="turn__error" role="alert">
+          <p>{message.error ?? "The reply failed."}</p>
+          {onRetry ? (
+            <button type="button" className="btn" onClick={onRetry}>
+              Try again
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </article>
+  );
+});
+
+function DraftTurn({ thread, status }: { thread: ThreadState; status: EngineStatus | null }) {
+  const draft = thread.draft;
+  const waiting = draft !== null && draft.phase !== "streaming";
+  const showWaiting = useDelayedFlag(waiting);
+  const now = useNow(waiting);
+  if (!draft) return null;
+  const elapsed = now - draft.startedAt;
+  const swap = status?.swap;
+  let waitingText = "Sending…";
+  if (draft.phase === "queued") waitingText = `Waiting for the engine · position ${draft.queuePosition} in the queue`;
+  if (draft.phase === "loading") {
+    waitingText = swap
+      ? `Loading ${swap.to} into GPU memory · about ${formatSeconds(Math.max(0, swap.estMs - (now - Date.parse(swap.startedAt))))} left`
+      : `Waiting for the first token · ${formatSeconds(elapsed)}`;
+  }
+  return (
+    <article className="turn turn--assistant" aria-label="Assistant" aria-busy="true">
+      {draft.ragCitations.length > 0 || draft.palCalls.length > 0 || draft.verificationNote ? (
+        <div className="receipt-badges">
+          {draft.ragMode ? (
+            <span className="pill pill--accent">
+              {draft.ragMode === "hybrid" ? "Hybrid RAG" : "FTS5 RAG"} · {draft.ragCitations.length} chunks
+            </span>
+          ) : null}
+          {draft.palCalls.map((c, i) => (
+            <span key={i} className="pill pill--ok">
+              PAL {c.tool} ({c.durationMs} ms) ✓
+            </span>
+          ))}
+          {draft.verificationNote ? <span className="pill pill--warn pill--wrap">{draft.verificationNote}</span> : null}
+        </div>
+      ) : null}
+      {draft.thinking ? (
+        <details className="thinking" open={draft.content === ""}>
+          <summary>Thinking{draft.content === "" ? "…" : ""}</summary>
+          <div className="thinking__body">{draft.thinking}</div>
+        </details>
+      ) : null}
+      {draft.content ? (
+        <div>
+          <Markdown source={draft.content} />
+          <span className="caret" aria-hidden="true" />
+        </div>
+      ) : waiting && showWaiting ? (
+        <p className="turn__meta num" role="status">
+          {waitingText}
+        </p>
+      ) : null}
+    </article>
+  );
+}
+
+export function Thread(props: Props) {
+  const { thread, status, blockedReason } = props;
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [pinned, setPinned] = useState(true);
+  const [text, setText] = useState("");
+  const [attachment, setAttachment] = useState<ChatAttachment | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const streaming = thread.draft !== null;
+  const messages = thread.messages;
+
+  const onScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    setPinned(el.scrollHeight - el.scrollTop - el.clientHeight < PIN_THRESHOLD_PX);
+  };
+
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (el && pinned && (messages.length > 0 || thread.draft !== null)) el.scrollTop = el.scrollHeight;
+  }, [messages, thread.draft?.content, thread.draft?.thinking, thread.draft?.phase, pinned]);
+
+  useEffect(() => {
+    if (thread.conversation === null) inputRef.current?.focus();
+  }, [thread.conversation]);
+
+  const autosize = () => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  };
+
+  const fillComposer = (value: string) => {
+    setText(value);
+    inputRef.current?.focus();
+    requestAnimationFrame(autosize);
+  };
+
+  const onPickFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    const content = (await file.text()).slice(0, 750_000);
+    if (content.trim()) {
+      setAttachment({ name: file.name, content });
+    }
+  };
+
+  const submit = async (content: string) => {
+    const trimmed = content.trim();
+    if (!trimmed || streaming || blockedReason) return;
+    if (props.mode === "delegate" && !props.workspaceId) return props.onOpenWorkspaces();
+    const attached = attachment ?? undefined;
+    setText("");
+    setAttachment(null);
+    requestAnimationFrame(autosize);
+    setPinned(true);
+    const ok = props.mode === "delegate" ? await props.onDelegate(trimmed) : await props.onSend(trimmed, attached);
+    if (!ok) {
+      setText(trimmed);
+      if (attached) setAttachment(attached);
+    }
+  };
+
+  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      void submit(text);
+    }
+  };
+
+  const lastUserContent = [...messages].reverse().find((m) => m.role === "user")?.content ?? null;
+  const isEmpty = messages.length === 0 && !streaming && thread.load.status !== "loading";
+  const ledger = thread.conversation?.ledger ?? null;
+
+  return (
+    <section className="thread" aria-label="Conversation">
+      <div className={`thread__scroll${isEmpty ? " thread__scroll--home" : ""}`} ref={scrollRef} onScroll={onScroll}>
+        {isEmpty && thread.load.status !== "error" ? props.renderHome(fillComposer) : null}
+        <div className="thread__inner">
+          {thread.load.status === "error" ? (
+            <div className="turn__error" role="alert">
+              <p>{thread.load.message}</p>
+              <button type="button" className="btn" onClick={props.onRetryLoad}>
+                Retry
+              </button>
+            </div>
+          ) : null}
+
+          {thread.conversation && !isEmpty ? <h1 className="thread__title">{thread.conversation.title}</h1> : null}
+
+          {ledger && ledger.compactedCount > 0 ? (
+            <details className="receipt">
+              <summary>
+                <span>Pinned episodic memory · {ledger.compactedCount} older turns compacted</span>
+              </summary>
+              <div className="receipt__body">
+                {ledger.goal ? <div><strong>Goal:</strong> {ledger.goal}</div> : null}
+                {ledger.constraints.length > 0 ? <div><strong>Constraints:</strong> {ledger.constraints.join(" · ")}</div> : null}
+                {ledger.verifiedFacts.length > 0 ? <div><strong>Verified facts:</strong> {ledger.verifiedFacts.join(" · ")}</div> : null}
+              </div>
+            </details>
+          ) : null}
+
+          {messages.map((m, i) => (
+            <Turn
+              key={m.id}
+              message={m}
+              onRetry={m.status === "error" && i === messages.length - 1 && lastUserContent && !streaming ? () => void submit(lastUserContent) : null}
+            />
+          ))}
+          {thread.notice ? (
+            <div className="notice" role="status">
+              <p>⚠ {thread.notice}</p>
+            </div>
+          ) : null}
+          <DraftTurn thread={thread} status={status} />
+
+          {thread.sendError ? (
+            <div className="turn__error" role="alert">
+              <p>{thread.sendError}</p>
+              <button type="button" className="btn btn--quiet" onClick={props.onDismissError}>
+                Dismiss
+              </button>
+            </div>
+          ) : null}
+        </div>
+      </div>
+
+      <footer className="composer" style={{ position: "relative" }}>
+        {!pinned && !isEmpty ? (
+          <button
+            type="button"
+            className="btn jump-latest"
+            onClick={() => {
+              setPinned(true);
+              const el = scrollRef.current;
+              if (el) el.scrollTop = el.scrollHeight;
+            }}
+          >
+            Jump to latest ↓
+          </button>
+        ) : null}
+        {blockedReason ? (
+          <div className="notice" role="status" style={{ maxInlineSize: "var(--measure)", marginInline: "auto", marginBlockEnd: "var(--s-2)" }}>
+            <p>{blockedReason}</p>
+            <button type="button" className="btn" onClick={props.onOpenEngines}>
+              Open engines
+            </button>
+          </div>
+        ) : null}
+        <div className="composer__box">
+          {attachment ? (
+            <div className="attachment-bar">
+              <span className="pill pill--accent">
+                📄 {attachment.name} · {(attachment.content.length / 1024).toFixed(1)} KB
+                {attachment.content.length > 18_000 ? " (Divide-and-Conquer chunking active)" : ""}
+              </span>
+              <button type="button" className="btn btn--quiet" onClick={() => setAttachment(null)} aria-label="Remove attached file">
+                ✕
+              </button>
+            </div>
+          ) : null}
+          <label className="sr-only" htmlFor="composer-input">
+            Message
+          </label>
+          <textarea
+            id="composer-input"
+            ref={inputRef}
+            rows={1}
+            value={text}
+            placeholder={props.mode === "delegate" ? "Describe a task for the model to plan and carry out in the workspace" : "Message the model (math & data auto-verify via local PAL)"}
+            onChange={(e) => {
+              setText(e.target.value);
+              autosize();
+            }}
+            onKeyDown={onKeyDown}
+          />
+          <div className="composer__row">
+            <div className="mode-switch" role="group" aria-label="Mode">
+              <button type="button" aria-pressed={props.mode === "chat"} onClick={() => props.onModeChange("chat")}>
+                Chat
+              </button>
+              <button type="button" aria-pressed={props.mode === "delegate"} onClick={() => props.onModeChange("delegate")} title={`Plan and carry out a task (${modKey}+Shift+D)`}>
+                Delegate
+              </button>
+            </div>
+
+            {props.mode === "delegate" ? (
+              props.workspaces.length ? (
+                <>
+                  <label className="sr-only" htmlFor="ws-select">
+                    Workspace
+                  </label>
+                  <select id="ws-select" value={props.workspaceId ?? ""} onChange={(e) => props.onWorkspaceChange(e.target.value)}>
+                    {props.workspaces.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.name}
+                        {w.readOnly ? " (read-only)" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </>
+              ) : (
+                <button type="button" className="btn btn--quiet" onClick={props.onOpenWorkspaces}>
+                  Choose a folder…
+                </button>
+              )
+            ) : (
+              <>
+                <div className="mode-switch" role="group" aria-label="Cognitive effort">
+                  {EFFORT_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={props.effort === opt.id}
+                      onClick={() => props.onEffortChange(opt.id)}
+                      title={opt.hint}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                {props.workspaces.length > 0 ? (
+                  <label className="toggle" title="Ground replies in the selected workspace's indexed chunks (FTS5 BM25 + Vector RRF)">
+                    <input
+                      type="checkbox"
+                      checked={props.groundInWorkspace}
+                      onChange={(e) => props.onGroundInWorkspaceChange(e.target.checked)}
+                    />
+                    RAG
+                  </label>
+                ) : null}
+                {props.groundInWorkspace && props.workspaces.length > 0 ? (
+                  <select
+                    aria-label="Grounded workspace"
+                    value={props.workspaceId ?? ""}
+                    onChange={(e) => props.onWorkspaceChange(e.target.value)}
+                  >
+                    {props.workspaces.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.name}
+                      </option>
+                    ))}
+                  </select>
+                ) : null}
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  className="sr-only"
+                  accept=".txt,.md,.json,.csv,.ts,.tsx,.js,.py,.sql,.log,.yaml,.yml,.xml,.html"
+                  onChange={(e) => void onPickFile(e)}
+                />
+                <button
+                  type="button"
+                  className="btn btn--quiet"
+                  onClick={() => fileInputRef.current?.click()}
+                  title="Attach a text, code, log or CSV file (uses Divide-and-Conquer extraction on large files)"
+                >
+                  Attach
+                </button>
+              </>
+            )}
+
+            <span className="composer__hint">
+              <kbd>Enter</kbd> to {props.mode === "delegate" ? "plan" : "send"}
+            </span>
+            {streaming ? (
+              <button type="button" className="btn" onClick={props.onStop} aria-keyshortcuts="Escape">
+                Stop <kbd>Esc</kbd>
+              </button>
+            ) : (
+              <button type="button" className="btn btn--primary" disabled={!text.trim() || blockedReason !== null} onClick={() => void submit(text)}>
+                {props.mode === "delegate" ? "Plan task" : "Send"}
+              </button>
+            )}
+          </div>
+        </div>
+        <span className="sr-only" aria-live="polite">
+          {streaming ? "" : messages.at(-1)?.role === "assistant" ? "Reply finished" : ""}
+        </span>
+      </footer>
+    </section>
+  );
+}
+
+export { modKey };

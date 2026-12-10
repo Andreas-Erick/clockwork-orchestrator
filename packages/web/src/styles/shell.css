@@ -1,0 +1,82 @@
+.desk {
+  display: grid;
+  grid-template-rows: var(--strip-h) minmax(0, 1fr);
+  height: 100dvh;
+  overflow: clip;
+}
+
+/* Escapement strip: also the Electron drag region. Leaves room for Windows caption buttons. */
+.escapement {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  padding-inline-start: max(var(--s-3), env(titlebar-area-x, 0px));
+  padding-inline-end: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + var(--s-3));
+  background: var(--bg-well);
+  border-block-end: 1px solid var(--hairline);
+  font-size: var(--fs-meta);
+  color: var(--ink-2);
+  -webkit-app-region: drag;
+  user-select: none;
+  min-inline-size: 0;
+}
+.escapement :is(button, a, input, [role="button"]) { -webkit-app-region: no-drag; }
+.escapement__mark { inline-size: 16px; block-size: 16px; flex: none; }
+.escapement__spacer { flex: 1; min-inline-size: var(--s-2); }
+.escapement__item { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.escapement__hide-narrow { display: inline-flex; }
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  block-size: 26px;
+  padding-inline: var(--s-2) var(--s-3);
+  border-radius: 999px;
+  border: 1px solid var(--hairline-strong);
+  background: var(--bg-surface);
+  color: var(--ink-1);
+  font-size: var(--fs-meta);
+  font-weight: 600;
+  cursor: pointer;
+  max-inline-size: 40ch;
+  min-inline-size: 0;
+  transition: background var(--t-micro) var(--ease-out), transform 90ms ease;
+}
+.chip:hover { background: var(--bg-elevated); }
+.chip:active { transform: scale(0.98); }
+.chip__label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dot { inline-size: 8px; block-size: 8px; border-radius: 50%; flex: none; background: var(--ink-2); }
+.dot[data-state="resident"] { background: var(--accent); }
+.dot[data-state="busy"] { background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
+.dot[data-state="offline"] { background: var(--danger); }
+@keyframes pulse { 50% { opacity: 0.35; } }
+
+.vram {
+  inline-size: 96px;
+  block-size: 6px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  overflow: hidden;
+  flex: none;
+}
+.vram > span {
+  display: block;
+  block-size: 100%;
+  background: var(--accent);
+  transform-origin: left center;
+  transition: transform var(--t-space) var(--ease-out);
+}
+.vram[data-pressure="high"] > span { background: var(--warn); }
+
+.desk__main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-block-size: 0;
+  position: relative;
+}
+
+@media (max-width: 760px) {
+  .escapement__hide-narrow { display: none; }
+  .vram { inline-size: 56px; }
+}

@@ -1,0 +1,63 @@
+{
+  "name": "clockwork-orchestrator",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Chat with and delegate work to local AI models (Ollama, llama.cpp, LM Studio, vLLM). Web app and Windows desktop app from one codebase.",
+  "license": "MIT",
+  "author": "Andreas-Erick",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Andreas-Erick/clockwork-orchestrator.git"
+  },
+  "homepage": "https://github.com/Andreas-Erick/clockwork-orchestrator#readme",
+  "bugs": {
+    "url": "https://github.com/Andreas-Erick/clockwork-orchestrator/issues"
+  },
+  "keywords": [
+    "local-llm",
+    "ollama",
+    "llama-cpp",
+    "lm-studio",
+    "vllm",
+    "ai-agents",
+    "human-in-the-loop",
+    "rag",
+    "electron",
+    "react",
+    "threejs",
+    "typescript",
+    "sqlite"
+  ],
+  "type": "module",
+  "engines": {
+    "node": ">=24.15"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:server": "node --watch packages/server/src/main.ts",
+    "dev:web": "npm run dev -w @co/web",
+    "dev:desktop": "npm run dev -w @co/desktop",
+    "build": "npm run build -w @co/web && npm run build -w @co/desktop",
+    "start": "node packages/server/src/main.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p packages/web/tsconfig.json --noEmit",
+    "test": "vitest run",
+    "check": "npm run typecheck && npm run test",
+    "icons": "node scripts/build-icons.mjs",
+    "office-assets": "electron scripts/downscale-office-assets.cjs",
+    "shortcut": "electron scripts/create-shortcut.cjs"
+  },
+  "devDependencies": {
+    "@resvg/resvg-js": "^2.6.2",
+    "@types/node": "^24.19.4",
+    "png-to-ico": "^3.0.2",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "allowScripts": {
+    "electron@45.7.0": true,
+    "esbuild@0.28.2": true
+  }
+}

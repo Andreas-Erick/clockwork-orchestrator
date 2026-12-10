@@ -1,0 +1,17 @@
+# Normalize text to LF in the repository (development happens on Windows too).
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# Binary assets
+*.glb binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.pdf binary
+*.woff2 binary
+
+# Generated files: collapse in diffs and language stats
+package-lock.json -diff linguist-generated=true

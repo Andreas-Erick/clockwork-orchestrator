@@ -1,0 +1,127 @@
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import path from "node:path";
+import type { GpuStatus, ProviderId } from "@co/core";
+import { createProviders } from "@co/providers";
+import { createBenchService } from "./bench.ts";
+import { buildBenchRoutes } from "./bench-routes.ts";
+import { createChatService } from "./chat.ts";
+import type { ServerConfig } from "./config.ts";
+import { buildDelegationRoutes } from "./delegation-routes.ts";
+import { createDelegationService } from "./delegation.ts";
+import { buildDownloadRoutes } from "./download-routes.ts";
+import { createDownloadsService } from "./downloads.ts";
+import { detachedSpawner, findLaunchers, netstatProbe, type LaunchSpec, type ListenProbe, type Spawner } from "./engine-host.ts";
+import { createEnginesService, type EnginesService } from "./engines.ts";
+import { createGpuProbe } from "./gpu.ts";
+import { createRequestHandler } from "./http.ts";
+import { createIntelRadarService, type IntelFeedEndpoints } from "./intel-radar.ts";
+import { buildIntelRoutes } from "./intel-routes.ts";
+import type { Logger } from "./log.ts";
+import { createRagService } from "./rag.ts";
+import { buildRoutes } from "./routes.ts";
+import { EngineScheduler } from "./scheduler.ts";
+import { openStore, type Store } from "./store.ts";
+import { openTaskStore } from "./task-store.ts";
+
+export interface App {
+  readonly server: Server;
+  readonly url: string;
+  readonly engines: EnginesService;
+  readonly store: Store;
+  close(): Promise<void>;
+}
+
+export const VERSION = "0.2.0";
+
+/** Composition root: config -> storage/adapters -> domain -> HTTP. */
+/** Host-machine seams. Production uses the real probes; tests inject deterministic ones. */
+export interface HostDeps {
+  readonly gpu?: (signal: AbortSignal) => Promise<GpuStatus | null>;
+  readonly listenProbe?: ListenProbe;
+  readonly launchers?: Partial<Record<ProviderId, LaunchSpec>>;
+  readonly spawner?: Spawner;
+  readonly intelEndpoints?: Partial<IntelFeedEndpoints>;
+}
+
+export async function startApp(config: ServerConfig, log: Logger, env: Readonly<Record<string, string | undefined>>, host: HostDeps = {}): Promise<App> {
+  const store = openStore(config.dataDir === ":memory:" ? ":memory:" : path.join(config.dataDir, "clockwork.db"));
+  const recovered = store.recoverInterrupted();
+  if (recovered > 0) log.warn("interrupted_messages_recovered", { count: recovered });
+
+  const tasks = openTaskStore(store.database);
+  const interruptedTasks = tasks.recoverInterrupted();
+  if (interruptedTasks > 0) log.warn("interrupted_tasks_recovered", { count: interruptedTasks });
+
+  const scheduler = new EngineScheduler(1);
+  const gpu = host.gpu ?? createGpuProbe();
+  const engines = createEnginesService({
+    launchers: host.launchers ?? findLaunchers(env),
+    spawner: host.spawner ?? detachedSpawner,
+    listenProbe: host.listenProbe ?? netstatProbe,
+    env: { ...env },
+    providers: createProviders(env),
+    scheduler,
+    gpu,
+    pendingGates: () => tasks.countPendingApprovals(),
+    log: log.child({ domain: "engines" }),
+  });
+  const rag = createRagService({
+    db: store.database,
+    engines,
+    scheduler,
+    log: log.child({ domain: "rag" }),
+  });
+  const delegation = createDelegationService({
+    tasks,
+    engines,
+    scheduler,
+    log: log.child({ domain: "delegation" }),
+    onApprovalsChanged: () => engines.notify(),
+  });
+  const chat = createChatService({ store, engines, scheduler, rag, log: log.child({ domain: "chat" }) });
+  const downloads = createDownloadsService({ engines, gpu, env, log: log.child({ domain: "downloads" }) });
+  const bench = createBenchService({ engines, scheduler, log: log.child({ domain: "bench" }) });
+  const intel = createIntelRadarService({
+    db: store.database,
+    engines,
+    log: log.child({ domain: "intel" }),
+    ...(host.intelEndpoints ? { endpoints: host.intelEndpoints } : {}),
+  });
+  const routes = [
+    ...buildRoutes({ store, engines, chat, config, version: VERSION }),
+    ...buildDelegationRoutes({ tasks, delegation, engines, rag }),
+    ...buildDownloadRoutes(downloads),
+    ...buildBenchRoutes(bench),
+    ...buildIntelRoutes(intel),
+  ];
+
+  let boundPort = config.port;
+  const server = createServer(createRequestHandler({ routes, config, log, boundPort: () => boundPort }));
+  server.requestTimeout = 0; // streaming replies can run for minutes; per-reply caps live in the chat service
+  server.headersTimeout = 30_000;
+
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(config.port, config.host, () => resolve());
+  });
+  boundPort = (server.address() as AddressInfo).port;
+  const hostForUrl = config.host.includes(":") ? `[${config.host}]` : config.host;
+  const url = `http://${hostForUrl}:${boundPort}`;
+  void engines.rescan(AbortSignal.timeout(5_000)).catch((err: unknown) => log.warn("initial_scan_failed", { err }));
+
+  return {
+    server,
+    url,
+    engines,
+    store,
+    async close() {
+      delegation.dispose();
+      downloads.dispose();
+      engines.dispose();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      store.close();
+    },
+  };
+}

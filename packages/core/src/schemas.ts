@@ -1,0 +1,384 @@
+import { z } from "zod";
+
+// ---------- Providers & models ----------
+export const ProviderId = z.enum(["ollama", "llamacpp", "lmstudio", "openaiCompat"]);
+export type ProviderId = z.infer<typeof ProviderId>;
+
+export const StructuredOutputMode = z.enum(["json_schema", "grammar", "none"]);
+
+export const Capabilities = z.strictObject({
+  tools: z.boolean(),
+  thinking: z.boolean(),
+  structuredOutput: StructuredOutputMode,
+  ctxControl: z.boolean(),
+  loadUnload: z.boolean(),
+  vramIntrospection: z.boolean(),
+  streamingToolDeltas: z.enum(["whole", "fragments"]),
+  /** Backend accepts the min_p sampler ([MI] p.12 recommends 0.1). */
+  minP: z.boolean(),
+  /** The engine can download models by name (Ollama /api/pull). */
+  pull: z.boolean(),
+  /** Backend accepts granular think levels ("low" | "medium" | "high") in addition to booleans. */
+  thinkLevels: z.boolean().optional(),
+  /** Backend serves dense embeddings (/api/embed or /v1/embeddings). */
+  embeddings: z.boolean().optional(),
+  /** Backend exposes architecture metadata (/api/show). */
+  modelDetails: z.boolean().optional(),
+});
+export type Capabilities = z.infer<typeof Capabilities>;
+
+export const ModelArchitecture = z.strictObject({
+  layers: z.number().int().positive().optional(),
+  /** Hybrid attention interval (e.g. Qwen3.8-27B full_attention_interval = 4). */
+  fullAttentionInterval: z.number().int().positive().optional(),
+  kvHeads: z.number().int().positive().optional(),
+  headDim: z.number().int().positive().optional(),
+  quantization: z.string().optional(),
+  bitsPerWeight: z.number().positive().optional(),
+  capabilities: z.array(z.string()).optional(),
+  license: z.string().optional(),
+});
+export type ModelArchitecture = z.infer<typeof ModelArchitecture>;
+
+export const ModelInfo = z.strictObject({
+  id: z.string().min(1),
+  sizeBytes: z.number().int().nonnegative().optional(),
+  contextLength: z.number().int().positive().optional(),
+  family: z.string().optional(),
+  parameterSize: z.string().optional(),
+  quantization: z.string().optional(),
+  bitsPerWeight: z.number().positive().optional(),
+  capabilities: z.array(z.string()).optional(),
+  architecture: ModelArchitecture.optional(),
+  /** Empirically safe RULER effective context ceiling ([MI] p.2, 12). */
+  rulerEffectiveCtx: z.number().int().positive().optional(),
+  qualityWarnings: z.array(z.string()).optional(),
+  isEmbeddingOnly: z.boolean().optional(),
+});
+export type ModelInfo = z.infer<typeof ModelInfo>;
+
+export const ProviderStatus = z.strictObject({
+  id: ProviderId,
+  label: z.string(),
+  baseUrl: z.string(),
+  reachable: z.boolean(),
+  version: z.string().optional(),
+  models: z.array(ModelInfo),
+  /** Models can be downloaded from inside the app. */
+  canPull: z.boolean(),
+  /** The app knows how to start this engine (it is installed in a known place). */
+  canStart: z.boolean(),
+  warnings: z.array(z.strictObject({ code: z.string(), message: z.string(), fix: z.string().optional() })),
+});
+export type ProviderStatus = z.infer<typeof ProviderStatus>;
+
+export const ResidentModel = z.strictObject({
+  provider: ProviderId,
+  model: z.string(),
+  numCtx: z.number().int().positive().optional(),
+  reportedVramBytes: z.number().int().nonnegative().optional(),
+});
+export type ResidentModel = z.infer<typeof ResidentModel>;
+
+export const GpuStatus = z.strictObject({
+  name: z.string(),
+  usedMb: z.number().nonnegative(),
+  totalMb: z.number().positive(),
+  utilizationPct: z.number().min(0).max(100).optional(),
+  temperatureC: z.number().nonnegative().optional(),
+  powerWatts: z.number().nonnegative().optional(),
+  powerLimitWatts: z.number().positive().optional(),
+  smClockMhz: z.number().nonnegative().optional(),
+});
+export type GpuStatus = z.infer<typeof GpuStatus>;
+
+export const VramBreakdown = z.strictObject({
+  weightsMb: z.number().nonnegative(),
+  kvCacheMb: z.number().nonnegative(),
+  computeMb: z.number().nonnegative(),
+  displayOsMb: z.number().nonnegative(),
+  freeMb: z.number().nonnegative(),
+  spilloverRisk: z.boolean(),
+  kvPrecision: z.enum(["f16", "q8_0", "fp8"]),
+});
+export type VramBreakdown = z.infer<typeof VramBreakdown>;
+
+export const CoTenancyStatus = z.strictObject({
+  kvCacheQuantized: z.boolean(),
+  flashAttentionEnabled: z.boolean(),
+  runnerPriorityOptimized: z.boolean(),
+  spilloverDetected: z.boolean(),
+  recommendations: z.array(z.string()),
+});
+export type CoTenancyStatus = z.infer<typeof CoTenancyStatus>;
+
+export const EngineStatus = z.strictObject({
+  resident: z.array(ResidentModel),
+  gpu: GpuStatus.nullable(),
+  queueDepth: z.number().int().nonnegative(),
+  pendingGates: z.number().int().nonnegative(),
+  activeRequest: z.strictObject({ provider: ProviderId, model: z.string(), startedAt: z.string() }).nullable(),
+  swap: z.strictObject({ provider: ProviderId, to: z.string(), estMs: z.number().int().nonnegative(), startedAt: z.string() }).nullable(),
+  vramBreakdown: VramBreakdown.nullable().optional(),
+  coTenancy: CoTenancyStatus.optional(),
+});
+export type EngineStatus = z.infer<typeof EngineStatus>;
+
+// ---------- Cognitive effort & intelligence telemetry ----------
+export const CognitiveEffort = z.enum(["auto", "instant", "balanced", "deep"]);
+export type CognitiveEffort = z.infer<typeof CognitiveEffort>;
+
+export const ResolvedEffort = z.enum(["instant", "balanced", "deep"]);
+export type ResolvedEffort = z.infer<typeof ResolvedEffort>;
+
+export const ThinkParam = z.union([z.boolean(), z.enum(["low", "medium", "high"])]);
+export type ThinkParam = z.infer<typeof ThinkParam>;
+
+export const PalCallSummary = z.strictObject({
+  tool: z.enum(["compute_js", "compute_sql"]),
+  code: z.string(),
+  output: z.string(),
+  durationMs: z.number().nonnegative(),
+});
+export type PalCallSummary = z.infer<typeof PalCallSummary>;
+
+export const RagCitation = z.strictObject({
+  source: z.string(),
+  startLine: z.number().int().positive().optional(),
+  endLine: z.number().int().positive().optional(),
+  score: z.number(),
+  snippet: z.string(),
+});
+export type RagCitation = z.infer<typeof RagCitation>;
+
+export const IntelligenceReceipt = z.strictObject({
+  effortRequested: CognitiveEffort,
+  effortResolved: ResolvedEffort,
+  effortReason: z.string(),
+  thinkingBudgetTokens: z.number().int().nonnegative(),
+  thinkingTokensSavedEstimate: z.number().int().nonnegative().optional(),
+  oscillationStopped: z.boolean().optional(),
+  oscillationReason: z.string().optional(),
+  budgetForcedCount: z.number().int().nonnegative().optional(),
+  conciseCotApplied: z.boolean().optional(),
+  promptSanitizedForThinking: z.boolean().optional(),
+  numCtx: z.number().int().positive(),
+  rulerSafeCtx: z.number().int().positive(),
+  activeHistoryTokens: z.number().int().nonnegative(),
+  compactedTurns: z.number().int().nonnegative().optional(),
+  divideAndConquerChunks: z.number().int().positive().optional(),
+  palCalls: z.array(PalCallSummary).optional(),
+  codeVerification: z
+    .strictObject({
+      checkedBlocks: z.number().int().nonnegative(),
+      repaired: z.boolean(),
+      notes: z.array(z.string()),
+    })
+    .optional(),
+  rag: z
+    .strictObject({
+      mode: z.enum(["fts5", "hybrid"]),
+      retrieved: z.number().int().nonnegative(),
+      cragStatus: z.enum(["grounded", "ambiguous", "abstained"]),
+      citations: z.array(RagCitation),
+    })
+    .optional(),
+});
+export type IntelligenceReceipt = z.infer<typeof IntelligenceReceipt>;
+
+// ---------- Chat ----------
+export const ToolCall = z.strictObject({
+  id: z.string(),
+  name: z.string(),
+  arguments: z.record(z.string(), z.unknown()),
+});
+export type ToolCall = z.infer<typeof ToolCall>;
+
+export const ChatMessage = z.strictObject({
+  role: z.enum(["system", "user", "assistant", "tool"]),
+  content: z.string(),
+  thinking: z.string().optional(),
+  toolCalls: z.array(ToolCall).optional(),
+  toolCallId: z.string().optional(),
+  toolName: z.string().optional(),
+});
+export type ChatMessage = z.infer<typeof ChatMessage>;
+
+export const ToolSpec = z.strictObject({
+  name: z.string().regex(/^[a-zA-Z0-9_.-]{1,64}$/),
+  description: z.string(),
+  parameters: z.record(z.string(), z.unknown()),
+});
+export type ToolSpec = z.infer<typeof ToolSpec>;
+
+export interface ChatRequest {
+  readonly model: string;
+  readonly messages: readonly ChatMessage[];
+  readonly tools?: readonly ToolSpec[];
+  /** JSON Schema the reply must satisfy (structured output). */
+  readonly format?: Record<string, unknown>;
+  readonly numCtx?: number;
+  readonly think?: ThinkParam;
+  readonly temperature?: number;
+  readonly maxTokens?: number;
+  readonly minP?: number;
+  readonly keepAlive?: string;
+}
+
+export const DoneReason = z.enum(["stop", "length", "tool_calls", "aborted", "error"]);
+export type DoneReason = z.infer<typeof DoneReason>;
+
+export const UsageStats = z.strictObject({
+  promptTokens: z.number().int().nonnegative().optional(),
+  completionTokens: z.number().int().nonnegative().optional(),
+  tokensPerSecond: z.number().nonnegative().optional(),
+  prefillTokensPerSecond: z.number().nonnegative().optional(),
+  loadDurationMs: z.number().nonnegative().optional(),
+  totalDurationMs: z.number().nonnegative().optional(),
+  /** The reply stopped at the token cap rather than finishing. */
+  truncated: z.boolean().optional(),
+});
+export type UsageStats = z.infer<typeof UsageStats>;
+
+/** The one normalized stream every provider adapter emits. */
+export const ChatEvent = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("text"), delta: z.string() }),
+  z.strictObject({ type: z.literal("thinking"), delta: z.string() }),
+  z.strictObject({ type: z.literal("toolCall"), call: ToolCall }),
+  z.strictObject({ type: z.literal("usage"), usage: UsageStats }),
+  z.strictObject({ type: z.literal("done"), reason: DoneReason }),
+]);
+export type ChatEvent = z.infer<typeof ChatEvent>;
+
+// ---------- Persistence-facing records ----------
+export const ConversationId = z.string().uuid().brand<"ConversationId">();
+export type ConversationId = z.infer<typeof ConversationId>;
+export const MessageId = z.string().uuid().brand<"MessageId">();
+export type MessageId = z.infer<typeof MessageId>;
+
+export const ConversationLedger = z.strictObject({
+  goal: z.string().max(600).optional(),
+  constraints: z.array(z.string().max(400)),
+  verifiedFacts: z.array(z.string().max(400)),
+  decisions: z.array(z.string().max(400)),
+  compactedCount: z.number().int().nonnegative(),
+  updatedAt: z.string(),
+});
+export type ConversationLedger = z.infer<typeof ConversationLedger>;
+
+export const Conversation = z.strictObject({
+  id: ConversationId,
+  title: z.string(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  ledger: ConversationLedger.nullable().optional(),
+});
+export type Conversation = z.infer<typeof Conversation>;
+
+export const MessageStatus = z.enum(["complete", "streaming", "error", "aborted"]);
+export type MessageStatus = z.infer<typeof MessageStatus>;
+
+export const StoredMessage = z.strictObject({
+  id: MessageId,
+  conversationId: ConversationId,
+  role: z.enum(["user", "assistant"]),
+  content: z.string(),
+  thinking: z.string().nullable(),
+  provider: ProviderId.nullable(),
+  model: z.string().nullable(),
+  status: MessageStatus,
+  usage: UsageStats.nullable(),
+  error: z.string().nullable(),
+  createdAt: z.string(),
+  receipt: IntelligenceReceipt.nullable().optional(),
+});
+export type StoredMessage = z.infer<typeof StoredMessage>;
+
+// ---------- API payloads (validated at the server boundary) ----------
+export const CreateConversationBody = z.strictObject({ title: z.string().trim().max(200).optional() });
+
+export const ChatAttachment = z.strictObject({
+  name: z.string().trim().min(1).max(200),
+  content: z.string().min(1).max(800_000),
+});
+export type ChatAttachment = z.infer<typeof ChatAttachment>;
+
+export const SendMessageBody = z.strictObject({
+  content: z.string().trim().min(1, "Message is empty").max(200_000),
+  provider: ProviderId,
+  model: z.string().min(1).max(200),
+  think: z.boolean().optional(),
+  effort: CognitiveEffort.optional(),
+  numCtx: z.number().int().min(512).max(1_048_576).optional(),
+  enablePal: z.boolean().optional(),
+  verifyCode: z.boolean().optional(),
+  workspaceId: z.string().uuid().optional(),
+  attachment: ChatAttachment.optional(),
+});
+export type SendMessageBody = z.infer<typeof SendMessageBody>;
+
+export const ListQuery = z.strictObject({
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+  before: z.string().optional(),
+});
+
+/** Server-sent events on POST /api/conversations/:id/messages. */
+export const ChatStreamEvent = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("accepted"), userMessage: StoredMessage, assistantMessageId: MessageId }),
+  z.strictObject({ type: z.literal("queued"), position: z.number().int().nonnegative() }),
+  z.strictObject({ type: z.literal("started") }),
+  z.strictObject({ type: z.literal("notice"), code: z.string(), message: z.string() }),
+  z.strictObject({ type: z.literal("pal"), call: PalCallSummary }),
+  z.strictObject({ type: z.literal("rag"), mode: z.enum(["fts5", "hybrid"]), cragStatus: z.enum(["grounded", "ambiguous", "abstained"]), citations: z.array(RagCitation) }),
+  z.strictObject({ type: z.literal("verification"), status: z.enum(["checking", "repaired", "verified"]), detail: z.string() }),
+  z.strictObject({ type: z.literal("text"), delta: z.string() }),
+  z.strictObject({ type: z.literal("thinking"), delta: z.string() }),
+  z.strictObject({ type: z.literal("usage"), usage: UsageStats }),
+  z.strictObject({ type: z.literal("done"), message: StoredMessage }),
+  z.strictObject({ type: z.literal("error"), code: z.string(), message: z.string() }),
+]);
+export type ChatStreamEvent = z.infer<typeof ChatStreamEvent>;
+
+// ---------- Shared estimates ----------
+/** Load-time estimate from model size, fitted to measurements on an RTX 5090 Laptop (8B ≈ 4 s, 27B ≈ 9 s). */
+export function estimateLoadMs(sizeBytes: number | undefined): number {
+  return Math.round(1_500 + (sizeBytes ?? 8e9) / 2.4e6);
+}
+
+// ---------- Model downloads ----------
+/** Ollama names: library ("qwen3:8b"), namespaced ("user/model:tag") or Hugging Face ("hf.co/org/repo:Q4_K_M"). */
+export const ModelName = z
+  .string()
+  .trim()
+  .min(1, "Enter a model name")
+  .max(200)
+  .regex(/^[a-zA-Z0-9][a-zA-Z0-9._\-]*(\/[a-zA-Z0-9._\-]+)*(:[a-zA-Z0-9._\-]+)?$/, "Use a name like qwen3:14b or hf.co/org/repo:Q4_K_M");
+
+/** One progress update from an engine's download stream. */
+export interface PullProgress {
+  readonly status: string;
+  readonly digest?: string;
+  readonly totalBytes?: number;
+  readonly completedBytes?: number;
+}
+
+export const DownloadStatus = z.enum(["starting", "downloading", "verifying", "done", "failed", "cancelled"]);
+export type DownloadStatus = z.infer<typeof DownloadStatus>;
+
+export const Download = z.strictObject({
+  id: z.string().uuid(),
+  provider: ProviderId,
+  model: z.string(),
+  status: DownloadStatus,
+  completedBytes: z.number().nonnegative(),
+  totalBytes: z.number().nonnegative().nullable(),
+  bytesPerSec: z.number().nonnegative().nullable(),
+  /** Advice shown next to the progress, e.g. "won't fit in GPU memory" or low disk space. */
+  warnings: z.array(z.string()),
+  error: z.string().nullable(),
+  startedAt: z.string(),
+  finishedAt: z.string().nullable(),
+});
+export type Download = z.infer<typeof Download>;
+
+export const StartDownloadBody = z.strictObject({ provider: ProviderId, model: ModelName });

@@ -1,0 +1,224 @@
+import type { Download, EngineStatus } from "@co/core";
+import { formatGb, formatSeconds, modKey } from "../lib/format.ts";
+import { useNow } from "../lib/hooks.ts";
+import type { LayoutMode } from "../state/prefs.ts";
+import { Mark } from "./Mark.tsx";
+
+export interface Selection {
+  readonly provider: string;
+  readonly model: string;
+}
+
+interface Props {
+  readonly status: EngineStatus | null;
+  readonly connected: boolean;
+  readonly selection: Selection | null;
+  readonly engineReachable: boolean;
+  /** The first engine scan hasn't answered yet. */
+  readonly enginesLoading?: boolean;
+  readonly warningCount: number;
+  readonly layout: LayoutMode;
+  readonly onLayoutChange: (mode: LayoutMode) => void;
+  readonly onOpenModels: () => void;
+  readonly onOpenDeck: () => void;
+  readonly onOpenEngines: () => void;
+  readonly onOpenHistory: () => void;
+  readonly onOpenApprovals: () => void;
+  readonly onOpenLab: () => void;
+  readonly onOpenIntel: () => void;
+  readonly downloads: readonly Download[];
+}
+
+const HIGH_PRESSURE = 0.9;
+
+export function Escapement({
+  status,
+  connected,
+  selection,
+  engineReachable,
+  enginesLoading = false,
+  warningCount,
+  layout,
+  onLayoutChange,
+  onOpenModels,
+  onOpenDeck,
+  onOpenEngines,
+  onOpenHistory,
+  onOpenApprovals,
+  onOpenLab,
+  onOpenIntel,
+  downloads,
+}: Props) {
+  const activeDownloads = downloads.filter((d) => d.finishedAt === null);
+  const dlTotal = activeDownloads.reduce((s, d) => s + (d.totalBytes ?? 0), 0);
+  const dlDone = activeDownloads.reduce((s, d) => s + d.completedBytes, 0);
+  const swap = status?.swap ?? null;
+  const now = useNow(swap !== null, 200);
+  const resident = status?.resident ?? [];
+  const isResident = selection ? resident.some((r) => r.provider === selection.provider && r.model === selection.model) : false;
+  const busy = status?.activeRequest !== null && status?.activeRequest !== undefined;
+  const dotState = enginesLoading && connected ? "idle" : !engineReachable || !connected ? "offline" : busy ? "busy" : isResident ? "resident" : "idle";
+  const gpu = status?.gpu ?? null;
+  const fraction = gpu ? Math.min(1, gpu.usedMb / gpu.totalMb) : 0;
+  const swapProgress = swap ? Math.min(0.95, (now - Date.parse(swap.startedAt)) / Math.max(1, swap.estMs)) : 0;
+  const spillover = status?.coTenancy?.spilloverDetected ?? false;
+
+  const chipLabel = swap ? `→ ${swap.to}` : (selection?.model ?? (enginesLoading ? "Checking engines…" : "Choose a model"));
+  const chipStatus = !connected
+    ? "server disconnected"
+    : enginesLoading
+      ? "checking engines"
+      : !engineReachable
+      ? "engine offline"
+      : swap
+        ? `loading, about ${formatSeconds(Math.max(0, swap.estMs - (now - Date.parse(swap.startedAt))))} left`
+        : busy
+          ? "generating"
+          : isResident
+            ? "loaded in GPU memory"
+            : "not loaded yet";
+
+  const gpuTitleParts = gpu ? [gpu.name] : [];
+  if (gpu?.temperatureC !== undefined) gpuTitleParts.push(`${Math.round(gpu.temperatureC)} °C`);
+  if (gpu?.powerWatts !== undefined) gpuTitleParts.push(`${Math.round(gpu.powerWatts)} W`);
+  if (gpu?.smClockMhz !== undefined) gpuTitleParts.push(`${Math.round(gpu.smClockMhz)} MHz`);
+  if (status?.vramBreakdown) {
+    const b = status.vramBreakdown;
+    gpuTitleParts.push(
+      `Weights ${formatGb(b.weightsMb)}G + KV(${b.kvPrecision}) ${formatGb(b.kvCacheMb)}G + Compute ${formatGb(b.computeMb)}G + Display ${formatGb(b.displayOsMb)}G`,
+    );
+  }
+
+  return (
+    <header className="escapement">
+      <button type="button" className="btn btn--quiet icon-btn" onClick={onOpenHistory} aria-label={`Conversations (${modKey}+B)`} title={`Conversations (${modKey}+B)`}>
+        <Mark className="escapement__mark" />
+      </button>
+      <button type="button" className="chip" onClick={onOpenModels} aria-label={`Model: ${chipLabel}, ${chipStatus}. Change model`} title={`${chipLabel}: ${chipStatus}`}>
+        <span className="dot" data-state={dotState} aria-hidden="true" />
+        <span className="chip__label">{chipLabel}</span>
+      </button>
+
+      {swap ? (
+        <span className="escapement__item" role="status">
+          <span className="vram" role="progressbar" aria-label={`Loading ${swap.to}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(swapProgress * 100)}>
+            <span style={{ transform: `scaleX(${swapProgress})` }} />
+          </span>
+          <span className="num escapement__hide-narrow">loading · ~{formatSeconds(swap.estMs)}</span>
+        </span>
+      ) : gpu ? (
+        <button
+          type="button"
+          className="btn btn--quiet escapement__item"
+          style={{ paddingInline: "var(--s-2)", minBlockSize: "26px" }}
+          onClick={onOpenEngines}
+          title={gpuTitleParts.join(" · ")}
+        >
+          <span
+            className="vram"
+            role="meter"
+            aria-label="GPU memory in use"
+            aria-valuemin={0}
+            aria-valuemax={gpu.totalMb}
+            aria-valuenow={gpu.usedMb}
+            aria-valuetext={`${formatGb(gpu.usedMb)} of ${formatGb(gpu.totalMb)} GB`}
+            data-pressure={spillover || fraction > HIGH_PRESSURE ? "high" : "normal"}
+          >
+            <span style={{ transform: `scaleX(${fraction})` }} />
+          </span>
+          <span className="num escapement__hide-narrow">
+            {formatGb(gpu.usedMb)} / {formatGb(gpu.totalMb)} GB
+            {gpu.temperatureC !== undefined ? ` · ${Math.round(gpu.temperatureC)}°C` : ""}
+          </span>
+        </button>
+      ) : null}
+
+      {status && status.queueDepth > 0 ? (
+        <span className="escapement__item num" role="status">
+          queue {status.queueDepth}
+        </span>
+      ) : null}
+
+      {status && status.pendingGates > 0 ? (
+        <button type="button" className="btn btn--quiet" onClick={onOpenApprovals} style={{ color: "var(--warn)" }} aria-label={`${status.pendingGates} approval${status.pendingGates === 1 ? "" : "s"} waiting`}>
+          ⚑ <span className="num">{status.pendingGates}</span>
+        </button>
+      ) : null}
+
+      {activeDownloads.length > 0 ? (
+        <button type="button" className="btn btn--quiet num" onClick={onOpenEngines} aria-label={`Downloading ${activeDownloads.map((d) => d.model).join(", ")}. Open engines`}>
+          ↓ {dlTotal > 0 ? `${Math.floor((dlDone / dlTotal) * 100)}%` : "…"}
+          <span className="escapement__hide-narrow escapement__dl-name" title={activeDownloads.length === 1 ? activeDownloads[0]?.model : undefined}>
+            {activeDownloads.length === 1 ? activeDownloads[0]?.model : `${activeDownloads.length} models`}
+          </span>
+        </button>
+      ) : null}
+
+      {warningCount > 0 ? (
+        <button type="button" className="btn btn--quiet" onClick={onOpenEngines} style={{ color: "var(--warn)" }} aria-label={`${warningCount} engine warning${warningCount === 1 ? "" : "s"}. Open engines`}>
+          ⚠ <span className="num">{warningCount}</span>
+        </button>
+      ) : null}
+
+      {!connected ? (
+        <span className="escapement__item" role="status" style={{ color: "var(--danger)" }}>
+          Reconnecting to the server…
+        </span>
+      ) : null}
+
+      <span className="escapement__spacer" />
+      <div className="mode-switch escapement__layout-switch" role="group" aria-label={`Workspace layout (${modKey}+Shift+3)`}>
+        <button
+          type="button"
+          aria-pressed={layout === "desk"}
+          onClick={() => onLayoutChange("desk")}
+          title="Standard 2D Dispatch Desk"
+        >
+          Desk
+        </button>
+        <button
+          type="button"
+          aria-pressed={layout === "split"}
+          onClick={() => onLayoutChange("split")}
+          title="50/50 Split: Chat & Run Ledger + Live 3D Atelier Floor"
+        >
+          Split
+        </button>
+        <button
+          type="button"
+          aria-pressed={layout === "atelier"}
+          onClick={() => onLayoutChange("atelier")}
+          title={`Fullscreen 3D Clockwork Atelier & Ops Floor (${modKey}+Shift+3)`}
+        >
+          3D Floor
+        </button>
+      </div>
+      <button
+        type="button"
+        className="btn btn--quiet"
+        onClick={onOpenIntel}
+        title={`Scan Trusted Sources for Local AI News & Best Models (${modKey}+Shift+I)`}
+        aria-label="AI Radar"
+      >
+        {/* The glyph keeps the button visible and labelled when the strip hides text at narrow widths. */}
+        <span aria-hidden="true">◎</span>
+        <span className="escapement__hide-narrow">AI Radar</span>
+      </button>
+      <button
+        type="button"
+        className="btn btn--quiet"
+        onClick={onOpenLab}
+        title={`Open Local Intelligence A/B Lab (${modKey}+Shift+L)`}
+        aria-label="A/B Lab"
+      >
+        <span aria-hidden="true">⇄</span>
+        <span className="escapement__hide-narrow">A/B Lab</span>
+      </button>
+      <button type="button" className="btn btn--quiet" onClick={onOpenDeck} aria-keyshortcuts="Control+K">
+        <span className="escapement__hide-narrow">Commands</span>
+        <kbd>{modKey}</kbd>
+        <kbd>K</kbd>
+      </button>
+    </header>
+  );
+}

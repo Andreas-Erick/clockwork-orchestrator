@@ -1,0 +1,15 @@
+{
+  "name": "@co/server",
+  "private": true,
+  "version": "0.1.0",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@co/core": "0.1.0",
+    "@co/providers": "0.1.0",
+    "zod": "^4.6.7"
+  }
+}

@@ -1,0 +1,109 @@
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import { assertWorkspaceRootAllowed, isSecretFile, resolveInside } from "../src/path-guard.ts";
+import { lineDiff } from "../src/diff.ts";
+
+const base = realpathSync(mkdtempSync(path.join(tmpdir(), "co-guard-")));
+const root = path.join(base, "ws");
+const outside = path.join(base, "outside");
+mkdirSync(path.join(root, "src"), { recursive: true });
+mkdirSync(outside);
+writeFileSync(path.join(root, "src", "a.ts"), "x");
+let linkMade = false;
+try {
+  symlinkSync(outside, path.join(root, "escape"), "junction");
+  linkMade = true;
+} catch {
+  // junctions may be unavailable; that case is skipped below
+}
+afterAll(() => rmSync(base, { recursive: true, force: true }));
+
+describe("resolveInside", () => {
+  it("resolves normal relative paths, including files that don't exist yet", async () => {
+    expect(await resolveInside(root, "src/a.ts")).toBe(path.join(root, "src", "a.ts"));
+    expect(await resolveInside(root, "new/dir/file.txt")).toBe(path.join(root, "new", "dir", "file.txt"));
+    expect(await resolveInside(root, ".")).toBe(root);
+  });
+
+  it.each([
+    "../outside/x.txt",
+    "src/../../outside",
+    "\\\\server\\share\\x",
+    "//server/share/x",
+    "\\\\?\\C:\\x",
+    "src/a.ts:secret",
+    "CON",
+    "src/nul.txt",
+    "CONIN$",
+    "conout$.log",
+    "COM¹",
+    "lpt³.txt",
+    "bad\0name",
+    "",
+  ])("rejects %j", async (p) => {
+    await expect(resolveInside(root, p)).rejects.toMatchObject({ code: "forbidden" });
+  });
+
+  it.runIf(process.platform === "win32").each(["..\\outside\\x.txt", "C:\\Windows\\System32\\drivers\\etc\\hosts"])("rejects Windows-style escape %j", async (p) => {
+    await expect(resolveInside(root, p)).rejects.toMatchObject({ code: "forbidden" });
+  });
+
+  it.runIf(linkMade)("rejects paths that escape through a junction", async () => {
+    await expect(resolveInside(root, "escape/secret.txt")).rejects.toThrow(/outside the workspace/);
+  });
+});
+
+describe("isSecretFile ([SEC-06])", () => {
+  it.each([".env", ".env.local", "config/.env.production", "id_rsa", "id_ed25519", "certs/server.pem", "tls.key", "store.pfx", ".npmrc", ".git-credentials", ".ssh/known_hosts", "home/.aws/credentials", ".git/config"])(
+    "flags %s",
+    (p) => expect(isSecretFile(p)).toBe(true),
+  );
+  it.each([".env.example", ".env.sample", "src/env.ts", "keyboard.ts", "docs/keys.md", "src/config.ts", "config", "id_rsa_notes.md"])("allows %s", (p) =>
+    expect(isSecretFile(p)).toBe(false),
+  );
+});
+
+describe("assertWorkspaceRootAllowed ([SEC-06])", () => {
+  const env = {
+    WINDIR: "C:\\Windows",
+    ProgramFiles: "C:\\Program Files",
+    ProgramData: "C:\\ProgramData",
+    APPDATA: "C:\\Users\\me\\AppData\\Roaming",
+    LOCALAPPDATA: "C:\\Users\\me\\AppData\\Local",
+  };
+  const home = "C:\\Users\\me";
+  it.runIf(process.platform === "win32").each([
+    "C:\\",
+    "D:\\",
+    "C:\\Users\\me",
+    "C:\\Windows\\System32",
+    "C:\\Program Files\\App",
+    "C:\\Users\\me\\AppData\\Roaming\\Code",
+    "C:\\Users\\me\\AppData\\Local\\Google\\Chrome",
+  ])("refuses %s", (p) => expect(() => assertWorkspaceRootAllowed(p, env, home)).toThrow(/can't be a workspace/));
+  it.runIf(process.platform === "win32").each(["C:\\Users\\me\\dev\\app", "C:\\Users\\me\\AppData\\Local\\Temp\\co-x", "D:\\work\\repo"])(
+    "allows %s",
+    (p) => expect(() => assertWorkspaceRootAllowed(p, env, home)).not.toThrow(),
+  );
+});
+
+describe("lineDiff", () => {
+  it("marks added and removed lines with context", () => {
+    const d = lineDiff("a\nb\nc", "a\nB\nc\nd");
+    expect(d.added).toBe(2);
+    expect(d.removed).toBe(1);
+    expect(d.diff).toBe("  a\n- b\n+ B\n  c\n+ d");
+  });
+  it("elides unchanged runs longer than the 3-line context", () => {
+    const before = Array.from({ length: 12 }, (_, i) => `l${i}`).join("\n");
+    const after = before.replace("l0", "L0").replace("l11", "L11");
+    const d = lineDiff(before, after);
+    expect(d).toMatchObject({ added: 2, removed: 2 });
+    expect(d.diff.split("\n")).toEqual(["- l0", "+ L0", "  l1", "  l2", "  l3", "…", "  l8", "  l9", "  l10", "- l11", "+ L11"]);
+  });
+  it("treats a new file as all additions", () => {
+    expect(lineDiff("", "x\ny")).toMatchObject({ added: 2, removed: 0 });
+  });
+});
