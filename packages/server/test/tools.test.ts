@@ -5,7 +5,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { classifyToolRisk } from "@co/core";
 import { TOOLS, fsRead, fsSearch, scrubbedEnv, truncate } from "../src/tools.ts";
 
-const ws = realpathSync(mkdtempSync(path.join(tmpdir(), "co-tools-")));
+const ws = realpathSync.native(mkdtempSync(path.join(tmpdir(), "co-tools-")));
 mkdirSync(path.join(ws, "src"));
 writeFileSync(path.join(ws, "src", "app.ts"), "const token = readConfig();\nexport const x = 1;\n");
 writeFileSync(path.join(ws, ".env"), "API_TOKEN=sk-live-secret\n");

@@ -23,7 +23,8 @@ export function onCleanup(fn: () => Promise<void> | void): void {
 }
 
 export function tempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), prefix)));
+  // native realpath expands Windows 8.3 short names (C:\Users\RUNNER~1), matching what the server resolves.
+  const dir = realpathSync.native(mkdtempSync(path.join(tmpdir(), prefix)));
   onCleanup(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }

@@ -5,7 +5,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { assertWorkspaceRootAllowed, isSecretFile, resolveInside } from "../src/path-guard.ts";
 import { lineDiff } from "../src/diff.ts";
 
-const base = realpathSync(mkdtempSync(path.join(tmpdir(), "co-guard-")));
+const base = realpathSync.native(mkdtempSync(path.join(tmpdir(), "co-guard-")));
 const root = path.join(base, "ws");
 const outside = path.join(base, "outside");
 mkdirSync(path.join(root, "src"), { recursive: true });

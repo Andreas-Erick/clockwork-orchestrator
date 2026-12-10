@@ -210,11 +210,11 @@ describe("workspaces", () => {
 
   it("refuses whole drives and the home folder as workspace roots ([SEC-06])", async () => {
     const { app } = await bootApp();
-    for (const p of [path.parse(tmpdir()).root, homedir()]) {
-      const res = await postJson(app, "/api/workspaces", { path: p });
-      expect(res.status, p).toBe(422);
-      expect(((await res.json()) as { message: string }).message).toMatch(/can't be a workspace/);
-    }
+    // A drive root is refused outright ("/" is even shorter than the 3-character path minimum on Linux).
+    expect((await postJson(app, "/api/workspaces", { path: path.parse(tmpdir()).root })).status).toBe(422);
+    const home = await postJson(app, "/api/workspaces", { path: homedir() });
+    expect(home.status).toBe(422);
+    expect(((await home.json()) as { message: string }).message).toMatch(/can't be a workspace/);
   });
 });
 
