@@ -28,7 +28,7 @@ jobs:
       # The Electron binary isn't needed to typecheck, test or bundle.
       ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # Don't leave the token in .git/config for later steps (npm install scripts, tests) to read.
           persist-credentials: false
