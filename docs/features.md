@@ -113,3 +113,15 @@ follows real tokens per second. Pending approvals pulse at their
 station and can be decided in 3D. An Eco mode caps the frame rate to
 leave GPU headroom for the model; a custom `.glb` avatar can replace
 the agents.
+
+The hall is furnished with generated models (each drawn procedurally
+until its file loads, and repeated pieces share one copy in GPU
+memory): brass chandeliers and pilaster sconces, a coffered ceiling,
+walnut wainscot, arched windows onto a dusk city, entrance doors, a
+bookcase, floor globe, card catalogue, potted palms and a desk lamp on
+each bench. Some details follow real activity: gear trains on the back
+wall turn with the model's generation speed, a split-flap board above
+the dais lists what each station is doing, and a pneumatic tube sends a
+capsule to a station when it starts work. The placements live in
+`lib/hall-layout.ts` and are tested to keep the aisle walkable and the
+camera views of the core unobstructed.

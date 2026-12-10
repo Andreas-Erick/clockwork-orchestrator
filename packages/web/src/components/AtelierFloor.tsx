@@ -15,6 +15,7 @@ import {
   hallWaypoint,
 } from "../lib/hall-layout.ts";
 import { buildHallDecor } from "./hall-decor.ts";
+import { buildHallFurnishings } from "./hall-furnishings.ts";
 import {
   OFFICE_ASSETS,
   applyHeadLook,
@@ -524,7 +525,7 @@ export default function AtelierFloor({
     addBox(HALL.width, 0.12, 0.05, 0, 0.06, HALL.zBack + 0.03, brassMat);
     addBox(HALL.width, 0.08, 0.05, 0, HALL.height - 0.18, HALL.zBack + 0.03, brassMat);
 
-    // Walnut pilasters every 4 m with a sconce and a baked wall wash on either side.
+    // Walnut pilasters every 4 m with a baked wall wash on either side (the sconces are in hall-furnishings.ts).
     const washTex = trackTex(makeWallWashTexture());
     const washMat = trackMat(
       new THREE.MeshBasicMaterial({
@@ -536,14 +537,12 @@ export default function AtelierFloor({
         depthWrite: false,
       }),
     );
-    const sconceMat = trackMat(new THREE.MeshBasicMaterial({ color: poolColor }));
     for (const z of PILASTER_Z) {
       for (const sx of [-1, 1]) {
         const x = sx * (halfW - 0.15);
         addBox(0.18, HALL.height, 0.36, sx * (halfW - 0.09), HALL.height / 2, z, pilasterMat);
         addBox(0.32, 0.06, 0.4, x, 0.2, z, brassMat);
         addBox(0.32, 0.06, 0.4, x, HALL.height - 0.4, z, brassMat);
-        addBox(0.06, 0.12, 0.1, sx * (halfW - 0.21), 3.15, z, sconceMat);
         const wash = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(2.8, 3.2)), washMat);
         wash.position.set(sx * (halfW - 0.02), 1.75, z);
         wash.rotation.y = -sx * (Math.PI / 2);
@@ -884,6 +883,21 @@ export default function AtelierFloor({
         lastScreenSignature: `${st.headline}|${st.beacon}|${st.screenLines.join("\n")}`,
       });
     }
+
+    // Fixtures, furniture, architecture and activity-driven motion (chandeliers, windows, gears, status board…).
+    const furnishings = buildHallFurnishings({
+      scene,
+      theme,
+      brass: brassMat,
+      maxAnisotropy: renderer.capabilities.getMaxAnisotropy(),
+      trackGeo,
+      trackMat,
+      trackTex,
+      alive: () => !disposed,
+      lightColor: poolColor,
+      // Flat bench tops only: the drafting table's top is tilted.
+      benches: [...deskSlots].filter(([id]) => id !== "drafting-table").map(([, slot]) => slot),
+    });
 
     // ---------- Articulated Agents Builder ----------
     const agentRuntimes = new Map<string, AgentRuntime>();
@@ -1331,6 +1345,7 @@ export default function AtelierFloor({
       accumRenderMs = 0;
       const t = now * 0.001;
       decor.update(t);
+      furnishings.update(t, dt, model, camera);
 
       // 1. Camera Glide Tween
       if (cameraGlideRef.current.active) {

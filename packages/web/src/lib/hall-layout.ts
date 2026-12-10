@@ -127,3 +127,92 @@ export const WALL_ART: readonly WallArtSlot[] = [
   { id: "pocket-watch", title: "Still Life with Pocket Watch", side: 1, z: 0, ...LANDSCAPE },
   { id: "brass-abstraction", title: "Composition in Brass", side: 1, z: 4, ...LANDSCAPE },
 ];
+
+// ---------- Furnishings, lighting and architecture (Higgsfield-generated models, procedural fallbacks) ----------
+
+export interface FloorSlot extends Vec2 {
+  /** Facing: the model's local +z (its front) is turned by this angle about y. */
+  readonly rotY: number;
+}
+
+/**
+ * Brass chandeliers: the hero piece on the aisle centre line in front of the dais, where it frames the core
+ * from the overview and the core close-up without crossing either camera's line of sight, and a smaller pair
+ * over the entrance bays beside the windows. The aisle nearer the entrance stays clear: a fixture there sat in
+ * the middle of the default overview.
+ */
+export const CHANDELIER = { width: 1.05, height: 0.95 } as const;
+export const CHANDELIER_SLOTS: readonly (Vec2 & { readonly scale: number })[] = [
+  { x: 0, z: -7.0, scale: 1 },
+  { x: -4.3, z: 7.7, scale: 0.8 },
+  { x: 4.3, z: 7.7, scale: 0.8 },
+];
+
+/** Wall sconce on each pilaster face (replaces the old emissive block), above the wall wash. */
+export const SCONCE = { width: 0.26, height: 0.42, depth: 0.3, y: 2.95 } as const;
+
+/** Arched windows in the empty entrance bays (between the last pilaster and the front wall). */
+export const WINDOW = { width: 1.3, sillY: 0.95, height: 2.55 } as const;
+export const WINDOW_SLOTS: readonly { readonly side: -1 | 1; readonly z: number }[] = [
+  { side: -1, z: 7.6 },
+  { side: 1, z: 7.6 },
+];
+
+/** Double doors centred in the entrance wall, facing into the hall (only drawn when the camera is inside). */
+export const DOOR = { width: 2.0, height: 3.1, depth: 0.22 } as const;
+export const DOOR_SLOT: FloorSlot = { x: 0, z: HALL.zFront - DOOR.depth / 2 - 0.02, rotY: Math.PI };
+
+/** Bookcase in the back-right corner, mirroring the grandfather clock. */
+export const BOOKCASE = { width: 1.05, height: 2.3, depth: 0.42 } as const;
+export const BOOKCASE_SLOT: FloorSlot = { x: 5.0, z: HALL.zBack + 0.06 + BOOKCASE.depth / 2, rotY: 0 };
+
+/** Floor globe between the Forge and the dais; card catalogue opposite it, against the right wall. */
+export const GLOBE = { width: 0.72, height: 1.25 } as const;
+export const GLOBE_SLOT: FloorSlot = { x: -5.15, z: -7.35, rotY: Math.PI * 0.75 };
+export const CATALOG = { width: 0.95, height: 1.05, depth: 0.5 } as const;
+export const CATALOG_SLOT: FloorSlot = { x: HALL.width / 2 - 0.06 - CATALOG.depth / 2, z: -7.45, rotY: -Math.PI / 2 };
+
+/** Potted palms framing the entrance: in the corners and either side of the runner. */
+export const PLANT = { width: 0.85, height: 1.65 } as const;
+export const PLANT_SLOTS: readonly Vec2[] = [
+  { x: -5.3, z: 8.35 },
+  { x: 5.3, z: 8.35 },
+  { x: -1.95, z: 8.5 },
+  { x: 1.95, z: 8.5 },
+];
+
+/** Banker's-lamp desk set at the right end of each flat bench top, in front of the monitor plane. */
+export const DESK_SET = { width: 0.3, height: 0.36, depth: 0.22, topY: 0.78 } as const;
+
+/** Walnut wainscot on the lower walls. */
+export const WAINSCOT_HEIGHT = 1.05;
+
+/** Pneumatic message tube along both side walls, just under the crown; capsules fly to newly busy stations. */
+export const TUBE = { y: 3.72, inset: 0.32, radius: 0.045, zStart: HALL.zBack + 0.6, zEnd: 6.05 } as const;
+
+/** Exposed gear trains on the back wall above the clock and the bookcase. */
+export const GEAR_CLUSTERS: readonly { readonly x: number; readonly y: number }[] = [
+  { x: CLOCK_SLOT.x, y: 3.12 },
+  { x: BOOKCASE_SLOT.x, y: 3.12 },
+];
+
+/** Split-flap status board above the back-lit grille. */
+export const STATUS_BOARD = { width: 6.4, height: 0.38, y: 3.79 } as const;
+
+/** Floor footprint (half-extents in x/z after rotation) of every free-standing furnishing, for clearance checks. */
+export function furnishingFootprints(): { readonly id: string; readonly x: number; readonly z: number; readonly hx: number; readonly hz: number }[] {
+  const across = (rotY: number) => Math.abs(Math.sin(rotY)) > 0.7;
+  return [
+    { id: "bookcase", x: BOOKCASE_SLOT.x, z: BOOKCASE_SLOT.z, hx: BOOKCASE.width / 2, hz: BOOKCASE.depth / 2 },
+    { id: "globe", x: GLOBE_SLOT.x, z: GLOBE_SLOT.z, hx: GLOBE.width / 2, hz: GLOBE.width / 2 },
+    {
+      id: "catalog",
+      x: CATALOG_SLOT.x,
+      z: CATALOG_SLOT.z,
+      hx: across(CATALOG_SLOT.rotY) ? CATALOG.depth / 2 : CATALOG.width / 2,
+      hz: across(CATALOG_SLOT.rotY) ? CATALOG.width / 2 : CATALOG.depth / 2,
+    },
+    ...PLANT_SLOTS.map((p, i) => ({ id: `plant-${i}`, x: p.x, z: p.z, hx: PLANT.width / 2, hz: PLANT.width / 2 })),
+    { id: "clock", x: CLOCK_SLOT.x, z: CLOCK_SLOT.z, hx: CLOCK.width / 2, hz: CLOCK.depth / 2 },
+  ];
+}

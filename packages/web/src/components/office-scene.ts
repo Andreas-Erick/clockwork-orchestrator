@@ -23,6 +23,16 @@ export const OFFICE_ASSETS = {
   carpet: `${BASE}textures/carpet_runner.jpg`,
   clock: `${BASE}models/grandfather_clock.glb`,
   frame: `${BASE}models/gilt_frame.glb`,
+  chandelier: `${BASE}models/chandelier.glb`,
+  sconce: `${BASE}models/sconce.glb`,
+  bookcase: `${BASE}models/bookcase.glb`,
+  plant: `${BASE}models/potted_palm.glb`,
+  globe: `${BASE}models/floor_globe.glb`,
+  catalog: `${BASE}models/card_catalog.glb`,
+  deskSet: `${BASE}models/desk_set.glb`,
+  door: `${BASE}models/double_door.glb`,
+  windowView: `${BASE}textures/window_view.jpg`,
+  wainscot: `${BASE}textures/wainscot.jpg`,
   /** Extra idle clips (skeleton + animation only); agents spread across these and the base idle. */
   agentIdles: [
     `${BASE}models/clockwork_agent_idle_02.glb`,
@@ -103,6 +113,44 @@ export function fitToBox(obj: THREE.Object3D, w: number, h: number, d: number): 
   obj.position.x -= centre.x;
   obj.position.z -= centre.z;
   obj.position.y -= fitted.min.y;
+}
+
+/**
+ * Scales `obj` uniformly (no stretching) so it fits inside w × h × d, then centres it on x/z and rests it
+ * on y = 0. Generated models keep their proportions; the box is a maximum, not an exact size.
+ */
+export function fitWithin(obj: THREE.Object3D, w: number, h: number, d: number): THREE.Vector3 {
+  obj.updateMatrixWorld(true);
+  const size = new THREE.Box3().setFromObject(obj).getSize(new THREE.Vector3());
+  if (size.x < 1e-4 || size.y < 1e-4 || size.z < 1e-4) return size;
+  const s = Math.min(w / size.x, h / size.y, d / size.z);
+  obj.scale.multiplyScalar(s);
+  obj.updateMatrixWorld(true);
+  const fitted = new THREE.Box3().setFromObject(obj);
+  const centre = fitted.getCenter(new THREE.Vector3());
+  obj.position.x -= centre.x;
+  obj.position.z -= centre.z;
+  obj.position.y -= fitted.min.y;
+  return fitted.getSize(new THREE.Vector3());
+}
+
+/** Soft round glow for light sources (bulbs, shades): white centre fading to transparent. */
+export function makeGlowSpriteTexture(): THREE.CanvasTexture {
+  const c = document.createElement("canvas");
+  c.width = 64;
+  c.height = 64;
+  const g = c.getContext("2d");
+  if (g) {
+    const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+    grad.addColorStop(0, "rgba(255,255,255,1)");
+    grad.addColorStop(0.25, "rgba(255,255,255,0.6)");
+    grad.addColorStop(1, "rgba(255,255,255,0)");
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 64, 64);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
 }
 
 // ---------- Baked light textures (zero shadow maps, zero extra lights) ----------

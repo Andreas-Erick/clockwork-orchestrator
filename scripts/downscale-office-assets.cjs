@@ -27,15 +27,58 @@ const DECOR = [
   { src: path.join(decor, "raw_carpet_runner.png"), dest: path.join(pub, "textures", "carpet_runner.jpg") },
   { src: path.join(decor, "raw_grandfather_clock.glb"), dest: path.join(pub, "models", "grandfather_clock.glb") },
   { src: path.join(decor, "raw_gilt_frame.glb"), dest: path.join(pub, "models", "gilt_frame.glb") },
+  // Second furnishing pass: fixtures, furniture and architecture. Small props get 512 px maps (they cover a
+  // few dozen screen pixels); the window view and wainscot ship as JPEG, the wainscot trimmed to its panels.
+  { src: path.join(decor, "raw_chandelier.glb"), dest: path.join(pub, "models", "chandelier.glb") },
+  { src: path.join(decor, "raw_sconce.glb"), dest: path.join(pub, "models", "sconce.glb"), maxPx: 512 },
+  { src: path.join(decor, "raw_bookcase.glb"), dest: path.join(pub, "models", "bookcase.glb") },
+  { src: path.join(decor, "raw_potted_palm.glb"), dest: path.join(pub, "models", "potted_palm.glb") },
+  { src: path.join(decor, "raw_globe.glb"), dest: path.join(pub, "models", "floor_globe.glb") },
+  { src: path.join(decor, "raw_card_catalog.glb"), dest: path.join(pub, "models", "card_catalog.glb") },
+  { src: path.join(decor, "raw_desk_set.glb"), dest: path.join(pub, "models", "desk_set.glb"), maxPx: 512 },
+  { src: path.join(decor, "raw_door.glb"), dest: path.join(pub, "models", "double_door.glb") },
+  { src: path.join(decor, "raw_window_view.png"), dest: path.join(pub, "textures", "window_view.jpg") },
+  { src: path.join(decor, "raw_wainscot.png"), dest: path.join(pub, "textures", "wainscot.jpg"), trim: true },
 ];
 
-/** Resizes encoded image bytes so the longer side is at most MAX_PX; re-encodes in the same format. */
-function downscale(bytes, mimeType, outType = mimeType) {
-  const img = nativeImage.createFromBuffer(bytes);
-  if (img.isEmpty()) throw new Error(`could not decode ${mimeType} image`);
+/**
+ * Crops away a flat studio-background margin: the bounding box of pixels that differ from the corner colour by
+ * more than `tolerance` in any channel (generated textures sometimes come with a grey border).
+ */
+function trimBorder(img, tolerance = 28) {
   const { width, height } = img.getSize();
-  const scale = Math.min(1, MAX_PX / Math.max(width, height));
-  if (scale === 1 && outType === mimeType) return { bytes, from: `${width}x${height}`, to: `${width}x${height}` };
+  const px = img.toBitmap(); // BGRA
+  const at = (x, y) => (y * width + x) * 4;
+  const c0 = at(2, 2);
+  const bg = [px[c0], px[c0 + 1], px[c0 + 2]];
+  let minX = width;
+  let minY = height;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < height; y += 2) {
+    for (let x = 0; x < width; x += 2) {
+      const i = at(x, y);
+      if (Math.abs(px[i] - bg[0]) > tolerance || Math.abs(px[i + 1] - bg[1]) > tolerance || Math.abs(px[i + 2] - bg[2]) > tolerance) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < 0) return img;
+  const inset = 4; // step past the soft edge of the panelling
+  return img.crop({ x: minX + inset, y: minY + inset, width: maxX - minX - inset * 2, height: maxY - minY - inset * 2 });
+}
+
+/** Resizes encoded image bytes so the longer side is at most MAX_PX; re-encodes in the same format. */
+function downscale(bytes, mimeType, outType = mimeType, maxPx = MAX_PX, trim = false) {
+  let img = nativeImage.createFromBuffer(bytes);
+  if (img.isEmpty()) throw new Error(`could not decode ${mimeType} image`);
+  if (trim) img = trimBorder(img);
+  const { width, height } = img.getSize();
+  const scale = Math.min(1, maxPx / Math.max(width, height));
+  if (scale === 1 && outType === mimeType && !trim) return { bytes, from: `${width}x${height}`, to: `${width}x${height}` };
   const w = Math.round(width * scale);
   const h = Math.round(height * scale);
   const small = img.resize({ width: w, height: h, quality: "best" });
@@ -45,7 +88,7 @@ function downscale(bytes, mimeType, outType = mimeType) {
 const pad4 = (n) => (n + 3) & ~3;
 
 /** Rewrites a GLB with its embedded images downscaled; geometry and animation bytes are copied untouched. */
-function downscaleGlb(input) {
+function downscaleGlb(input, maxPx = MAX_PX) {
   if (input.readUInt32LE(0) !== 0x46546c67) throw new Error("not a GLB");
   const jsonLen = input.readUInt32LE(12);
   const json = JSON.parse(input.subarray(20, 20 + jsonLen).toString("utf8"));
@@ -60,7 +103,7 @@ function downscaleGlb(input) {
   json.bufferViews.forEach((view, i) => {
     let bytes = bin.subarray(view.byteOffset ?? 0, (view.byteOffset ?? 0) + view.byteLength);
     if (imageViews.has(i)) {
-      const r = downscale(bytes, imageViews.get(i));
+      const r = downscale(bytes, imageViews.get(i), imageViews.get(i), maxPx);
       log.push(`${imageViews.get(i)} ${r.from}->${r.to}`);
       bytes = r.bytes;
     }
@@ -130,11 +173,11 @@ app.whenReady().then(() => {
       let out;
       let detail;
       if (job.src.endsWith(".glb")) {
-        const r = downscaleGlb(original);
+        const r = downscaleGlb(original, job.maxPx);
         out = r.glb;
         detail = r.log.join(", ");
       } else {
-        const r = downscale(original, "image/png", job.dest.endsWith(".jpg") ? "image/jpeg" : "image/png");
+        const r = downscale(original, "image/png", job.dest.endsWith(".jpg") ? "image/jpeg" : "image/png", job.maxPx, job.trim);
         out = r.bytes;
         detail = `${r.from}->${r.to}`;
       }
