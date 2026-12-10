@@ -17,14 +17,14 @@
   <img alt="Web and Windows desktop" src="https://img.shields.io/badge/platform-web%20%7C%20windows-555" />
 </p>
 
-![The Desk: chat, delegate and engine status](docs/assets/screenshot-desk.jpg)
+![Chat view: chat, delegate and engine status](docs/assets/screenshot-desk.jpg)
 
 Clockwork Orchestrator is a local-first workbench for
 [Ollama](https://ollama.com), llama.cpp, LM Studio and vLLM. One
 TypeScript codebase ships a web app and a Windows desktop app.
 Inference and your files stay on your machine; the only network
-calls are the opt-in AI Radar, model downloads and MCP servers you
-configure yourself.
+calls are the opt-in AI News scan, model downloads and MCP servers
+you configure yourself.
 
 ## Why it exists
 
@@ -41,8 +41,13 @@ configure yourself.
 
 ## Features
 
-- **Chat with effort modes** (`Auto`, `Instant`, `Balanced`, `Deep`)
-  and a per-reply receipt of what the engine did.
+- **Guided first run**: a Get started checklist detects or starts
+  Ollama, recommends one model that fits your GPU and downloads it
+  with progress. You can type while it downloads; the message sends
+  when the model is ready.
+- **Chat with thinking modes** (`Auto`, `Instant`, `Balanced`,
+  `Deep`) and a per-reply "How this answer was made" note, with the
+  technical details one click away.
 - **Sandboxed compute tools**: `compute_js` / `compute_sql` run in a
   permission-locked child process, so math and data answers are
   calculated, not guessed.
@@ -50,11 +55,11 @@ configure yourself.
   `[file:line]` citations.
 - **Delegation** with plan review, approval gates, a lethal-trifecta
   warning, sensitive workspaces and Revert.
-- **Engine strip**: VRAM breakdown, model catalog fitted to your GPU,
-  one-click engine start with `q8_0` KV cache.
-- **A/B Intelligence Lab** comparing raw vs. compound inference on
-  your hardware (`Ctrl+Shift+L`).
-- **AI Radar**: on demand, ranks current open-weight models per task
+- **Models & engines**: VRAM breakdown, model catalog fitted to your
+  GPU, one-click engine start with `q8_0` KV cache.
+- **Test my model**: an A/B run comparing the model alone vs. with
+  Clockwork, on your hardware (`Ctrl+Shift+L`).
+- **AI News**: on demand, ranks current open-weight models per task
   from 9 allowlisted sources (`Ctrl+Shift+I`).
 - **3D ops floor** (Three.js) where agents walk between stations and
   you approve gates in place (`Ctrl+Shift+3`).
@@ -65,8 +70,10 @@ Details for each: [docs/features.md](docs/features.md).
 
 ## Quickstart
 
-Needs Node 24.15+ and one running engine (for example Ollama with a
-model pulled).
+Needs Node 24.15+. No engine or model is required beforehand: the
+home screen walks you through installing or starting
+[Ollama](https://ollama.com/download) and downloading a model that
+fits your GPU.
 
 ```powershell
 npm install
@@ -122,6 +129,19 @@ All settings are optional environment variables; see
 - `CO_LOOPBACK_AUTH=off`: loopback without a token (Host, Origin and
   Fetch-Metadata checks still apply).
 - `CO_*_URL`: where each engine listens.
+- `LOG_LEVEL`: `debug`, `info` (default), `warn` or `error`.
+
+</details>
+
+<details>
+<summary><b>Logs and troubleshooting</b></summary>
+
+- **Web / `npm start`:** the server writes structured JSON lines to
+  the terminal (stderr), with secrets redacted.
+- **Desktop app:** server, main-process and window errors go to
+  `%APPDATA%\@co\desktop\logs\clockwork.log` (5 MB, plus one older
+  file). The "server stopped unexpectedly" dialog shows this path;
+  attach the file to a bug report.
 
 </details>
 
@@ -192,8 +212,9 @@ macOS/Linux desktop builds, an installer and auto-update.
   [`tools.ts`](packages/server/src/tools.ts), declaring `mutating`,
   `ingestsUntrusted` and `egress`. A test keeps those flags in step
   with the plan-risk check.
-- **External tools:** register stdio or HTTP MCP servers in the
-  Workspaces sheet; their calls go through the same approval gate.
+- **External tools:** register stdio or HTTP MCP servers under
+  Folders → Extra tools; their calls go through the same approval
+  gate.
 
 ## Quality
 
@@ -204,7 +225,8 @@ npm run check
 Strict `tsc` over all workspaces plus Vitest in shuffled order
 (reproduce a failing order with `VITEST_SEED=<seed>`). Tests fake
 only the transport (real HTTP fake servers), never the unit under
-test. CI runs the same gate on Windows and Ubuntu.
+test. Each bug fix lands with a regression test that fails without
+it. CI runs the same gate on Windows and Ubuntu.
 
 ## Security
 

@@ -5,9 +5,24 @@ how each part works. Bracketed references such as `[MI] p.14` in the
 code point at the research summarised in
 [research/design-research.md](research/design-research.md).
 
+## First run
+
+- **Get started checklist.** Until a chat model is available, the
+  home screen shows three steps that tick themselves off: start the
+  installed engine (or download Ollama; the app re-checks every 5 s),
+  download the one catalog model recommended for the detected GPU
+  (the most capable everyday model that fits, or the smallest when no
+  GPU is detected), and say hello.
+- **Type during setup.** A chat message sent before a model is ready
+  is held and sent automatically once one is; a finished download is
+  confirmed in the app.
+- **Plain language first.** Labels use everyday words; the technical
+  terms (RULER, KV cache, RAG modes, CRAG) stay available in tooltips
+  and a collapsed "Technical details" section of each receipt.
+
 ## Chat
 
-- **Effort modes.** `Auto` picks between `Instant` (thinking off),
+- **Thinking modes.** `Auto` picks between `Instant` (thinking off),
   `Balanced` and `Deep` from the prompt. Thinking that starts to loop
   is stopped mid-stream, and hard logic gets a decode-time "Wait"
   budget instead of an unbounded one.
@@ -19,8 +34,8 @@ code point at the research summarised in
 - **Code verification.** Fenced JSON, JavaScript and SQL in a reply
   are checked with real parsers; on `Deep` (or when asked) a syntax
   error triggers one repair pass.
-- **Receipts.** Each reply records the effort used, tool calls,
-  verification notes and RAG sources.
+- **Receipts.** Each reply's "How this answer was made" note records
+  the thinking level, calculations, code checks and file sources.
 
 ## Memory and workspace RAG
 
@@ -64,22 +79,23 @@ code point at the research summarised in
 - One typed registry covers Ollama (native API, which can set
   `num_ctx`) and OpenAI-compatible servers (llama.cpp, LM Studio,
   vLLM).
-- The engine strip shows VRAM by model, KV cache and other apps, and
+- The Models & engines sheet shows VRAM by model, KV cache and other apps, and
   warns before a load would spill into shared memory.
 - Starting an engine from the app applies `q8_0` KV cache and
   FlashAttention, and refuses configurations that expose it to the
   LAN.
-- A curated catalog lists models that fit the detected GPU.
+- A curated catalog lists models that fit the detected GPU (after
+  reserving memory for Windows), with one recommendation first.
 - An optional co-tenancy mode lowers engine process priority so the
   desktop stays responsive.
 
-## A/B Intelligence Lab
+## Test my model (A/B)
 
 Runs a fixed set of cases twice on your model, once raw and once with
 the compound techniques above, and reports pass rate, tokens and
 time for each.
 
-## AI Radar
+## AI News
 
 On demand only (no background traffic), the server queries 9
 allowlisted sources: llama.cpp, Ollama and vLLM releases, the Aider
