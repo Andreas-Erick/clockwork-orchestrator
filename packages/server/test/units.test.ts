@@ -52,6 +52,18 @@ describe("log redaction", () => {
     const rec = JSON.parse(lines[0]!) as { level: string; event: string; context: { err: { message: string; cause: { message: string } } } };
     expect(rec).toMatchObject({ level: "ERROR", event: "boom", context: { err: { message: "outer", cause: { message: "inner" } } } });
   });
+  it("never throws into its caller (it often runs inside a catch block)", () => {
+    const lines: string[] = [];
+    const log = createLogger({ level: "info", domain: "t", write: (l) => lines.push(l) });
+    const hostile = Object.defineProperty({}, "boom", { enumerable: true, get: () => { throw new Error("getter"); } });
+    expect(() => log.info("big", { n: 10n ** 20n })).not.toThrow();
+    expect(() => log.warn("getter", { hostile })).not.toThrow();
+    expect(JSON.parse(lines[0]!)).toMatchObject({ event: "big", context: { n: "100000000000000000000" } });
+    expect(JSON.parse(lines[1]!)).toMatchObject({ level: "WARN", event: "getter", logSerializationError: expect.stringMatching(/getter/) });
+
+    const broken = createLogger({ level: "info", domain: "t", write: () => { throw new Error("EPIPE"); } });
+    expect(() => broken.error("sink_gone")).not.toThrow();
+  });
   it("survives deeply nested input", () => {
     let deep: Record<string, unknown> = {};
     const root = deep;

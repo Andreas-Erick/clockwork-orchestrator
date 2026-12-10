@@ -12,7 +12,7 @@ export function buildBenchRoutes(bench: BenchService): Route[] {
     {
       method: "POST",
       pattern: /^\/api\/bench\/run$/,
-      handler: async ({ req, res, signal }) => {
+      handler: async ({ req, res, signal, log }) => {
         const body = await readJsonBody(req, RunBenchBody);
         const sse = openSse<BenchStreamEvent>(res);
         try {
@@ -20,6 +20,7 @@ export function buildBenchRoutes(bench: BenchService): Route[] {
         } catch (err) {
           if (!signal.aborted) {
             const appErr = err instanceof AppError ? err : new AppError("internal", "Benchmark run failed.", { cause: err });
+            log.error("bench_stream_failed", { err, code: appErr.code, provider: body.provider, model: body.model });
             sse.send({ type: "error", code: appErr.code, message: appErr.message });
           }
         } finally {

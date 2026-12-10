@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { z } from "zod";
 import { AppError, type McpServerConfig, type McpToolInfo, type ToolSpec } from "@co/core";
 import { MAX_LINE_BYTES, readTextCapped } from "@co/providers";
+import type { Logger } from "./log.ts";
 import { scrubbedEnv, truncate } from "./tools.ts";
 
 /**
@@ -176,6 +177,15 @@ async function rpcStdio<T>(
       windowsHide: true,
     });
 
+    // Drain stderr: an undrained pipe fills and blocks a chatty server (npx install output, Python warnings)
+    // until the timeout, and its last words are the only clue to why it failed.
+    let stderrTail = "";
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (d: string) => {
+      stderrTail = (stderrTail + d).slice(-2_000);
+    });
+    const lastOutput = () => (stderrTail.trim() ? ` Last output: ${stderrTail.trim().slice(-500)}` : "");
+
     const reqId = 2;
     let settled = false;
     let buffer = "";
@@ -208,10 +218,10 @@ async function rpcStdio<T>(
       finishErr(new AppError("aborted", "MCP call cancelled."));
     };
 
-    const timer = setTimeout(() => finishErr(new AppError("timeout", `MCP server "${config.name}" timed out.`)), MCP_TIMEOUT_MS);
+    const timer = setTimeout(() => finishErr(new AppError("timeout", `MCP server "${config.name}" timed out.${lastOutput()}`)), MCP_TIMEOUT_MS);
     signal.addEventListener("abort", onAbort, { once: true });
 
-    child.on("error", (err) => finishErr(new AppError("engine_error", `Failed to start MCP server "${config.name}": ${err.message}`)));
+    child.on("error", (err) => finishErr(new AppError("engine_error", `Failed to start MCP server "${config.name}": ${err.message}`, { cause: err })));
     child.stdout.on("data", (chunk: Buffer) => {
       buffer += chunk.toString("utf8");
       if (buffer.length > MAX_LINE_BYTES && buffer.indexOf("\n") < 0) {
@@ -244,8 +254,8 @@ async function rpcStdio<T>(
       }
     });
 
-    child.on("close", () => {
-      if (!settled) finishErr(new AppError("engine_error", `MCP server "${config.name}" exited before answering.`));
+    child.on("close", (code) => {
+      if (!settled) finishErr(new AppError("engine_error", `MCP server "${config.name}" exited (code ${code}) before answering.${lastOutput()}`));
     });
 
     child.stdin.write(
@@ -263,7 +273,7 @@ async function rpcStdio<T>(
   });
 }
 
-export async function discoverMcpTools(servers: readonly McpServerConfig[], signal: AbortSignal): Promise<McpToolInfo[]> {
+export async function discoverMcpTools(servers: readonly McpServerConfig[], signal: AbortSignal, log?: Logger): Promise<McpToolInfo[]> {
   const enabled = servers.filter((s) => s.enabled);
   const discovered: McpToolInfo[] = [];
   for (const srv of enabled) {
@@ -282,8 +292,10 @@ export async function discoverMcpTools(servers: readonly McpServerConfig[], sign
           parameters: t.inputSchema ?? { type: "object", properties: {} },
         });
       }
-    } catch {
-      // Unreachable MCP servers are skipped gracefully so local tasks still proceed.
+    } catch (err) {
+      // Unreachable MCP servers are skipped so local tasks still proceed, but say which one and why:
+      // otherwise "why doesn't the agent use my MCP tool?" has no answer.
+      if (!signal.aborted) log?.warn("mcp_discovery_failed", { server: srv.name, transport: srv.transport, err });
     }
   }
   return discovered;

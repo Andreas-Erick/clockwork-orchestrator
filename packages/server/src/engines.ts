@@ -222,7 +222,13 @@ export function createEnginesService(deps: {
       const results = await Promise.allSettled(
         entries.map(async (p): Promise<ProviderStatus> => {
           const d = await p.detect(signal);
-          const rawModels = d.reachable ? await p.listModels(signal).catch(() => []) : [];
+          const rawModels = d.reachable
+            ? await p.listModels(signal).catch((err: unknown) => {
+                // Otherwise a reachable engine with a failing model list just shows "0 models" with no reason.
+                if (!signal.aborted) deps.log.warn("engine_list_models_failed", { engine: p.id, baseUrl: p.baseUrl, err });
+                return [];
+              })
+            : [];
           const models = d.reachable ? await enrichModels(p, rawModels, signal) : [];
           const exposed = d.reachable && deps.listenProbe ? await exposureWarning(p.label, p.baseUrl, deps.listenProbe, signal).catch(() => null) : null;
           const extraWarnings: { code: string; message: string; fix?: string }[] = [];
@@ -254,6 +260,9 @@ export function createEnginesService(deps: {
           ? r.value
           : { id: entries[i]!.id, label: entries[i]!.label, baseUrl: entries[i]!.baseUrl, reachable: false, models: [], canPull: entries[i]!.pull !== undefined, canStart: launchers[entries[i]!.id] !== undefined, warnings: [] },
       );
+      results.forEach((r, i) => {
+        if (r.status === "rejected" && !signal.aborted) deps.log.warn("engine_detect_failed", { engine: entries[i]!.id, err: r.reason });
+      });
       deps.log.info("engines_scanned", {
         durationMs: Date.now() - started,
         reachable: scan.filter((s) => s.reachable).map((s) => s.id),
@@ -265,12 +274,20 @@ export function createEnginesService(deps: {
       const p = deps.providers.get(id);
       if (!p) throw new AppError("not_found", `Unknown engine "${id}".`);
       if ((await p.detect(signal)).reachable) return service.rescan(signal);
-      launch(launchers[id], deps.spawner ?? (() => undefined), workstationLaunchEnv(id, hostEnv));
+      // A failed launch (missing exe, permissions) ends the wait at once with the OS error, instead of a
+      // misleading "may still be loading" timeout with nothing in the log.
+      let launchError: Error | null = null;
+      launch(launchers[id], deps.spawner ?? (() => undefined), workstationLaunchEnv(id, hostEnv), (err) => {
+        launchError = err;
+        deps.log.error("engine_launch_failed", { engine: id, exe: launchers[id]?.exe, err });
+      });
       if (id === "ollama") launchedWithWorkstationProfile = true;
       deps.log.info("engine_start_requested", { engine: id, workstationProfile: id === "ollama" });
       const deadline = Date.now() + startWaitMs;
       while (Date.now() < deadline && !signal.aborted) {
         await new Promise((r) => setTimeout(r, START_POLL_MS));
+        const failed = launchError as Error | null;
+        if (failed) throw new AppError("engine_error", `${p.label} couldn't be started: ${failed.message}`, { cause: failed });
         if ((await p.detect(signal)).reachable) return service.rescan(signal);
       }
       throw new AppError("timeout", `${p.label} didn't answer within ${Math.round(startWaitMs / 1000)} s after starting. It may still be loading; press Rescan in a moment.`);

@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { estimateFootprintMb, estimateLoadMs, OS_HEADROOM_MB, type Capabilities, type GpuStatus, type ModelProvider, type ResidentModel } from "@co/core";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { detachedSpawner } from "../src/engine-host.ts";
 import { createEnginesService } from "../src/engines.ts";
 import { createLogger } from "../src/log.ts";
 import { EngineScheduler } from "../src/scheduler.ts";
@@ -70,5 +73,42 @@ describe("engines: GPU memory warning", () => {
 
   it("says nothing without a GPU reading", async () => {
     expect(await (await service(null)).memoryWarning("ollama", "m", signal)).toBeNull();
+  });
+});
+
+describe("engines: failures are logged with their cause", () => {
+  const capture = () => {
+    const lines: { level: string; event: string; context?: Record<string, unknown> }[] = [];
+    return { lines, log: createLogger({ level: "info", domain: "t", write: (l) => lines.push(JSON.parse(l)) }) };
+  };
+
+  it("ends the start wait at once with the OS error when the engine executable can't launch", async () => {
+    const { lines, log } = capture();
+    const offline: ModelProvider = { ...fakeProvider(), detect: async () => ({ reachable: false, warnings: [] }) };
+    const svc = createEnginesService({
+      providers: new Map([["ollama", offline]]),
+      scheduler: new EngineScheduler(1),
+      gpu: async () => null,
+      pendingGates: () => 0,
+      log,
+      launchers: { ollama: { exe: path.join(tmpdir(), "co-missing-engine", "ollama.exe"), args: ["serve"] } },
+      spawner: detachedSpawner, // a real spawn of a path that doesn't exist: ENOENT from the OS
+      startWaitMs: 10_000,
+    });
+    const started = Date.now();
+    await expect(svc.start("ollama", signal)).rejects.toMatchObject({ code: "engine_error", message: expect.stringMatching(/couldn't be started/) });
+    expect(Date.now() - started).toBeLessThan(5_000); // not the 10 s "may still be loading" timeout
+    expect(lines.find((l) => l.event === "engine_launch_failed")).toMatchObject({ level: "ERROR", context: { engine: "ollama", err: { code: "ENOENT" } } });
+    svc.dispose();
+  });
+
+  it("says why a reachable engine lists no models", async () => {
+    const { lines, log } = capture();
+    const broken: ModelProvider = { ...fakeProvider(), listModels: async () => { throw new Error("HTTP 500 from /api/tags"); } };
+    const svc = createEnginesService({ providers: new Map([["ollama", broken]]), scheduler: new EngineScheduler(1), gpu: async () => null, pendingGates: () => 0, log });
+    const scan = await svc.rescan(signal);
+    expect(scan[0]).toMatchObject({ reachable: true, models: [] });
+    expect(lines.find((l) => l.event === "engine_list_models_failed")).toMatchObject({ level: "WARN", context: { engine: "ollama", err: { message: "HTTP 500 from /api/tags" } } });
+    svc.dispose();
   });
 });

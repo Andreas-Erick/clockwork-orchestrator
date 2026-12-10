@@ -42,7 +42,20 @@ export function createLogger(options: { level: LogLevel; domain: string; write?:
   const min = LEVELS[options.level];
   const emit = (level: LogLevel, event: string, context?: Record<string, unknown>) => {
     if (LEVELS[level] < min) return;
-    write(JSON.stringify({ timestamp: new Date().toISOString(), level: level.toUpperCase(), domain: options.domain, event, ...fields, ...(context ? { context: redact(context) } : {}) }));
+    // A log call must never throw into its caller: it often sits inside a catch block (http.ts sends the error
+    // response right after logging). BigInt is stringified; a throwing getter or other failure degrades the line.
+    const base = { timestamp: new Date().toISOString(), level: level.toUpperCase(), domain: options.domain, event };
+    let line: string;
+    try {
+      line = JSON.stringify({ ...base, ...fields, ...(context ? { context: redact(context) } : {}) }, (_k, v: unknown) => (typeof v === "bigint" ? v.toString() : v));
+    } catch (err) {
+      line = JSON.stringify({ ...base, logSerializationError: String(err) });
+    }
+    try {
+      write(line);
+    } catch {
+      // The sink itself failed (EPIPE after the parent closed): nothing useful left to do.
+    }
   };
   return {
     debug: (e, c) => emit("debug", e, c),

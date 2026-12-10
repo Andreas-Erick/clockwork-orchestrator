@@ -208,15 +208,16 @@ export function applyWindowsCoTenancyShield(signal: AbortSignal): Promise<CoTena
   });
 }
 
-export type Spawner = (spec: LaunchSpec, env: NodeJS.ProcessEnv) => void;
+/** `onError` receives an OS-level launch failure (ENOENT, EACCES, EPERM) that would otherwise vanish. */
+export type Spawner = (spec: LaunchSpec, env: NodeJS.ProcessEnv, onError?: (err: Error) => void) => void;
 
-export const detachedSpawner: Spawner = (spec, env) => {
+export const detachedSpawner: Spawner = (spec, env, onError) => {
   const child = spawn(spec.exe, [...spec.args], { detached: true, stdio: "ignore", windowsHide: true, env, shell: false });
-  child.on("error", () => undefined);
+  child.on("error", (err) => onError?.(err));
   child.unref();
 };
 
-export function launch(spec: LaunchSpec | undefined, spawner: Spawner, env: NodeJS.ProcessEnv): void {
+export function launch(spec: LaunchSpec | undefined, spawner: Spawner, env: NodeJS.ProcessEnv, onError?: (err: Error) => void): void {
   if (!spec) throw new AppError("validation_failed", "This engine isn't installed in a known location, so start it yourself.");
-  spawner(spec, launchEnv(env));
+  spawner(spec, launchEnv(env), onError);
 }

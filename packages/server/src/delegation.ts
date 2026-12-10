@@ -188,7 +188,7 @@ export function createDelegationService(deps: {
     const scoutMap = await scoutWorkspace(ws.path, signal).catch(() => "(could not list the folder)");
     const instincts = tasks.selectRelevantInstincts(ws.id, task.goal, 4);
     const mcpServers = tasks.listMcpServers();
-    const discoveredMcp = ws.readOnly || mcpServers.length === 0 ? [] : await discoverMcpTools(mcpServers, signal);
+    const discoveredMcp = ws.readOnly || mcpServers.length === 0 ? [] : await discoverMcpTools(mcpServers, signal, deps.log.child({ taskId }));
     const routedMcp = routeMcpToolsForGoal(task.goal, discoveredMcp, Object.keys(TOOLS).length);
     const mcpMap = new Map(routedMcp.map((t) => [t.qualifiedName, t]));
     taskMcpTools.set(taskId, mcpMap);
@@ -713,23 +713,27 @@ export function createDelegationService(deps: {
   }
 
   /** Runs a background phase with one cancellation tree, mapping failures onto the task. */
-  function runInBackground(taskId: TaskId, phase: (signal: AbortSignal) => Promise<void>): void {
+  function runInBackground(taskId: TaskId, phaseName: string, phase: (signal: AbortSignal) => Promise<void>): void {
     const ac = new AbortController();
     controllers.set(taskId, ac);
     const correlationId = randomUUID();
-    const log = deps.log.child({ correlationId, taskId });
+    const log = deps.log.child({ correlationId, taskId, phase: phaseName });
+    const started = Date.now();
     void phase(ac.signal)
+      // One summary line per phase, successful or not, so "how long did it take and where did it end?" is answerable.
+      .then(() => log.info("task_phase_finished", { state: tasks.getTask(taskId)?.state, durationMs: Date.now() - started }))
       .catch((err: unknown) => {
         const task = tasks.getTask(taskId);
         if (!task) return;
         if (ac.signal.aborted || isAbortError(err)) {
           for (const s of tasks.listSubtasks(taskId)) if (transitionSubtask(s.state, "cancelled").ok) setSubtaskState(s, "cancelled");
           if (transitionTask(task.state, "cancelled").ok) setTaskState(task, "cancelled", { stage: null });
-          log.info("task_cancelled");
+          log.info("task_cancelled", { durationMs: Date.now() - started });
           return;
         }
         const message = err instanceof AppError ? err.message : "Something went wrong while running this task.";
-        log.warn("task_failed", { err });
+        const failedStep = tasks.listSubtasks(taskId).find((s) => s.state === "failed" || s.state === "timed_out");
+        log.warn("task_failed", { err, durationMs: Date.now() - started, ...(failedStep ? { failedStep: failedStep.index } : {}) });
         for (const s of tasks.listSubtasks(taskId)) if (s.state === "queued") setSubtaskState(s, "cancelled");
         if (transitionTask(task.state, "failed").ok) setTaskState(task, "failed", { error: message, stage: null });
       })
@@ -742,7 +746,7 @@ export function createDelegationService(deps: {
   return {
     createTask(input) {
       const task = tasks.createTask({ goal: input.goal, workspaceId: input.workspace.id, provider: input.provider, model: input.model });
-      runInBackground(task.id, (signal) => plan(task.id, input.workspace, signal, input.priorContext));
+      runInBackground(task.id, "plan", (signal) => plan(task.id, input.workspace, signal, input.priorContext));
       return task;
     },
 
@@ -824,7 +828,7 @@ export function createDelegationService(deps: {
       if (task.state !== "awaiting_plan_approval") throw new AppError("conflict", "This run isn't waiting for plan approval.");
       const ws = tasks.getWorkspace(task.workspaceId);
       if (!ws) throw new AppError("not_found", "The workspace for this run was removed.");
-      runInBackground(taskId, (signal) => execute(taskId, ws, signal));
+      runInBackground(taskId, "execute", (signal) => execute(taskId, ws, signal));
     },
 
     decide(id, decision) {

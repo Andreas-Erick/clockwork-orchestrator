@@ -518,7 +518,9 @@ export function createIntelRadarService(deps: {
           });
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
-          deps.log.warn("intel_source_failed", { source: job.id, error: message });
+          // The whole error: Node's fetch rejects with "fetch failed" and keeps the real reason
+          // (ENOTFOUND, ECONNRESET, certificate) in err.cause.
+          deps.log.warn("intel_source_failed", { source: job.id, url: job.url, err });
           sources.push({
             id: job.id,
             label: job.label,

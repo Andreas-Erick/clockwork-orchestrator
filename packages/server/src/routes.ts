@@ -148,7 +148,7 @@ export function buildRoutes(deps: { store: Store; engines: EnginesService; chat:
     {
       method: "POST",
       pattern: new RegExp(`^/api/conversations/${ID}/messages$`),
-      handler: async ({ req, res, params, signal }) => {
+      handler: async ({ req, res, params, signal, log }) => {
         const conv = requireConversation(params[0]);
         const body = await readJsonBody(req, SendMessageBody);
         const sse = openSse<ChatStreamEvent>(res);
@@ -156,6 +156,8 @@ export function buildRoutes(deps: { store: Store; engines: EnginesService; chat:
           await chat.send(conv.id, body, sse.send, signal);
         } catch (err) {
           const appErr = err instanceof AppError ? err : new AppError("internal", "Something went wrong on the server.", { cause: err });
+          // The SSE response is already 200, so the HTTP layer's error log never sees this failure.
+          if (!signal.aborted) log.error("chat_stream_failed", { err, code: appErr.code, conversationId: conv.id, provider: body.provider, model: body.model });
           sse.send({ type: "error", code: appErr.code, message: appErr.message });
         } finally {
           sse.end();

@@ -250,6 +250,10 @@ export function createRequestHandler(deps: {
       } catch (err) {
         const appErr = err instanceof AppError ? err : new AppError("internal", "Something went wrong on the server.", { cause: err });
         if (appErr.code === "internal") log.error("request_failed", { err, method: req.method, path: url.pathname });
+        // Engine/timeout failures (5xx but expected to happen) are warnings; 4xx are the caller's problem, not ours.
+        else if (HTTP_STATUS_BY_CODE[appErr.code] >= 500 && appErr.code !== "aborted") {
+          log.warn("request_failed", { err, code: appErr.code, method: req.method, path: url.pathname });
+        }
         sendError(res, appErr, correlationId);
       } finally {
         log.debug("request_handled", { method: req.method, path: url.pathname, status: res.statusCode, durationMs: Date.now() - started });

@@ -18,6 +18,7 @@ import {
   type UtilityProcess,
 } from "electron";
 import { CHANNELS, NotifyPayload, ThemePayload } from "./ipc.ts";
+import { errorFields, openLogFile } from "./log-file.ts";
 import { createDeskWindow } from "./window.ts";
 
 const QUICK_OPEN_HOTKEY = "Control+Shift+Space";
@@ -41,11 +42,26 @@ app.setAppUserModelId(APP_USER_MODEL_ID);
 
 if (!app.requestSingleInstanceLock()) app.quit();
 
+// %APPDATA%/Clockwork Orchestrator/logs/clockwork.log (+ clockwork.1.log). In dev, lines are mirrored to the terminal.
+const LOG_MAX_BYTES = 5 * 1024 * 1024;
+const log = openLogFile({
+  dir: app.getPath("logs"),
+  name: "clockwork",
+  maxBytes: LOG_MAX_BYTES,
+  ...(app.isPackaged ? {} : { mirror: (chunk: string | Uint8Array) => process.stderr.write(chunk) }),
+});
+log.line("INFO", "desktop_started", { version: app.getVersion(), electron: process.versions.electron, platform: `${process.platform}-${process.arch}`, packaged: app.isPackaged });
+process.on("uncaughtExceptionMonitor", (err) => log.line("FATAL", "main_uncaught_exception", { err: errorFields(err) }));
+process.on("unhandledRejection", (reason) => log.line("ERROR", "main_unhandled_rejection", { err: errorFields(reason) }));
+app.on("render-process-gone", (_e, _wc, d) => log.line("ERROR", "render_process_gone", { reason: d.reason, exitCode: d.exitCode }));
+app.on("child-process-gone", (_e, d) => log.line("ERROR", "child_process_gone", { type: d.type, reason: d.reason, exitCode: d.exitCode, ...(d.name ? { name: d.name } : {}) }));
+
 function startServer(token: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = utilityProcess.fork(path.join(__dirname, "server.mjs"), [], {
       serviceName: "Clockwork Orchestrator server",
-      stdio: "inherit",
+      // Piped into the log file: with "inherit" a packaged GUI app has no console and every server line is lost.
+      stdio: "pipe",
       env: {
         ...process.env,
         CO_HOST: "127.0.0.1",
@@ -56,6 +72,8 @@ function startServer(token: string): Promise<string> {
       },
     });
     serverProcess = child;
+    child.stdout?.on("data", log.write);
+    child.stderr?.on("data", log.write);
     const timer = setTimeout(() => reject(new Error(`The local server didn't start within ${SERVER_START_TIMEOUT_MS / 1000} s.`)), SERVER_START_TIMEOUT_MS);
     child.on("message", (msg: unknown) => {
       if (msg && typeof msg === "object" && (msg as { type?: unknown }).type === "ready" && typeof (msg as { url?: unknown }).url === "string") {
@@ -66,8 +84,11 @@ function startServer(token: string): Promise<string> {
     child.on("exit", (code) => {
       clearTimeout(timer);
       serverProcess = null;
-      if (!app.isReady() || serverUrl === "") reject(new Error(`The local server exited (code ${code}).`));
-      else if (code !== 0 && !quitting) dialog.showErrorBox("Clockwork Orchestrator", `The local server stopped unexpectedly (code ${code}). Restart the app to continue.`);
+      log.line(code === 0 || quitting ? "INFO" : "ERROR", "server_process_exited", { code, quitting });
+      if (!app.isReady() || serverUrl === "") reject(new Error(`The local server exited (code ${code}). Details: ${log.file}`));
+      else if (code !== 0 && !quitting) {
+        dialog.showErrorBox("Clockwork Orchestrator", `The local server stopped unexpectedly (code ${code}). Restart the app to continue.\n\nLog: ${log.file}`);
+      }
     });
   });
 }
@@ -179,6 +200,7 @@ app.whenReady().then(async () => {
   try {
     serverUrl = await startServer(token);
   } catch (err) {
+    log.line("FATAL", "server_start_failed", { err: errorFields(err) });
     dialog.showErrorBox("Clockwork Orchestrator couldn't start", err instanceof Error ? err.message : String(err));
     app.quit();
     return;
@@ -189,10 +211,14 @@ app.whenReady().then(async () => {
   const desk = createDeskWindow(path.join(__dirname, "preload.cjs"), path.join(brandDir, "app.ico"));
   mainWindow = desk.win;
   mainWindow.on("closed", () => (mainWindow = null));
+  // Renderer errors (ErrorBoundary, unhandled rejections) otherwise only ever reach DevTools.
+  mainWindow.webContents.on("console-message", (details) => {
+    if (details.level === "error") log.line("ERROR", "renderer_console_error", { message: details.message.slice(0, 4_000), source: details.sourceId, line: details.lineNumber });
+  });
   lockDownNavigation(mainWindow);
   wireIpc(desk.setTheme);
   createTray();
-  if (!globalShortcut.register(QUICK_OPEN_HOTKEY, showWindow)) process.stderr.write(`Couldn't register ${QUICK_OPEN_HOTKEY}; another app may use it.\n`);
+  if (!globalShortcut.register(QUICK_OPEN_HOTKEY, showWindow)) log.line("WARN", "hotkey_unavailable", { hotkey: QUICK_OPEN_HOTKEY });
   await mainWindow.loadURL(`${serverUrl}/`);
 });
 

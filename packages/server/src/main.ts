@@ -31,7 +31,20 @@ process.on("unhandledRejection", (reason) => log.error("unhandled_rejection", { 
 
 const started = Date.now();
 const app = await startApp(config, log, process.env);
-log.info("server_started", { url: app.url, durationMs: Date.now() - started, auth: config.token ? "token" : "loopback-only", web: Boolean(config.webDir) });
+// Provenance once at startup: enough to tell which build, runtime and data folder a bug report came from.
+log.info("server_started", {
+  url: app.url,
+  version: VERSION,
+  node: process.version,
+  platform: `${process.platform}-${process.arch}`,
+  pid: process.pid,
+  dataDir: config.dataDir,
+  logLevel: config.logLevel,
+  embedded: Boolean(parentPort),
+  auth: config.token ? "token" : "loopback-only",
+  web: Boolean(config.webDir),
+  durationMs: Date.now() - started,
+});
 
 parentPort?.postMessage({ type: "ready", url: app.url });
 if (!parentPort) {
@@ -47,9 +60,17 @@ async function shutdown(signal: string): Promise<void> {
   if (closing) return;
   closing = true;
   log.info("server_stopping", { signal });
-  const force = setTimeout(() => process.exit(1), 5_000);
-  await app.close();
+  const force = setTimeout(() => {
+    log.error("server_stop_forced", { signal, afterMs: 5_000 });
+    process.exit(1);
+  }, 5_000);
+  try {
+    await app.close();
+  } catch (err) {
+    log.error("server_close_failed", { err });
+  }
   clearTimeout(force);
+  log.info("server_stopped", { signal, uptimeMs: Date.now() - started });
   process.exit(0);
 }
 process.on("SIGINT", () => void shutdown("SIGINT"));

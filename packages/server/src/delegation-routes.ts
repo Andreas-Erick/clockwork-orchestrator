@@ -123,9 +123,9 @@ export function buildDelegationRoutes(deps: {
       // Discovery starts every registered stdio server, so it is a POST, never a GET with side effects ([SEC-04]).
       method: "POST",
       pattern: /^\/api\/mcp\/servers\/discover$/,
-      handler: async ({ res, signal }) => {
+      handler: async ({ res, signal, log }) => {
         const servers = tasks.listMcpServers();
-        sendJson(res, 200, { servers, tools: await discoverMcpTools(servers, signal) });
+        sendJson(res, 200, { servers, tools: await discoverMcpTools(servers, signal, log) });
       },
     },
     {
