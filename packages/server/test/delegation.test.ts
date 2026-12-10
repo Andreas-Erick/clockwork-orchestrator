@@ -273,3 +273,16 @@ describe("snapshots and revert", () => {
     expect((await taskView(app, id)).canRevert).not.toBe(true); // nothing recorded, so Revert can never delete it
   });
 });
+
+describe("cancelling a run that waits for approval", () => {
+  it("closes the open gate instead of leaving a decision that can never be made", async () => {
+    const { app, id } = await setup({ plans: [WRITE_PLAN], worker: () => toolCall("fs_write", { path: "hello.txt", content: "hi\n" }) });
+    await approvePlan(app, id);
+    const call = await pendingCall(app, id);
+    expect((await postJson(app, `/api/tasks/${id}/cancel`)).status).toBeLessThan(300);
+    const v = await waitForTaskState(app, id, "cancelled");
+    expect(v.toolCalls.filter((c) => c.status === "pending_approval")).toEqual([]);
+    expect(v.toolCalls.find((c) => c.id === call.id)?.status).toBe("denied");
+    expect((await decide(app, call.id, { decision: "approve" })).status).toBe(409);
+  });
+});

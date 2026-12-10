@@ -1,9 +1,9 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { classifyToolRisk } from "@co/core";
-import { TOOLS, fsRead, fsSearch, scrubbedEnv, truncate } from "../src/tools.ts";
+import { TOOLS, fsEdit, fsRead, fsSearch, scrubbedEnv, truncate } from "../src/tools.ts";
 
 const ws = realpathSync.native(mkdtempSync(path.join(tmpdir(), "co-tools-")));
 mkdirSync(path.join(ws, "src"));
@@ -57,6 +57,21 @@ describe("tool risk classification", () => {
   it("every registered tool declares the same trifecta flags the plan-risk check uses", () => {
     for (const [name, tool] of Object.entries(TOOLS)) {
       expect({ ingestsUntrusted: tool.ingestsUntrusted, egress: tool.egress }, name).toEqual(classifyToolRisk(name));
+    }
+  });
+});
+
+describe("fs_edit replacement text", () => {
+  it("writes $-patterns literally instead of interpreting them ($$, $&, $', $`)", async () => {
+    const dir = realpathSync.native(mkdtempSync(path.join(tmpdir(), "co-edit-")));
+    try {
+      writeFileSync(path.join(dir, "price.js"), "const label = OLD;\n");
+      const editCtx = { rootReal: dir, readOnly: false, signal: new AbortController().signal };
+      const replacement = "`$${price}` a$$b $& $' $` $1";
+      await fsEdit.run(fsEdit.input.parse({ path: "price.js", target: "OLD", replacement }), editCtx);
+      expect(readFileSync(path.join(dir, "price.js"), "utf8")).toBe(`const label = ${replacement};\n`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

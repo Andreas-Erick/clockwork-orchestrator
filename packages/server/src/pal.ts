@@ -274,39 +274,64 @@ export async function runPalJs(
   return { ok: reply.ok, output: clip(reply.output ?? ""), durationMs: Date.now() - started };
 }
 
-function parseCsvLines(csv: string): { headers: string[]; rows: string[][] } {
-  const lines = csv
-    .trim()
-    .split(/\r?\n/)
-    .filter((l) => l.trim().length > 0);
-  if (lines.length === 0) return { headers: [], rows: [] };
-  const splitRow = (line: string): string[] => {
-    const cells: string[] = [];
-    let cur = "";
-    let inQuotes = false;
-    for (let i = 0; i < line.length; i++) {
-      const ch = line[i]!;
-      if (ch === '"') {
-        if (inQuotes && line[i + 1] === '"') {
-          cur += '"';
-          i++;
-        } else {
-          inQuotes = !inQuotes;
-        }
-      } else if (ch === "," && !inQuotes) {
-        cells.push(cur.trim());
-        cur = "";
+/**
+ * Safe, unique SQL column names. SQLite compares column names case-insensitively, so "Name" and "name" (or
+ * "Q1 %" and "Q1 #", which both sanitize to "Q1__") would make CREATE TABLE fail; later duplicates get _2, _3, ….
+ */
+export function uniqueColumnNames(raw: readonly string[], fallback = "col"): string[] {
+  const used = new Set<string>();
+  return raw.map((name, idx) => {
+    const base = name.replace(/[^a-zA-Z0-9_]/g, "_").replace(/^(\d)/, "_$1") || `${fallback}_${idx + 1}`;
+    let candidate = base;
+    for (let n = 2; used.has(candidate.toLowerCase()); n++) candidate = `${base}_${n}`;
+    used.add(candidate.toLowerCase());
+    return candidate;
+  });
+}
+
+/**
+ * RFC 4180-style CSV: quotes may contain commas, doubled quotes and line breaks. Splitting on newlines first
+ * would cut a quoted multi-line cell into two rows and shift every column after it.
+ */
+export function parseCsvLines(csv: string): { headers: string[]; rows: string[][] } {
+  const records: string[][] = [];
+  let row: string[] = [];
+  let cur = "";
+  let inQuotes = false;
+  const endCell = () => {
+    row.push(cur.trim());
+    cur = "";
+  };
+  const endRow = () => {
+    endCell();
+    if (row.some((c) => c.length > 0)) records.push(row);
+    row = [];
+  };
+  for (let i = 0; i < csv.length; i++) {
+    const ch = csv[i]!;
+    if (inQuotes) {
+      if (ch === '"' && csv[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
       } else {
         cur += ch;
       }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ",") {
+      endCell();
+    } else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && csv[i + 1] === "\n") i++;
+      endRow();
+    } else {
+      cur += ch;
     }
-    cells.push(cur.trim());
-    return cells;
-  };
-  const rawHeaders = splitRow(lines[0]!);
-  const headers = rawHeaders.map((h, idx) => h.replace(/[^a-zA-Z0-9_]/g, "_").replace(/^(\d)/, "_$1") || `col_${idx + 1}`);
-  const rows = lines.slice(1).map(splitRow);
-  return { headers, rows };
+  }
+  if (cur.length > 0 || row.length > 0) endRow();
+  if (records.length === 0) return { headers: [], rows: [] };
+  return { headers: uniqueColumnNames(records[0]!), rows: records.slice(1) };
 }
 
 function coerceSqlValue(v: unknown): string | number | null {
@@ -348,13 +373,11 @@ export async function runPalSql(
   }
   if (input.jsonRows && input.jsonRows.length > 0) {
     // Column name (a safe SQL identifier) -> the original JSON key it came from.
-    const keyFor = new Map<string, string>();
-    for (const row of input.jsonRows) {
-      for (const k of Object.keys(row)) {
-        const col = k.replace(/[^a-zA-Z0-9_]/g, "_").replace(/^(\d)/, "_$1") || "col";
-        if (!keyFor.has(col)) keyFor.set(col, k);
-      }
-    }
+    // One column per distinct JSON key ("a b" and "a_b" stay separate: a_b, a_b_2).
+    const keys: string[] = [];
+    const seenKeys = new Set<string>();
+    for (const row of input.jsonRows) for (const k of Object.keys(row)) if (!seenKeys.has(k)) (seenKeys.add(k), keys.push(k));
+    const keyFor = new Map<string, string>(uniqueColumnNames(keys).map((col, i) => [col, keys[i]!] as const));
     const cols = [...keyFor.keys()];
     if (cols.length > 0) {
       tables.push({ name: "rows", columns: cols, rows: input.jsonRows.map((row) => cols.map((c) => coerceSqlValue(row[keyFor.get(c)!]))) });

@@ -163,3 +163,26 @@ describe("PAL sandbox network lockdown", () => {
     expect(connections).toBe(0);
   });
 });
+
+describe("compute_sql input shapes", () => {
+  it("de-duplicates CSV headers that collide after sanitizing (SQLite names ignore case)", async () => {
+    const res = await runPalSql({ query: "SELECT * FROM data", csvData: "Name,name,Q1 %,Q1 #\n1,2,3,4" });
+    expect(res.ok, res.output).toBe(true);
+    expect(JSON.parse(res.output)).toEqual([{ Name: 1, name_2: 2, Q1__: 3, Q1___2: 4 }]);
+  });
+
+  it("keeps a quoted cell with a line break in one row", async () => {
+    const res = await runPalSql({ query: "SELECT note, n FROM data", csvData: 'note,n\n"line one\nline two",7\nplain,8' });
+    expect(res.ok, res.output).toBe(true);
+    expect(JSON.parse(res.output)).toEqual([
+      { note: "line one\nline two", n: 7 },
+      { note: "plain", n: 8 },
+    ]);
+  });
+
+  it("keeps JSON keys that sanitize to the same name as separate columns", async () => {
+    const res = await runPalSql({ query: "SELECT a_b, a_b_2 FROM rows", jsonRows: [{ "a b": 1, a_b: 2 }] });
+    expect(res.ok, res.output).toBe(true);
+    expect(JSON.parse(res.output)).toEqual([{ a_b: 1, a_b_2: 2 }]);
+  });
+});

@@ -25,6 +25,8 @@ export function formatCtx(tokens: number | undefined): string {
 
 export function formatRelative(iso: string, now = Date.now()): string {
   const diffSec = Math.round((Date.parse(iso) - now) / 1000);
+  // Intl throws a RangeError on NaN, which would take down the whole view rendering it.
+  if (!Number.isFinite(diffSec)) return "—";
   const abs = Math.abs(diffSec);
   if (abs < 60) return relFmt.format(diffSec, "second");
   if (abs < 3600) return relFmt.format(Math.round(diffSec / 60), "minute");

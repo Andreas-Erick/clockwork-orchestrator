@@ -19,6 +19,18 @@ describe("parseNetstat", () => {
       { address: "[::]", port: 11434 },
     ]);
   });
+  it("finds listeners on localized Windows too (state word translated or mangled by the OEM codepage)", () => {
+    const german = [
+      "  Proto  Lokale Adresse         Remoteadresse          Status           PID",
+      "  TCP    0.0.0.0:11434          0.0.0.0:0              ABHÖREN          99",
+      "  TCP    [::]:4317              [::]:0                 ABH\uFFFDREN         98",
+      "  TCP    192.168.1.5:50000      52.1.1.1:443           HERGESTELLT      400",
+    ].join("\r\n");
+    expect(parseNetstat(german)).toEqual([
+      { address: "0.0.0.0", port: 11434 },
+      { address: "[::]", port: 4317 },
+    ]);
+  });
   it("tolerates empty or garbled output", () => {
     expect(parseNetstat("")).toEqual([]);
     expect(parseNetstat("TCP x LISTENING")).toEqual([]);

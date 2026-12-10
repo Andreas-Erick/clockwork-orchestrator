@@ -1,22 +1,24 @@
-/** Minimal line diff (LCS) for approval previews; falls back to a whole-file view for very large inputs. */
+/**
+ * Minimal line diff (LCS) for approval previews. Shared leading and trailing lines are matched first, so the
+ * quadratic LCS only runs on the changed middle: a one-line edit in a 50,000-line file stays cheap and shows
+ * just that line. Only a middle section that is itself huge falls back to a remove-all/add-all view.
+ */
 const MAX_CELLS = 4_000_000;
 const CONTEXT = 3;
 
-export function lineDiff(before: string, after: string): { diff: string; added: number; removed: number } {
-  const a = before === "" ? [] : before.replace(/\r\n/g, "\n").split("\n");
-  const b = after.replace(/\r\n/g, "\n").split("\n");
-  if (a.length * b.length > MAX_CELLS) {
-    return { diff: [...a.map((l) => `- ${l}`), ...b.map((l) => `+ ${l}`)].join("\n"), added: b.length, removed: a.length };
-  }
+type Op = { op: " " | "-" | "+"; line: string };
+
+function lcsOps(a: readonly string[], b: readonly string[]): Op[] {
   const n = a.length;
   const m = b.length;
+  if (n * m > MAX_CELLS) return [...a.map((line): Op => ({ op: "-", line })), ...b.map((line): Op => ({ op: "+", line }))];
   const lcs = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
   for (let i = n - 1; i >= 0; i--) {
     for (let j = m - 1; j >= 0; j--) {
       lcs[i]![j] = a[i] === b[j] ? lcs[i + 1]![j + 1]! + 1 : Math.max(lcs[i + 1]![j]!, lcs[i]![j + 1]!);
     }
   }
-  const ops: { op: " " | "-" | "+"; line: string }[] = [];
+  const ops: Op[] = [];
   let i = 0;
   let j = 0;
   while (i < n && j < m) {
@@ -26,6 +28,24 @@ export function lineDiff(before: string, after: string): { diff: string; added: 
   }
   while (i < n) ops.push({ op: "-", line: a[i++]! });
   while (j < m) ops.push({ op: "+", line: b[j++]! });
+  return ops;
+}
+
+export function lineDiff(before: string, after: string): { diff: string; added: number; removed: number } {
+  const a = before === "" ? [] : before.replace(/\r\n/g, "\n").split("\n");
+  const b = after.replace(/\r\n/g, "\n").split("\n");
+
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start++;
+  let endA = a.length;
+  let endB = b.length;
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) (endA--, endB--);
+
+  const ops: Op[] = [
+    ...a.slice(0, start).map((line): Op => ({ op: " ", line })),
+    ...lcsOps(a.slice(start, endA), b.slice(start, endB)),
+    ...a.slice(endA).map((line): Op => ({ op: " ", line })),
+  ];
 
   const keep = new Set<number>();
   ops.forEach((o, k) => {

@@ -29,6 +29,12 @@ export const VERIFIED_HF_ORGS = new Set([
 ]);
 
 
+/** Third-party timestamps are untrusted: an unparseable value becomes "now" instead of an Invalid Date downstream. */
+export function toIsoOrNow(value: unknown): string {
+  const t = typeof value === "string" ? Date.parse(value) : Number.NaN;
+  return Number.isFinite(t) ? new Date(t).toISOString() : new Date().toISOString();
+}
+
 export function decodeXmlEntities(text: string): string {
   return text
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
@@ -333,7 +339,7 @@ export function parseHfDailyPapersJson(rawJson: string): IntelNewsItem[] {
     }
 
     const upvotes = typeof paper["upvotes"] === "number" ? paper["upvotes"] : 0;
-    const publishedAt = typeof paper["publishedAt"] === "string" ? paper["publishedAt"] : new Date().toISOString();
+    const publishedAt = toIsoOrNow(paper["publishedAt"]);
     const title = stripHtmlToText(rawTitle, 145);
     const summary = stripHtmlToText(rawSummary, 240);
 
@@ -379,7 +385,7 @@ export function parseHnAlgoliaJson(rawJson: string, allowLoopback: boolean): Int
     if (!title || !isSafeHttpsOrTestUrl(url, allowLoopback)) continue;
 
     const points = typeof rec["points"] === "number" ? rec["points"] : 0;
-    const createdAt = typeof rec["created_at"] === "string" ? rec["created_at"] : new Date().toISOString();
+    const createdAt = toIsoOrNow(rec["created_at"]);
     items.push({
       id: `hn-${typeof rec["objectID"] === "string" ? rec["objectID"] : items.length}`,
       title,

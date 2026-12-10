@@ -103,6 +103,14 @@ describe("lineDiff", () => {
     expect(d).toMatchObject({ added: 2, removed: 2 });
     expect(d.diff.split("\n")).toEqual(["- l0", "+ L0", "  l1", "  l2", "  l3", "…", "  l8", "  l9", "  l10", "- l11", "+ L11"]);
   });
+  it("shows only the changed line of a huge file (shared prefix/suffix skip the quadratic LCS)", () => {
+    const big = Array.from({ length: 50_000 }, (_, i) => `line ${i}`).join("\n");
+    const started = performance.now();
+    const d = lineDiff(big, big.replace("line 25000\n", "LINE 25000\n"));
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(d).toMatchObject({ added: 1, removed: 1 });
+    expect(d.diff.split("\n")).toHaveLength(8); // 3 context + -/+ + 3 context
+  });
   it("treats a new file as all additions", () => {
     expect(lineDiff("", "x\ny")).toMatchObject({ added: 2, removed: 0 });
   });

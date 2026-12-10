@@ -324,10 +324,14 @@ async function computeFsEditPreview(args: z.output<typeof FsEditInput>, ctx: Too
       if (!normBefore.includes(normTarget)) {
         throw new AppError("validation_failed", `Target snippet was not found verbatim in ${args.path}. Call fs_read first to copy exact whitespace.`);
       }
-      const replacedLf = normBefore.replace(normTarget, (args.replacement ?? "").replace(/\r\n/g, "\n"));
+      // Function replacements throughout: a string replacement would interpret $$, $&, $' and $` patterns,
+      // silently turning `$${price}` into `${price}` in the written file.
+      const replacementLf = (args.replacement ?? "").replace(/\r\n/g, "\n");
+      const replacedLf = normBefore.replace(normTarget, () => replacementLf);
       after = before.includes("\r\n") ? replacedLf.replace(/\n/g, "\r\n") : replacedLf;
     } else {
-      after = before.replace(args.target, args.replacement ?? "");
+      const replacement = args.replacement ?? "";
+      after = before.replace(args.target, () => replacement);
     }
   }
   const { diff, added, removed } = lineDiff(before, after);

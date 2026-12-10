@@ -12,6 +12,7 @@ import type {
 } from "@co/core";
 import { ApiError, api, streamMessage } from "../api/client.ts";
 import { createDeltaBatcher } from "../lib/delta-batcher.ts";
+import { isReplyOnScreen } from "../lib/reply-target.ts";
 
 export type DraftPhase = "sending" | "queued" | "loading" | "streaming";
 
@@ -49,10 +50,15 @@ export interface SendTarget {
   readonly attachment?: ChatAttachment | undefined;
 }
 
+const EMPTY_THREAD: ThreadState = { conversation: null, messages: [], draft: null, load: { status: "idle" }, sendError: null, notice: null };
+
 export function useThread(conversationId: ConversationId | null, onConversationCreated: (c: Conversation) => void, onChanged: () => void) {
-  const [state, setState] = useState<ThreadState>({ conversation: null, messages: [], draft: null, load: { status: "idle" }, sendError: null, notice: null });
+  const [state, setState] = useState<ThreadState>(EMPTY_THREAD);
   const streamAbort = useRef<AbortController | null>(null);
   const skipNextLoad = useRef<ConversationId | null>(null);
+  /** The conversation on screen, and the one the in-flight reply belongs to (null until it is created). */
+  const viewId = useRef<ConversationId | null>(conversationId);
+  const streamConvId = useRef<ConversationId | null>(null);
 
   const reload = useCallback(
     async (id: ConversationId, signal?: AbortSignal) => {
@@ -69,12 +75,17 @@ export function useThread(conversationId: ConversationId | null, onConversationC
   );
 
   useEffect(() => {
-    if (!conversationId) {
-      setState((s) => (s.draft ? s : { conversation: null, messages: [], draft: null, load: { status: "idle" }, sendError: null, notice: null }));
+    viewId.current = conversationId;
+    // The conversation a first message just created: its reply is already streaming into this state.
+    if (conversationId && skipNextLoad.current === conversationId) {
+      skipNextLoad.current = null;
       return;
     }
-    if (skipNextLoad.current === conversationId) {
-      skipNextLoad.current = null;
+    // Leaving a thread stops its reply (the server saves what arrived as "aborted"). Letting it run on would
+    // stream one conversation's reply into another's view and send the next message under the wrong history.
+    if (streamAbort.current && streamConvId.current !== conversationId) streamAbort.current.abort();
+    if (!conversationId) {
+      setState(EMPTY_THREAD);
       return;
     }
     const ac = new AbortController();
@@ -131,20 +142,30 @@ export function useThread(conversationId: ConversationId | null, onConversationC
       let accepted = false;
       let failure: string | null = null;
       // Tokens arrive at 50-150 Hz; commit them at most once per animation frame (see delta-batcher.ts).
+      // Every update from this reply goes through here, so nothing lands in a conversation the user has since left.
+      let replyConvId: ConversationId | null = conversationId;
+      // On screen: the view shows this reply's conversation, or it was just created and the view hasn't caught up
+      // yet (skipNextLoad still holds its id until the view effect consumes it).
+      const onScreen = () => isReplyOnScreen(viewId.current, replyConvId, skipNextLoad.current);
+      const setReplyState = (update: (s: ThreadState) => ThreadState) => setState((s) => (onScreen() ? update(s) : s));
       const deltas = createDeltaBatcher((text, thinking) =>
-        setState((s) =>
+        setReplyState((s) =>
           s.draft ? { ...s, draft: { ...s.draft, phase: "streaming", content: s.draft.content + text, thinking: s.draft.thinking + thinking } } : s,
         ),
       );
+      streamConvId.current = conversationId;
       try {
         let id = conversationId;
         if (!id) {
           const { conversation } = await api.createConversation();
           id = conversation.id;
+          replyConvId = id;
+          streamConvId.current = id;
           skipNextLoad.current = id;
           setState((s) => ({ ...s, conversation }));
           onConversationCreated(conversation);
         }
+        const convId: ConversationId = id;
         await streamMessage(
           id,
           {
@@ -164,7 +185,7 @@ export function useThread(conversationId: ConversationId | null, onConversationC
             deltas.flush();
             if (ev.type === "accepted") accepted = true;
             if (ev.type === "error") failure = ev.message;
-            setState((s) => {
+            setReplyState((s) => {
               const d = s.draft;
               switch (ev.type) {
                 case "accepted":
@@ -193,13 +214,13 @@ export function useThread(conversationId: ConversationId | null, onConversationC
           ac.signal,
         );
         deltas.flush();
-        if (ac.signal.aborted || failure !== null) {
-          await reload(id);
-          setState((s) => ({ ...s, draft: null, sendError: accepted ? null : failure }));
+        if ((ac.signal.aborted || failure !== null) && viewId.current === convId) {
+          await reload(convId);
+          setReplyState((s) => ({ ...s, draft: null, sendError: accepted ? null : failure }));
         }
         return failure === null;
       } catch (err) {
-        setState((s) => ({
+        setReplyState((s) => ({
           ...s,
           draft: null,
           messages: s.messages.filter((m) => m.id !== ("pending-user" as string)),
@@ -209,6 +230,7 @@ export function useThread(conversationId: ConversationId | null, onConversationC
       } finally {
         deltas.discard();
         streamAbort.current = null;
+        streamConvId.current = null;
         onChanged();
       }
     },

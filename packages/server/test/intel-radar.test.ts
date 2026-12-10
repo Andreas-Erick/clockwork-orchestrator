@@ -263,3 +263,11 @@ describe("intel radar egress ([SEC-09])", () => {
     expect(await fetchTextSafe(`${srv.url}/hop`, true)).toBe("ok-final");
   });
 });
+
+describe("untrusted feed timestamps", () => {
+  it("turns an unparseable date into a valid ISO time instead of an Invalid Date", async () => {
+    const { toIsoOrNow } = await import("../src/intel-parsers.ts");
+    for (const bad of ["", "2026-13-45", "garbage", undefined, 42]) expect(Number.isFinite(Date.parse(toIsoOrNow(bad)))).toBe(true);
+    expect(toIsoOrNow("2026-12-01T10:00:00Z")).toBe("2026-12-01T10:00:00.000Z");
+  });
+});

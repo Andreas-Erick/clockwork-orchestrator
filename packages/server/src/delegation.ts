@@ -283,6 +283,17 @@ export function createDelegationService(deps: {
    * read failure (a lock held by an editor or antivirus, EACCES, EISDIR) throws, so the mutating call is refused
    * rather than run without a trustworthy baseline. Recording such a file as "new" would make Revert delete it.
    */
+  /**
+   * A run cancelled while a tool call waits for the user must close that gate: otherwise the call stays
+   * "pending_approval" until the next restart, the approvals badge never clears, and the dead run still offers
+   * Approve/Deny buttons that can only answer 409.
+   */
+  function closeAbandonedGate(toolCallId: ToolCallId): void {
+    const call = tasks.getToolCall(toolCallId);
+    if (call?.status !== "pending_approval") return;
+    tasks.updateToolCall(toolCallId, { status: "denied", denyReason: "The run was cancelled before you decided.", decidedAt: new Date().toISOString() });
+  }
+
   async function capturePreMutationSnapshot(task: Task, sub: Subtask, ws: Workspace, relTargetPath: string): Promise<void> {
     const resolved = await resolveInside(ws.path, relTargetPath);
     const normalizedRel = resolved.slice(ws.path.length).replace(/^[\\/]+/, "");
@@ -344,6 +355,9 @@ export function createDelegationService(deps: {
     let decision: DecideToolCallBody;
     try {
       decision = await waitForDecision(record.id, signal);
+    } catch (err) {
+      closeAbandonedGate(record.id);
+      throw err;
     } finally {
       deps.onApprovalsChanged();
     }
@@ -432,6 +446,9 @@ export function createDelegationService(deps: {
       let decision: DecideToolCallBody;
       try {
         decision = await waitForDecision(record.id, signal);
+      } catch (err) {
+        closeAbandonedGate(record.id);
+        throw err;
       } finally {
         deps.onApprovalsChanged();
       }

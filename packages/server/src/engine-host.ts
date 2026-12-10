@@ -19,7 +19,9 @@ export function parseNetstat(stdout: string): Listener[] {
   const out: Listener[] = [];
   for (const line of stdout.split(/\r?\n/)) {
     const cols = line.trim().split(/\s+/);
-    if (cols.length < 4 || cols[0] !== "TCP" || cols[3] !== "LISTENING") continue;
+    // Identify listeners by their empty remote peer, not the state word: Windows localizes it ("ABHÖREN",
+    // "EN ESCUCHA", …) and the OEM codepage can mangle it, which made non-English systems report no listeners.
+    if (cols.length < 4 || cols[0] !== "TCP" || !/^(?:0\.0\.0\.0|\[::\]|\*):(?:0|\*)$/.test(cols[2] ?? "")) continue;
     const local = cols[1] ?? "";
     const idx = local.lastIndexOf(":");
     const port = Number(local.slice(idx + 1));

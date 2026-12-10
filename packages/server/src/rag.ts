@@ -3,6 +3,7 @@ import { readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import {
+  AppError,
   pickEmbeddingModel,
   type ChatMessage,
   type ConversationLedger,
@@ -37,6 +38,9 @@ const CHARS_PER_TOKEN = 3.5;
 export const ACTIVE_RULER_WINDOW_TOKENS = 6_144;
 export const DNC_THRESHOLD_TOKENS = 5_000;
 const DNC_CHUNK_CHARS = 12_000;
+/** ~5.7K tokens: with the 600-token answer and prompt it fits the 8,192-token extraction context. */
+const DNC_MAX_CHUNK_CHARS = 20_000;
+const DNC_TARGET_CHUNKS = 12;
 
 const INDEXABLE_EXTENSIONS = new Set([
   ".ts",
@@ -343,6 +347,9 @@ export function createRagService(deps: {
       }
 
       const now = new Date().toISOString();
+      // A cancelled walk or embedding pass has only part of the corpus: committing it would replace a complete
+      // index with a truncated one. Keep the previous index instead.
+      if (signal.aborted) throw new AppError("aborted", "Indexing was cancelled, so the previous index was kept.");
       db.exec("BEGIN IMMEDIATE");
       try {
         db.prepare("DELETE FROM rag_chunks WHERE workspace_id = ?").run(ws.id);
@@ -531,7 +538,8 @@ export function buildEpisodicLedger(
     constraints: [...constraints].slice(-10),
     verifiedFacts: [...verifiedFacts].slice(-10),
     decisions: [...decisions].slice(-8),
-    compactedCount: (existing?.compactedCount ?? 0) + evicted.length,
+    // `evicted` is recomputed each turn as every message outside the window, so it is already the running total.
+    compactedCount: evicted.length,
     updatedAt: new Date().toISOString(),
   };
 }
@@ -552,10 +560,12 @@ export function formatLedgerPromptBlock(ledger: ConversationLedger | null | unde
 export function splitForDivideAndConquer(text: string): string[] {
   const estTokens = Math.ceil(text.length / CHARS_PER_TOKEN);
   if (estTokens <= DNC_THRESHOLD_TOKENS) return [text];
+  // Cover the whole attachment. Chunks grow up to DNC_MAX_CHUNK_CHARS (still inside the 8K context each
+  // extraction pass runs with) to keep the pass count near 12; past that, more chunks are added rather than
+  // silently dropping everything after the twelfth one.
+  const size = Math.min(DNC_MAX_CHUNK_CHARS, Math.max(DNC_CHUNK_CHARS, Math.ceil(text.length / DNC_TARGET_CHUNKS)));
   const chunks: string[] = [];
-  for (let i = 0; i < text.length && chunks.length < 12; i += DNC_CHUNK_CHARS) {
-    chunks.push(text.slice(i, i + DNC_CHUNK_CHARS));
-  }
+  for (let i = 0; i < text.length; i += size) chunks.push(text.slice(i, i + size));
   return chunks;
 }
 

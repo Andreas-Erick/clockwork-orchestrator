@@ -70,7 +70,9 @@ export function fitHistory(history: readonly StoredMessage[], numCtx: number): C
 
 export function titleFrom(content: string): string {
   const firstLine = content.trim().split(/\r?\n/)[0] ?? "";
-  return firstLine.length > 60 ? `${firstLine.slice(0, 57).trimEnd()}…` : firstLine || "New conversation";
+  // Cut by code point, not UTF-16 unit, so an emoji at the boundary is never split into a lone surrogate.
+  const chars = Array.from(firstLine);
+  return chars.length > 60 ? `${chars.slice(0, 57).join("").trimEnd()}…` : firstLine || "New conversation";
 }
 
 export interface ChatService {

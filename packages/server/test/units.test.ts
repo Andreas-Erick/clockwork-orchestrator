@@ -96,3 +96,11 @@ describe("titleFrom", () => {
     ["x".repeat(80), `${"x".repeat(57)}…`],
   ])("%j -> %j", (input, expected) => expect(titleFrom(input)).toBe(expected));
 });
+
+describe("conversation titles", () => {
+  it("never cuts an emoji in half at the truncation point", () => {
+    const title = titleFrom(`${"a".repeat(56)}😀 and then a lot more text after it`);
+    expect(title.endsWith("😀…")).toBe(true);
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(title)).toBe(false);
+  });
+});

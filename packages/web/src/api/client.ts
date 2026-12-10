@@ -107,7 +107,8 @@ export const api = {
     request(
       `/api/workspaces/${id}/index`,
       z.object({ workspace: Workspace, filesIndexed: z.number(), chunksIndexed: z.number(), embedded: z.boolean() }),
-      { method: "POST", timeoutMs: 120_000 },
+      // Large workspaces with embeddings can take minutes while the GPU is shared; cancelling keeps the old index.
+      { method: "POST", timeoutMs: 600_000 },
     ),
   instincts: (workspaceId: string) =>
     request(`/api/workspaces/${workspaceId}/instincts`, z.object({ instincts: z.array(WorkspaceInstinct) })),

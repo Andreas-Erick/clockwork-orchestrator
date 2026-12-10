@@ -104,6 +104,12 @@ describe("5-stage SQLite Hybrid RAG & anti-rot memory", () => {
 
     expect(splitForDivideAndConquer("short text")).toHaveLength(1);
     expect(splitForDivideAndConquer("z".repeat(36_000)).length).toBeGreaterThanOrEqual(3);
+    // Every character is covered, however large the attachment (it used to stop after 12 chunks = 144K chars).
+    for (const len of [36_000, 200_000, 400_000, 800_000]) {
+      const chunks = splitForDivideAndConquer("y".repeat(len));
+      expect(chunks.join("").length, `${len} chars`).toBe(len);
+      expect(Math.max(...chunks.map((c) => c.length))).toBeLessThanOrEqual(20_000);
+    }
   });
 });
 
@@ -175,5 +181,33 @@ describe("hybrid dense retrieval", () => {
     await rag.indexWorkspace(tasks.getWorkspace(ws.id)!, signal);
     const third = await rag.retrieve(ws.id, "volcanic magma eruption", signal);
     expect(third?.citations.map((c) => c.source)).toContain("gamma.md");
+  });
+});
+
+describe("interrupted re-index", () => {
+  it("keeps the previous complete index when indexing is cancelled", async () => {
+    const dir = tempDir("co-rag-abort-");
+    writeFileSync(path.join(dir, "a.md"), "alpha beta gamma\n");
+    writeFileSync(path.join(dir, "b.md"), "delta epsilon zeta\n");
+    const store = openStore(":memory:");
+    onCleanup(() => store.close());
+    const tasks = openTaskStore(store.database);
+    const ws = tasks.createWorkspace({ name: "w", path: dir, readOnly: true });
+    const scheduler = new EngineScheduler(1);
+    const engines = createEnginesService({ providers: new Map(), scheduler, gpu: async () => null, pendingGates: () => 0, log: createLogger({ level: "error", domain: "t", write: () => undefined }) });
+    onCleanup(() => engines.dispose());
+    const rag = createRagService({ db: store.database, engines, scheduler, log: createLogger({ level: "error", domain: "rag", write: () => undefined }) });
+
+    const first = await rag.indexWorkspace(ws, new AbortController().signal);
+    expect(first.chunksIndexed).toBeGreaterThanOrEqual(2);
+    const before = tasks.getWorkspace(ws.id)!;
+
+    const ac = new AbortController();
+    ac.abort();
+    await expect(rag.indexWorkspace(tasks.getWorkspace(ws.id)!, ac.signal)).rejects.toMatchObject({ code: "aborted" });
+    const after = tasks.getWorkspace(ws.id)!;
+    expect(after.indexedChunks).toBe(before.indexedChunks);
+    expect(after.indexedAt).toBe(before.indexedAt);
+    expect((await rag.retrieve(ws.id, "epsilon", new AbortController().signal))?.citations[0]?.source).toBe("b.md");
   });
 });

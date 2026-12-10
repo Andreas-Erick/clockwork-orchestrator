@@ -32,6 +32,8 @@ let serverProcess: UtilityProcess | null = null;
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let serverUrl = "";
+/** Set while the app quits, so killing the server on purpose isn't reported as a crash. */
+let quitting = false;
 
 // Must match the shortcut created by scripts/create-shortcut.cjs so Windows groups the window under our icon.
 export const APP_USER_MODEL_ID = "Clockwork.Orchestrator";
@@ -65,7 +67,7 @@ function startServer(token: string): Promise<string> {
       clearTimeout(timer);
       serverProcess = null;
       if (!app.isReady() || serverUrl === "") reject(new Error(`The local server exited (code ${code}).`));
-      else if (code !== 0) dialog.showErrorBox("Clockwork Orchestrator", `The local server stopped unexpectedly (code ${code}). Restart the app to continue.`);
+      else if (code !== 0 && !quitting) dialog.showErrorBox("Clockwork Orchestrator", `The local server stopped unexpectedly (code ${code}). Restart the app to continue.`);
     });
   });
 }
@@ -196,6 +198,7 @@ app.whenReady().then(async () => {
 
 app.on("window-all-closed", () => app.quit());
 app.on("will-quit", () => {
+  quitting = true;
   globalShortcut.unregisterAll();
   tray?.destroy();
   serverProcess?.kill();

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, api } from "./api/client.ts";
 import { Desk } from "./components/Desk.tsx";
+import { ErrorBoundary } from "./components/ErrorBoundary.tsx";
 import { SessionGate } from "./components/SessionGate.tsx";
 import { readSignInLink } from "./lib/session-link.ts";
 
@@ -40,5 +41,9 @@ export function App() {
         </div>
       </main>
     );
-  return <Desk />;
+  return (
+    <ErrorBoundary>
+      <Desk />
+    </ErrorBoundary>
+  );
 }

@@ -78,7 +78,9 @@ export function parseBlocks(source: string): Block[] {
   return blocks;
 }
 
-const INLINE = /(`+)([\s\S]*?[^`])\1(?!`)|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*\s][^*]*)\*|_([^_\s][^_]*)_|\[([^\]]+)\]\(([^)\s]+)\)/g;
+// The code-span run must start and end a backtick run ((?<!`) … (?!`)): otherwise one long run of backticks (a
+// degenerate model loop) backtracks in O(n³) and freezes the UI on every render.
+const INLINE = /(?<!`)(`+)(?!`)([\s\S]*?[^`])\1(?!`)|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*\s][^*]*)\*|_([^_\s][^_]*)_|\[([^\]]+)\]\(([^)\s]+)\)/g;
 
 
 export function renderInline(text: string, keyPrefix = "i"): ReactNode[] {

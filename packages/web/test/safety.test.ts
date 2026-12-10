@@ -63,3 +63,11 @@ describe("approval card shortcuts", () => {
     expect(gateShortcut(event)).toBeNull();
   });
 });
+
+describe("formatRelative with bad input", () => {
+  it("renders a dash instead of throwing (Intl.RelativeTimeFormat rejects NaN)", async () => {
+    const { formatRelative } = await import("../src/lib/format.ts");
+    expect(formatRelative("not a date")).toBe("—");
+    expect(formatRelative("")).toBe("—");
+  });
+});
