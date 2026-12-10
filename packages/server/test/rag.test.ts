@@ -50,7 +50,7 @@ describe("5-stage SQLite Hybrid RAG & anti-rot memory", () => {
 
     const stats = await rag.indexWorkspace(ws, signal);
     expect(stats.filesIndexed).toBe(2);
-    expect(stats.chunksIndexed).toBeGreaterThanOrEqual(2);
+    expect(stats.chunksIndexed).toBe(2); // two small files, one chunk each
     expect(stats.embedded).toBe(false); // Gear 1: zero-VRAM FTS5 baseline when no embedder is installed
 
     const hit = await rag.retrieve(ws.id, "What is ERR_WDDM_0x117_TIMEOUT_SEC?", signal);
@@ -63,14 +63,22 @@ describe("5-stage SQLite Hybrid RAG & anti-rot memory", () => {
     const miss = await rag.retrieve(ws.id, "quantum_chromodynamics_xyz999", signal);
     expect(miss?.cragStatus).toBe("abstained");
     expect(miss?.citations).toEqual([]);
+
+    // CRAG boundary: half the (up to 4) query terms found is still grounded; fewer is ambiguous, not abstained.
+    const half = await rag.retrieve(ws.id, "ERR_WDDM_0x117_TIMEOUT_SEC zebra", signal);
+    expect(half?.cragStatus).toBe("grounded");
+    const quarter = await rag.retrieve(ws.id, "ERR_WDDM_0x117_TIMEOUT_SEC zebra yak llama", signal);
+    expect(quarter?.cragStatus).toBe("ambiguous");
   });
 
   it("fuses lexical and dense rankings with Reciprocal Rank Fusion (k = 10)", () => {
-    const fused = reciprocalRankFusion(["a", "b", "c"], ["b", "d", "a"], 10);
+    const fused = reciprocalRankFusion(["a", "b", "c"], ["b", "d", "a"]); // the production default k
     // "b" is rank 2 lexical (1/12) + rank 1 dense (1/11) = 0.1742
     // "a" is rank 1 lexical (1/11) + rank 3 dense (1/13) = 0.1678
-    expect(fused[0]?.id).toBe("b");
-    expect(fused[1]?.id).toBe("a");
+    expect(fused.map((f) => f.id)).toEqual(["b", "a", "d", "c"]);
+    expect(fused[0]!.score).toBeCloseTo(1 / 12 + 1 / 11, 12);
+    expect(fused[1]!.score).toBeCloseTo(1 / 11 + 1 / 13, 12);
+    expect(fused[2]!.score).toBeCloseTo(1 / 12, 12); // "d": dense rank 2 only, ties broken by first appearance
   });
 
   it("compacts evicted turns into an Episodic Conversation Ledger and chunks oversized attachments for D&C", () => {
@@ -96,11 +104,19 @@ describe("5-stage SQLite Hybrid RAG & anti-rot memory", () => {
     ];
 
     const windowed = buildActiveWindowHistory(history, "System.", 32_768, 16_384, null);
-    expect(windowed.evicted.length).toBeGreaterThanOrEqual(1);
+    // 12K + 12K chars ≈ 6.9K tokens: over the 6,144-token active window by exactly the oldest turn.
+    expect(windowed.evicted.map((m) => m.role)).toEqual(["user"]);
+    expect(windowed.messages.map((m) => m.role)).toEqual(["system", "assistant", "user"]);
     expect(windowed.nextLedger?.compactedCount).toBe(windowed.evicted.length);
     expect(windowed.nextLedger?.constraints.join(" ")).toMatch(/never use external npm dependencies/);
     expect(windowed.messages[0]?.content).toContain("<conversation_memory");
     expect(windowed.messages.at(-1)?.content).toBe("Now add unit tests.");
+
+    // The newest turn is always sent, even a single paste bigger than the whole window.
+    const paste = mk("user", "q".repeat(30_000));
+    const oversized = buildActiveWindowHistory([mk("user", "old"), paste], "System.", 32_768, 16_384, null);
+    expect(oversized.messages.at(-1)).toEqual({ role: "user", content: paste.content });
+    expect(oversized.evicted.map((m) => m.content)).toEqual(["old"]);
 
     expect(splitForDivideAndConquer("short text")).toHaveLength(1);
     expect(splitForDivideAndConquer("z".repeat(36_000)).length).toBeGreaterThanOrEqual(3);

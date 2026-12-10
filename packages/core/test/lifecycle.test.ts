@@ -37,3 +37,24 @@ describe("task lifecycle", () => {
     expect(transitionSubtask("queued", "succeeded").ok).toBe(false);
   });
 });
+
+describe("approval gates can't be skipped", () => {
+  // Pinned independently of TASK_TRANSITIONS: the random walk above derives its oracle from that table,
+  // so adding an edge there would otherwise go unnoticed.
+  it.each([
+    ["draft", "running"],
+    ["planning", "running"],
+    ["awaiting_plan_approval", "done"],
+    ["awaiting_plan_approval", "verifying"],
+    ["awaiting_tool_approval", "verifying"],
+    ["awaiting_tool_approval", "done"],
+    ["running", "done"],
+  ] as const)("forbids %s -> %s", (from, to) => {
+    expect(transitionTask(from, to).ok).toBe(false);
+  });
+
+  it("a subtask blocked on approval can't succeed without running again", () => {
+    expect(transitionSubtask("blocked_on_approval", "succeeded").ok).toBe(false);
+    expect(transitionSubtask("queued", "succeeded").ok).toBe(false);
+  });
+});

@@ -2,7 +2,7 @@ import type { ServerResponse } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ChatEvent, ProviderId } from "@co/core";
 import { providerFactories } from "../src/registry.ts";
-import { closedPort, startFakeServer } from "./fake-server.ts";
+import { refusingServer, startFakeServer } from "./fake-server.ts";
 
 /**
  * One behavioural contract every engine adapter must meet, run against each registry entry over real HTTP.
@@ -73,7 +73,9 @@ describe.each(Object.keys(providerFactories) as ProviderId[])("provider contract
   const request = { model: "m", messages: [{ role: "user" as const, content: "hi" }] };
 
   it("reports an unreachable engine as not reachable instead of throwing", async () => {
-    const provider = providerFactories[id]({ baseUrl: `http://127.0.0.1:${await closedPort()}` });
+    const dead = await refusingServer();
+    close = dead.close;
+    const provider = providerFactories[id]({ baseUrl: dead.url });
     await expect(provider.detect(new AbortController().signal)).resolves.toMatchObject({ reachable: false });
   });
 

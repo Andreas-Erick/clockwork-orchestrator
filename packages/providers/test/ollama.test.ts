@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { ChatEvent } from "@co/core";
 import { createOllamaProvider } from "../src/ollama.ts";
-import { closedPort, startFakeServer } from "./fake-server.ts";
+import { refusingServer, startFakeServer } from "./fake-server.ts";
 
 let close: (() => Promise<void>) | undefined;
 afterEach(async () => {
@@ -78,7 +78,9 @@ describe("ollama adapter", () => {
   });
 
   it("detects an unreachable server as not reachable instead of throwing", async () => {
-    const provider = createOllamaProvider({ baseUrl: `http://127.0.0.1:${await closedPort()}` });
+    const dead = await refusingServer();
+    close = dead.close;
+    const provider = createOllamaProvider({ baseUrl: dead.url });
     await expect(provider.detect(new AbortController().signal)).resolves.toEqual({ reachable: false, warnings: [] });
   });
 });

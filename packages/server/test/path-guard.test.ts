@@ -56,11 +56,13 @@ describe("resolveInside", () => {
 });
 
 describe("isSecretFile ([SEC-06])", () => {
-  it.each([".env", ".env.local", "config/.env.production", "id_rsa", "id_ed25519", "certs/server.pem", "tls.key", "store.pfx", ".npmrc", ".git-credentials", ".ssh/known_hosts", "home/.aws/credentials", ".git/config"])(
+  it.each([".env", ".env.local", "config/.env.production", "id_rsa", "id_ed25519", "certs/server.pem", "tls.key", "store.pfx", ".npmrc", ".git-credentials", ".ssh/known_hosts", "home/.aws/credentials", ".git/config",
+    ".netrc", "_netrc", ".pypirc", "vault.kdbx", "putty.ppk", "cert.p12", "app.jks", "release.keystore", "id_ecdsa", "id_dsa",
+    ".kube/config", ".docker/config.json", ".gnupg/pubring.kbx", ".azure/msal_token_cache.json"])(
     "flags %s",
     (p) => expect(isSecretFile(p)).toBe(true),
   );
-  it.each([".env.example", ".env.sample", "src/env.ts", "keyboard.ts", "docs/keys.md", "src/config.ts", "config", "id_rsa_notes.md"])("allows %s", (p) =>
+  it.each([".env.example", ".env.sample", "src/env.ts", "keyboard.ts", "docs/keys.md", "src/config.ts", "config", "id_rsa_notes.md", ".env.template", ".env.defaults", ".env.default"])("allows %s", (p) =>
     expect(isSecretFile(p)).toBe(false),
   );
 });
@@ -83,6 +85,12 @@ describe("assertWorkspaceRootAllowed ([SEC-06])", () => {
     "C:\\Users\\me\\AppData\\Roaming\\Code",
     "C:\\Users\\me\\AppData\\Local\\Google\\Chrome",
   ])("refuses %s", (p) => expect(() => assertWorkspaceRootAllowed(p, env, home)).toThrow(/can't be a workspace/));
+  // Some systems only define SystemRoot (not WINDIR); 32-bit programs live under ProgramFiles(x86).
+  it.runIf(process.platform === "win32").each(["C:\\Windows\\Temp", "C:\\Program Files (x86)\\Steam"])("refuses %s via SystemRoot / ProgramFiles(x86)", (p) => {
+    const { WINDIR: _omit, ...rest } = env;
+    const alt = { ...rest, SystemRoot: "C:\\Windows", "ProgramFiles(x86)": "C:\\Program Files (x86)" };
+    expect(() => assertWorkspaceRootAllowed(p, alt, home)).toThrow(/can't be a workspace/);
+  });
   it.runIf(process.platform === "win32").each(["C:\\Users\\me\\dev\\app", "C:\\Users\\me\\AppData\\Local\\Temp\\co-x", "D:\\work\\repo"])(
     "allows %s",
     (p) => expect(() => assertWorkspaceRootAllowed(p, env, home)).not.toThrow(),
@@ -105,9 +113,9 @@ describe("lineDiff", () => {
   });
   it("shows only the changed line of a huge file (shared prefix/suffix skip the quadratic LCS)", () => {
     const big = Array.from({ length: 50_000 }, (_, i) => `line ${i}`).join("\n");
-    const started = performance.now();
+    // No timer: without the prefix/suffix skip the 50k × 50k LCS table (~10 GB) can't even be allocated, and the
+    // output shape below pins the fast path deterministically.
     const d = lineDiff(big, big.replace("line 25000\n", "LINE 25000\n"));
-    expect(performance.now() - started).toBeLessThan(500);
     expect(d).toMatchObject({ added: 1, removed: 1 });
     expect(d.diff.split("\n")).toHaveLength(8); // 3 context + -/+ + 3 context
   });

@@ -5,7 +5,9 @@ describe("markdown renderer under hostile model output", () => {
   it("renders a 50,000-backtick run instantly instead of hanging the UI", () => {
     const started = performance.now();
     const nodes = renderInline(`x${"`".repeat(50_000)}`);
-    expect(performance.now() - started).toBeLessThan(200);
+    // The linear path takes ~5 ms; the backtracking regression takes minutes. A loose budget still separates them
+    // by orders of magnitude without flaking on a loaded 2-vCPU CI runner.
+    expect(performance.now() - started).toBeLessThan(2_000);
     expect(nodes).toHaveLength(1); // plain text: no code span
   });
 

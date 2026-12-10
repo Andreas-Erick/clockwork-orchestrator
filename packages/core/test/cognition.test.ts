@@ -5,6 +5,7 @@ import {
   computeKvCacheMb,
   computeVramBreakdown,
   inferModelDiagnostics,
+  OS_HEADROOM_MB,
   pickEmbeddingModel,
   pickFastModel,
   pickMainModel,
@@ -19,7 +20,7 @@ describe("cognitive effort router", () => {
     expect(d.resolved).toBe("instant");
     expect(d.thinkParam).toBe(false);
     expect(d.thinkingBudgetTokens).toBe(0);
-    expect(d.savedTokensEstimate).toBeGreaterThan(100);
+    expect(d.savedTokensEstimate).toBe(420);
   });
 
   it("routes quantitative prompts to balanced and suggests PAL offload", () => {
@@ -132,5 +133,52 @@ describe("exact KV cache physics, model diagnostics, and catalog", () => {
     const catalog = recommendCatalogForGpu(24_463, ["qwen3:8b"]);
     expect(catalog.find((c) => c.entry.id === "qwen3:8b")?.installed).toBe(true);
     expect(catalog.find((c) => c.entry.id === "qwen3.8:27b")?.fitsGpu).toBe(true);
+  });
+
+  it("counts a model as fitting only within the VRAM left after the OS reservation", () => {
+    const fits = (totalMb: number | null, id: string) => recommendCatalogForGpu(totalMb, []).find((c) => c.entry.id === id)?.fitsGpu;
+    const big = recommendCatalogForGpu(null, []).reduce((a, b) => (b.entry.minVramMb > a.entry.minVramMb ? b : a)).entry;
+    expect(fits(big.minVramMb + OS_HEADROOM_MB, big.id)).toBe(true);
+    expect(fits(big.minVramMb + OS_HEADROOM_MB - 1, big.id)).toBe(false); // raw total would "fit", the OS still needs its share
+    expect(fits(null, big.id)).toBe(true); // unknown GPU: don't hide anything
+  });
+});
+
+describe("effort routing boundaries", () => {
+  it.each([
+    ["Architect a plugin system for the editor.", "balanced"], // one strong signal: not enough for deep
+    ["Prove that this function terminates.", "balanced"],
+    ["Architect and prove a lock-free queue design.", "deep"], // two strong signals cross the deep threshold
+    ["Summarize the trade-offs between REST and gRPC.", "instant"], // a routine ask stays cheap despite a weak signal
+  ] as const)("%s -> %s", (prompt, expected) => {
+    expect(classifyCognitiveEffort(prompt, "auto", true, true).resolved).toBe(expected);
+  });
+});
+
+describe("thinking budget and oscillation thresholds", () => {
+  // Distinct tokens so the repetition-loop detector can't fire first; 3.5 chars per estimated token.
+  const thinkingOf = (chars: number) => Array.from({ length: chars }, (_, i) => `s${i} `).join("").slice(0, chars);
+
+  it("stops exactly at the thinking budget, and never when the budget is zero (instant mode)", () => {
+    expect(analyzeThinkingStream(thinkingOf(7_168), 2_048)).toMatchObject({
+      estimatedThinkingTokens: 2_048,
+      shouldEarlyExit: true,
+      reason: expect.stringMatching(/2,048-token adaptive thinking cap/),
+    });
+    expect(analyzeThinkingStream(thinkingOf(7_164), 2_048)).toMatchObject({ estimatedThinkingTokens: 2_047, shouldEarlyExit: false });
+    expect(analyzeThinkingStream(thinkingOf(7_168), 0).shouldEarlyExit).toBe(false);
+  });
+
+  const flips3 = "So the answer is 42. Wait, the answer is 43. Actually, the answer is 42. Hold on, let me reconsider: the answer is 44.";
+  const flips2 = "So the answer is 42. Wait, the answer is 43. Actually, hold on, let me reconsider: the answer is 42.";
+  const atTokens = (tokens: number, tail: string) => `${"x".repeat(Math.floor(tokens * 3.5) - tail.length - 1)} ${tail}`;
+
+  it("exits on 3 oscillations with 4 hesitations from 450 tokens, not before", () => {
+    expect(analyzeThinkingStream(atTokens(450, flips3), 6_144)).toMatchObject({ oscillationCount: 3, hesitationCount: 4, estimatedThinkingTokens: 450, shouldEarlyExit: true });
+    expect(analyzeThinkingStream(atTokens(449, flips3), 6_144)).toMatchObject({ estimatedThinkingTokens: 449, shouldEarlyExit: false });
+  });
+
+  it("tolerates two oscillations however much it hesitates", () => {
+    expect(analyzeThinkingStream(atTokens(520, flips2), 6_144)).toMatchObject({ oscillationCount: 2, hesitationCount: 4, shouldEarlyExit: false });
   });
 });

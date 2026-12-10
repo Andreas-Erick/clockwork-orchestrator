@@ -318,18 +318,27 @@ async function computeFsEditPreview(args: z.output<typeof FsEditInput>, ctx: Too
     after = args.content;
   } else {
     if (!args.target) throw new AppError("validation_failed", "fs_edit requires a non-empty `target` string matching existing file text.");
+    // An ambiguous target would silently edit the first match, which may not be the one the model meant.
+    const assertUnique = (haystack: string, needle: string) => {
+      const second = haystack.indexOf(needle, haystack.indexOf(needle) + 1);
+      if (second >= 0) {
+        throw new AppError("validation_failed", `Target snippet matches more than one place in ${args.path}. Include more surrounding lines so it is unique.`);
+      }
+    };
     if (!before.includes(args.target)) {
       const normBefore = before.replace(/\r\n/g, "\n");
       const normTarget = args.target.replace(/\r\n/g, "\n");
       if (!normBefore.includes(normTarget)) {
         throw new AppError("validation_failed", `Target snippet was not found verbatim in ${args.path}. Call fs_read first to copy exact whitespace.`);
       }
+      assertUnique(normBefore, normTarget);
       // Function replacements throughout: a string replacement would interpret $$, $&, $' and $` patterns,
       // silently turning `$${price}` into `${price}` in the written file.
       const replacementLf = (args.replacement ?? "").replace(/\r\n/g, "\n");
       const replacedLf = normBefore.replace(normTarget, () => replacementLf);
       after = before.includes("\r\n") ? replacedLf.replace(/\n/g, "\r\n") : replacedLf;
     } else {
+      assertUnique(before, args.target);
       const replacement = args.replacement ?? "";
       after = before.replace(args.target, () => replacement);
     }

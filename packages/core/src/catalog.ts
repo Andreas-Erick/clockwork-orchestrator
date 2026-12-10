@@ -149,7 +149,8 @@ export function recommendCatalogForGpu(totalMb: number | null, installedIds: rea
       installedLower.has(entry.id.toLowerCase()) ||
       installedLower.has(`${entry.id.toLowerCase()}:latest`);
     const usableMb = totalMb !== null ? Math.max(0, totalMb - OS_HEADROOM_MB) : null;
-    const fitsGpu = usableMb === null ? true : entry.minVramMb <= totalMb!;
+    // Compare against what's left after the OS/compositor reservation, not the raw total.
+    const fitsGpu = usableMb === null ? true : entry.minVramMb <= usableMb;
     const fitLabel =
       totalMb === null
         ? `~${entry.sizeGb.toFixed(1)} GB`

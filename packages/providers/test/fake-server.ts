@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createServer as createTcpServer, type AddressInfo } from "node:net";
 
 export type Handler = (req: IncomingMessage, body: string, res: ServerResponse) => void | Promise<void>;
 
@@ -27,11 +27,14 @@ export async function startFakeServer(handler: Handler): Promise<{ url: string; 
   };
 }
 
-/** A port that was free a moment ago: connecting to it is refused (unlike fetch-blocked ports such as 9). */
-export async function closedPort(): Promise<number> {
-  const s = createServer();
+/**
+ * A dead engine: the port stays held, so a parallel worker's listen(0) can never be handed it, and every
+ * connection is reset at once. Providers treat ECONNRESET like ECONNREFUSED (providers/src/http.ts), so this is
+ * indistinguishable from "nothing listening" without the free-then-reuse race of releasing the port.
+ */
+export async function refusingServer(): Promise<{ url: string; close: () => Promise<void> }> {
+  const s = createTcpServer((socket) => socket.resetAndDestroy());
   await new Promise<void>((resolve) => s.listen(0, "127.0.0.1", resolve));
   const { port } = s.address() as AddressInfo;
-  await new Promise<void>((resolve) => s.close(() => resolve()));
-  return port;
+  return { url: `http://127.0.0.1:${port}`, close: () => new Promise<void>((resolve) => s.close(() => resolve())) };
 }

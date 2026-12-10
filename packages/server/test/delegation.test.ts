@@ -286,3 +286,17 @@ describe("cancelling a run that waits for approval", () => {
     expect((await decide(app, call.id, { decision: "approve" })).status).toBe(409);
   });
 });
+
+describe("plan approval is single-shot", () => {
+  it("refuses a second approval (a double-click) instead of starting a second run", async () => {
+    const { app, ws, id } = await setup({ plans: [WRITE_PLAN], worker: writeOnce });
+    await approvePlan(app, id);
+    expect((await postJson(app, `/api/tasks/${id}/approve`)).status).toBe(409);
+
+    // The one real run still reaches its gate and finishes normally.
+    const call = await pendingCall(app, id);
+    expect((await decide(app, call.id, { decision: "approve" })).status).toBe(204);
+    await waitForTaskState(app, id, "done");
+    expect(readFileSync(path.join(ws, "hello.txt"), "utf8")).toBe("hi\n");
+  });
+});

@@ -26,3 +26,30 @@ describe("bounded reads from engines and MCP servers ([SEC-08])", () => {
     expect(text.length).toBeLessThanOrEqual(1_000_000);
   });
 });
+
+describe("stalled engine streams", () => {
+  it("fails with a timeout instead of ending cleanly when the engine goes silent", async () => {
+    const silent = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("first\n")); // then nothing, and never closes
+      },
+    });
+    const lines = readLines(silent, new AbortController().signal, 50);
+    expect((await lines.next()).value).toBe("first");
+    await expect(lines.next()).rejects.toMatchObject({ code: "timeout" });
+  });
+
+  it("re-arms the idle timer on every chunk, so a slow but steady stream completes", async () => {
+    let n = 0;
+    const steady = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        await new Promise((r) => setTimeout(r, 20));
+        if (n++ < 6) controller.enqueue(new TextEncoder().encode(`line ${n}\n`));
+        else controller.close();
+      },
+    });
+    const got: string[] = [];
+    for await (const line of readLines(steady, new AbortController().signal, 80)) got.push(line);
+    expect(got).toEqual(["line 1", "line 2", "line 3", "line 4", "line 5", "line 6"]); // 120 ms total, never 80 ms idle
+  });
+});

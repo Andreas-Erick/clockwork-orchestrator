@@ -7,7 +7,7 @@ import type { TaskState, TaskView } from "@co/core";
 import { startApp, type App, type HostDeps } from "../src/app.ts";
 import { loadConfig } from "../src/config.ts";
 import { createLogger } from "../src/log.ts";
-import { closedPort, startFakeServer } from "../../providers/test/fake-server.ts";
+import { refusingServer, startFakeServer } from "../../providers/test/fake-server.ts";
 
 /**
  * Shared integration harness: a real app over HTTP, a scripted fake Ollama, and no host dependencies
@@ -51,7 +51,9 @@ export async function bootApp(opts: { ollama?: FakeRoute; env?: Record<string, s
   const dataDir = tempDir("co-test-");
   const fake = await startFakeServer(opts.ollama ?? fakeOllama());
   onCleanup(fake.close);
-  const dead = `http://127.0.0.1:${await closedPort()}`;
+  const deadEngine = await refusingServer();
+  onCleanup(deadEngine.close);
+  const dead = deadEngine.url;
   const env = {
     CO_PORT: "0",
     CO_DATA_DIR: dataDir,

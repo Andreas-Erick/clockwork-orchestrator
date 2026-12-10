@@ -23,16 +23,14 @@ describe("air-gapped PAL JavaScript sandbox", () => {
     expect(res.output).toContain("11728.10");
   });
 
-  it("denies process, require, fetch, and filesystem access inside the sandbox", async () => {
-    for (const exploit of [
-      "typeof process !== 'undefined' ? process.env : 'isolated'",
-      "typeof require !== 'undefined' ? require('fs') : 'no-require'",
-      "typeof fetch !== 'undefined' ? 'has-fetch' : 'no-fetch'",
-    ]) {
-      const res = await runPalJs(exploit, signal);
-      expect(res.ok).toBe(true);
-      expect(res.output).toMatch(/isolated|no-require|no-fetch/);
-    }
+  it.each([
+    ["typeof process !== 'undefined' ? process.env : 'isolated'", "isolated"],
+    ["typeof require !== 'undefined' ? require('fs') : 'no-require'", "no-require"],
+    ["typeof fetch !== 'undefined' ? 'has-fetch' : 'no-fetch'", "no-fetch"],
+  ])("denies host capabilities inside the sandbox: %s", async (exploit, expected) => {
+    const res = await runPalJs(exploit, signal);
+    expect(res).toMatchObject({ ok: true });
+    expect(res.output.trim()).toBe(expected);
   });
 
   it("cannot reach the host realm through constructors (vm escape, SEC-01)", async () => {

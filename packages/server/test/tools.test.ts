@@ -75,3 +75,56 @@ describe("fs_edit replacement text", () => {
     }
   });
 });
+
+describe("fs_read line ranges", () => {
+  writeFileSync(path.join(ws, "src", "ten.txt"), Array.from({ length: 10 }, (_, i) => `l${i + 1}`).join("\n"));
+  const read = (startLine?: number, endLine?: number) => fsRead.run(fsRead.input.parse({ path: "src/ten.txt", startLine, endLine }), ctx);
+
+  it.each([
+    [3, 5, "Lines 3-5 of 10:\n3: l3\n4: l4\n5: l5"], // 1-based and inclusive
+    [9, 99, "Lines 9-10 of 10:\n9: l9\n10: l10"], // clamped to end of file
+    [7, 2, "Lines 7-7 of 10:\n7: l7"], // an inverted range collapses to the start line
+    [1, 1, "Lines 1-1 of 10:\n1: l1"],
+  ])("startLine %i, endLine %i", async (start, end, expected) => {
+    expect(await read(start, end)).toBe(expected);
+  });
+
+  it("defaults to a 200-line window from the start line", async () => {
+    const big = Array.from({ length: 500 }, (_, i) => `r${i + 1}`).join("\n");
+    writeFileSync(path.join(ws, "src", "big.txt"), big);
+    const out = await fsRead.run(fsRead.input.parse({ path: "src/big.txt", startLine: 11 }), ctx);
+    expect(out.split("\n")[0]).toBe("Lines 11-210 of 500:");
+    expect(out.split("\n").at(-1)).toBe("210: r210");
+  });
+});
+
+describe("fs_edit targets", () => {
+  const withFile = async (content: string, fn: (dir: string, editCtx: typeof ctx) => Promise<void>) => {
+    const dir = realpathSync.native(mkdtempSync(path.join(tmpdir(), "co-edit-")));
+    try {
+      writeFileSync(path.join(dir, "w.ts"), content);
+      await fn(dir, { rootReal: dir, readOnly: false, signal: new AbortController().signal });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it("edits a CRLF file from an LF target and keeps the CRLF line endings", () =>
+    withFile("a\r\nOLD\r\nc\r\n", async (dir, editCtx) => {
+      await fsEdit.run(fsEdit.input.parse({ path: "w.ts", target: "OLD\nc", replacement: "NEW\nc" }), editCtx);
+      expect(readFileSync(path.join(dir, "w.ts"), "utf8")).toBe("a\r\nNEW\r\nc\r\n");
+    }));
+
+  it.each([
+    ["an exact target", "x = 1;\ny = 2;\nx = 1;\n"],
+    ["a line-ending-normalized target", "x = 1;\r\ny = 2;\r\nx = 1;\r\n"],
+  ])("refuses %s that matches more than one place, and leaves the file untouched", (_label, content) =>
+    withFile(content, async (dir, editCtx) => {
+      const target = content.includes("\r") ? "x = 1;\n" : "x = 1;";
+      await expect(fsEdit.run(fsEdit.input.parse({ path: "w.ts", target, replacement: "x = 9;" }), editCtx)).rejects.toMatchObject({
+        code: "validation_failed",
+        message: expect.stringMatching(/more than one place/),
+      });
+      expect(readFileSync(path.join(dir, "w.ts"), "utf8")).toBe(content);
+    }));
+});
