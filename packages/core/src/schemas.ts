@@ -24,6 +24,15 @@ export const Capabilities = z.strictObject({
   embeddings: z.boolean().optional(),
   /** Backend exposes architecture metadata (/api/show). */
   modelDetails: z.boolean().optional(),
+  /**
+   * Which JSON-Schema-to-constraint compiler the backend uses. llama.cpp converts schemas to GBNF and silently
+   * skips constructs it cannot express (anyOf mixed with properties, nested $ref), so schemas are flattened for it.
+   */
+  grammarDialect: z.enum(["ollama", "llamacpp-gbnf", "xgrammar"]).optional(),
+  /** Backend serves a cross-encoder reranker (llama.cpp /v1/rerank behind --reranking). */
+  rerank: z.boolean().optional(),
+  /** Backend accepts top_p / top_k / presence_penalty sampler settings. */
+  samplers: z.boolean().optional(),
 });
 export type Capabilities = z.infer<typeof Capabilities>;
 
@@ -151,6 +160,19 @@ export const RagCitation = z.strictObject({
 });
 export type RagCitation = z.infer<typeof RagCitation>;
 
+/** Timing breakdown of one turn ("complications" on the receipt dial). All in milliseconds. */
+export const ReceiptTimings = z.strictObject({
+  queueMs: z.number().nonnegative(),
+  swapMs: z.number().nonnegative(),
+  prefillMs: z.number().nonnegative(),
+  decodeMs: z.number().nonnegative(),
+  toolMs: z.number().nonnegative(),
+  promptTokens: z.number().int().nonnegative().optional(),
+  /** Prompt tokens the engine did not have to re-process (prefix cache hit), when it reports them. */
+  cachedPromptTokens: z.number().int().nonnegative().optional(),
+});
+export type ReceiptTimings = z.infer<typeof ReceiptTimings>;
+
 export const IntelligenceReceipt = z.strictObject({
   effortRequested: CognitiveEffort,
   effortResolved: ResolvedEffort,
@@ -181,8 +203,15 @@ export const IntelligenceReceipt = z.strictObject({
       retrieved: z.number().int().nonnegative(),
       cragStatus: z.enum(["grounded", "ambiguous", "abstained"]),
       citations: z.array(RagCitation),
+      /** A cross-encoder reranked the fused candidates; its top score fed the CRAG gate. */
+      reranked: z.boolean().optional(),
+      rerankTopScore: z.number().optional(),
     })
     .optional(),
+  /** The Movement Profile (sampling + chat conventions) the call used, e.g. "qwen3/thinking@1". */
+  profile: z.string().max(80).optional(),
+  /** Receipt "complications": where the turn's time went. */
+  timings: ReceiptTimings.optional(),
 });
 export type IntelligenceReceipt = z.infer<typeof IntelligenceReceipt>;
 
@@ -222,6 +251,11 @@ export interface ChatRequest {
   readonly temperature?: number;
   readonly maxTokens?: number;
   readonly minP?: number;
+  readonly topP?: number;
+  readonly topK?: number;
+  readonly presencePenalty?: number;
+  /** Ask the engine for per-token log-probabilities (non-streaming confidence signal). */
+  readonly logprobs?: boolean;
   readonly keepAlive?: string;
 }
 
@@ -237,6 +271,12 @@ export const UsageStats = z.strictObject({
   totalDurationMs: z.number().nonnegative().optional(),
   /** The reply stopped at the token cap rather than finishing. */
   truncated: z.boolean().optional(),
+  promptEvalMs: z.number().nonnegative().optional(),
+  evalMs: z.number().nonnegative().optional(),
+  /** Prompt tokens served from the engine prefix cache (llama.cpp timings.cache_n), when reported. */
+  cachedPromptTokens: z.number().int().nonnegative().optional(),
+  /** Mean natural-log probability per generated token, when the engine returned logprobs. */
+  meanLogprob: z.number().optional(),
 });
 export type UsageStats = z.infer<typeof UsageStats>;
 
@@ -245,6 +285,8 @@ export const ChatEvent = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("text"), delta: z.string() }),
   z.strictObject({ type: z.literal("thinking"), delta: z.string() }),
   z.strictObject({ type: z.literal("toolCall"), call: ToolCall }),
+  /** The model tried to call a tool but its arguments could not be parsed or repaired. Fed back as a tool error. */
+  z.strictObject({ type: z.literal("toolCallInvalid"), id: z.string(), name: z.string(), raw: z.string(), error: z.string() }),
   z.strictObject({ type: z.literal("usage"), usage: UsageStats }),
   z.strictObject({ type: z.literal("done"), reason: DoneReason }),
 ]);

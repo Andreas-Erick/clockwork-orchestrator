@@ -66,6 +66,7 @@ const ChatChunk = z.looseObject({
     .optional(),
   done: z.boolean().optional(),
   done_reason: z.string().optional(),
+  logprobs: z.array(z.looseObject({ logprob: z.number() })).nullish(),
   prompt_eval_count: z.number().optional(),
   prompt_eval_duration: z.number().optional(),
   eval_count: z.number().optional(),
@@ -99,6 +100,8 @@ const CAPABILITIES: Capabilities = {
   thinkLevels: true,
   embeddings: true,
   modelDetails: true,
+  samplers: true,
+  grammarDialect: "ollama",
 };
 
 function toOllamaMessage(message: ChatMessage): Record<string, unknown> {
@@ -119,6 +122,9 @@ export function buildOllamaChatBody(request: ChatRequest): Record<string, unknow
   if (request.temperature !== undefined) options["temperature"] = request.temperature;
   if (request.maxTokens !== undefined) options["num_predict"] = request.maxTokens;
   if (request.minP !== undefined) options["min_p"] = request.minP;
+  if (request.topP !== undefined) options["top_p"] = request.topP;
+  if (request.topK !== undefined) options["top_k"] = request.topK;
+  if (request.presencePenalty !== undefined) options["presence_penalty"] = request.presencePenalty;
   return {
     model: request.model,
     messages: request.messages.map(toOllamaMessage),
@@ -129,6 +135,7 @@ export function buildOllamaChatBody(request: ChatRequest): Record<string, unknow
     ...(request.format ? { format: request.format } : {}),
     ...(request.think !== undefined ? { think: request.think } : {}),
     ...(request.keepAlive ? { keep_alive: request.keepAlive } : {}),
+    ...(request.logprobs ? { logprobs: true } : {}),
     ...(Object.keys(options).length ? { options } : {}),
   };
 }
@@ -176,7 +183,15 @@ export function parseOllamaShowArchitecture(raw: z.infer<typeof ShowRes>): Model
   };
 }
 
-export function createOllamaProvider(config: ProviderConfig): ModelProvider {
+export interface OllamaConfig extends ProviderConfig {
+  /**
+   * Output size for /api/embed (Ollama `dimensions`). Only for Matryoshka-trained embedders (EmbeddingGemma,
+   * Qwen3-Embedding, nomic-embed v1.5) that stay accurate when truncated; unset keeps the model's full vector.
+   */
+  readonly embedDimensions?: number;
+}
+
+export function createOllamaProvider(config: OllamaConfig): ModelProvider {
   const baseUrl = (config.baseUrl ?? OLLAMA_DEFAULT_URL).replace(/\/$/, "");
 
   async function getJson<T>(path: string, schema: z.ZodType<T>, signal: AbortSignal, timeoutMs = REQUEST_TIMEOUT_MS): Promise<T> {
@@ -227,11 +242,17 @@ export function createOllamaProvider(config: ProviderConfig): ModelProvider {
 
       let sawToolCalls = false;
       let callIndex = 0;
+      let logprobSum = 0;
+      let logprobCount = 0;
       for await (const line of readLines(res.body, signal)) {
         const parsed = ChatChunk.safeParse(parseJsonLine(line, "Ollama"));
         if (!parsed.success) throw new AppError("engine_error", "Ollama sent an unexpected chunk", { cause: parsed.error });
         const chunk = parsed.data;
         if (chunk.error) throw new AppError("engine_error", `Ollama: ${chunk.error}`);
+        for (const lp of chunk.logprobs ?? []) {
+          logprobSum += lp.logprob;
+          logprobCount++;
+        }
         if (chunk.message?.thinking) yield { type: "thinking", delta: chunk.message.thinking };
         if (chunk.message?.content) yield { type: "text", delta: chunk.message.content };
         for (const call of chunk.message?.tool_calls ?? []) {
@@ -252,6 +273,9 @@ export function createOllamaProvider(config: ProviderConfig): ModelProvider {
                 : {}),
               ...(chunk.load_duration !== undefined ? { loadDurationMs: chunk.load_duration / NS_PER_MS } : {}),
               ...(chunk.total_duration !== undefined ? { totalDurationMs: chunk.total_duration / NS_PER_MS } : {}),
+              ...(promptEvalMs !== undefined ? { promptEvalMs } : {}),
+              ...(evalMs !== undefined ? { evalMs } : {}),
+              ...(logprobCount > 0 ? { meanLogprob: logprobSum / logprobCount } : {}),
             },
           };
           yield { type: "done", reason: mapDoneReason(chunk.done_reason, sawToolCalls) };
@@ -295,7 +319,7 @@ export function createOllamaProvider(config: ProviderConfig): ModelProvider {
     async embed(model, inputs, signal) {
       const res = await fetchWithTimeout(
         `${baseUrl}/api/embed`,
-        { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model, input: inputs }) },
+        { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model, input: inputs, ...(config.embedDimensions !== undefined ? { dimensions: config.embedDimensions } : {}) }) },
         { timeoutMs: REQUEST_TIMEOUT_MS * 2, signal },
       );
       if (!res.ok) throw new AppError("engine_error", `Ollama /api/embed: ${await readErrorBody(res)}`);

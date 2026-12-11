@@ -39,12 +39,24 @@ describe("ollama adapter", () => {
       { type: "text", delta: "Hel" },
       { type: "text", delta: "lo" },
       { type: "toolCall", call: { id: "call_0", name: "fs.read", arguments: { path: "a.ts" } } },
-      { type: "usage", usage: { promptTokens: 10, completionTokens: 20, tokensPerSecond: 40, loadDurationMs: 4200 } },
+      { type: "usage", usage: { promptTokens: 10, completionTokens: 20, tokensPerSecond: 40, loadDurationMs: 4200, evalMs: 500 } },
       { type: "done", reason: "tool_calls" },
     ]);
     const sent = JSON.parse(srv.requests[0]?.body ?? "{}") as Record<string, unknown>;
     expect(sent).toMatchObject({ model: "m", stream: true, think: true, format: { type: "object" }, options: { num_ctx: 32768 } });
     expect(sent).not.toHaveProperty("options.min_p");
+  });
+
+  it("maps prompt_eval_duration and eval_duration (nanoseconds) to promptEvalMs and evalMs", async () => {
+    const srv = await startFakeServer((_req, _body, res) => {
+      res.writeHead(200, { "content-type": "application/x-ndjson" });
+      res.write(JSON.stringify({ message: { content: "ok" } }) + "\n");
+      res.end(JSON.stringify({ done: true, done_reason: "stop", prompt_eval_count: 300, prompt_eval_duration: 150_000_000, eval_count: 40, eval_duration: 800_000_000, load_duration: 0 }) + "\n");
+    });
+    close = srv.close;
+    const events = await collect(createOllamaProvider({ baseUrl: srv.url }).chat({ model: "m", messages: [{ role: "user", content: "hi" }] }, new AbortController().signal));
+    const usage = events.find((e) => e.type === "usage");
+    expect(usage).toMatchObject({ usage: { promptTokens: 300, promptEvalMs: 150, evalMs: 800, prefillTokensPerSecond: 2000, tokensPerSecond: 50, loadDurationMs: 0 } });
   });
 
   it("surfaces an error line as an engine_error", async () => {

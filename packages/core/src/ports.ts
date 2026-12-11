@@ -28,6 +28,8 @@ export interface ModelProvider {
   showModel?(model: string, signal: AbortSignal): Promise<ModelArchitecture | null>;
   /** Computes dense vector embeddings locally when an embedding checkpoint is available. */
   embed?(model: string, inputs: readonly string[], signal: AbortSignal): Promise<readonly (readonly number[])[]>;
+  /** Scores each document against the query with a cross-encoder reranker (capabilities.rerank). */
+  rerank?(model: string, query: string, documents: readonly string[], signal: AbortSignal): Promise<readonly { index: number; score: number }[]>;
 }
 
 export interface ProviderConfig {

@@ -27,7 +27,6 @@ import type { EngineScheduler } from "./scheduler.ts";
 
 const CALL_TIMEOUT_MS = 90_000;
 const KEEP_ALIVE = "15m";
-const MIN_P = 0.1;
 
 interface InternalBenchCase extends BenchCaseInfo {
   runRaw(ctx: BenchExecContext): Promise<BenchArmOutput>;
@@ -126,7 +125,6 @@ const BENCH_CASES: readonly InternalBenchCase[] = [
           },
           { role: "user", content: rawProblem },
         ],
-        ...(ctx.supportsMinP ? { minP: MIN_P } : {}),
         ...(ctx.supportsThinking ? { think: false } : {}),
         maxTokens: 300,
       });
@@ -144,7 +142,6 @@ const BENCH_CASES: readonly InternalBenchCase[] = [
             { role: "user", content: `Relevant facts:\n${pruned.text}\n\nQuestion: How many racks are in Northside Depot now?` },
           ],
           tools: [PAL_TOOLS[0]!],
-          ...(ctx.supportsMinP ? { minP: MIN_P } : {}),
           ...(ctx.supportsThinking ? { think: false } : {}),
         });
         totalTokens += step1.tokens;
@@ -159,7 +156,6 @@ const BENCH_CASES: readonly InternalBenchCase[] = [
               { role: "assistant", content: step1.text, toolCalls: [tc] },
               { role: "tool", content: pal.toolResultText, toolCallId: tc.id, toolName: tc.name },
             ],
-            ...(ctx.supportsMinP ? { minP: MIN_P } : {}),
             ...(ctx.supportsThinking ? { think: false } : {}),
           });
           totalTokens += step2.tokens;
@@ -171,7 +167,6 @@ const BENCH_CASES: readonly InternalBenchCase[] = [
       } else {
         const solved = await ctx.complete({
           messages: [{ role: "user", content: `Solve step by step from ONLY these verified facts:\n${pruned.text}` }],
-          ...(ctx.supportsMinP ? { minP: MIN_P } : {}),
         });
         totalTokens += solved.tokens;
         totalMs += solved.durationMs;
@@ -232,7 +227,6 @@ const BENCH_CASES: readonly InternalBenchCase[] = [
           { role: "user", content: prompt },
         ],
         ...(ctx.supportsTools ? { tools: [PAL_TOOLS[0]!] } : {}),
-        ...(ctx.supportsMinP ? { minP: MIN_P } : {}),
         ...(ctx.supportsThinking ? { think: false } : {}),
       });
       tokens += first.tokens;
@@ -248,7 +242,6 @@ const BENCH_CASES: readonly InternalBenchCase[] = [
             { role: "assistant", content: first.text, toolCalls: [tc] },
             { role: "tool", content: pal.toolResultText, toolCallId: tc.id, toolName: tc.name },
           ],
-          ...(ctx.supportsMinP ? { minP: MIN_P } : {}),
           ...(ctx.supportsThinking ? { think: false } : {}),
         });
         tokens += second.tokens;
@@ -319,7 +312,6 @@ const BENCH_CASES: readonly InternalBenchCase[] = [
           },
         ],
         ...(ctx.supportsThinking ? { think: false } : {}),
-        ...(ctx.supportsMinP ? { minP: MIN_P } : {}),
         maxTokens: 160,
       });
       const nums = extractNumbers(res.text);
@@ -406,7 +398,6 @@ const BENCH_CASES: readonly InternalBenchCase[] = [
       const pass1 = await ctx.complete({
         messages: [{ role: "user", content: prompt }],
         ...(ctx.supportsTools ? { tools: [PAL_TOOLS[0]!] } : {}),
-        ...(ctx.supportsMinP ? { minP: MIN_P } : {}),
         ...(ctx.supportsThinking ? { think: false } : {}),
       });
       let tokens = pass1.tokens;
@@ -425,7 +416,6 @@ const BENCH_CASES: readonly InternalBenchCase[] = [
           { role: "user", content: evidence },
         ],
         format: schema,
-        ...(ctx.supportsMinP ? { minP: MIN_P } : {}),
         ...(ctx.supportsThinking ? { think: false } : {}),
       });
       tokens += pass2.tokens;
@@ -480,7 +470,6 @@ const BENCH_CASES: readonly InternalBenchCase[] = [
         "Write a single fenced ```sql block compatible with SQLite that creates table `tickets(id INT, team TEXT, hours REAL)`, inserts rows `(1,'core',3.5),(2,'core',6.5),(3,'web',2.0),(4,'web',8.0),(5,'core',5.0)`, and selects `team, ROUND(AVG(hours), 1) AS avg_hours` for teams having `COUNT(*) >= 2` ordered by `avg_hours` DESC.";
       let res = await ctx.complete({
         messages: [{ role: "user", content: prompt }],
-        ...(ctx.supportsMinP ? { minP: MIN_P } : {}),
         ...(ctx.supportsThinking ? { think: false } : {}),
       });
       let tokens = res.tokens;
@@ -502,7 +491,6 @@ const BENCH_CASES: readonly InternalBenchCase[] = [
             { role: "assistant", content: res.text },
             { role: "user", content: `SQLite execution check returned:\n${check.output}\nReturn the corrected fenced \`\`\`sql block.` },
           ],
-          ...(ctx.supportsMinP ? { minP: MIN_P } : {}),
           ...(ctx.supportsThinking ? { think: false } : {}),
         });
         tokens += repaired.tokens;
@@ -588,7 +576,6 @@ const BENCH_CASES: readonly InternalBenchCase[] = [
             content: `${contextSnippet}\n\nQuestion: For fault code ERR_WDDM_0x117 specifically, what exact registry DWORD name and value in seconds must be set, and after how many GPU hangs within 60 seconds does Windows trigger a Blue Screen?`,
           },
         ],
-        ...(ctx.supportsMinP ? { minP: MIN_P } : {}),
         ...(ctx.supportsThinking ? { think: false } : {}),
       });
 

@@ -16,6 +16,14 @@ const ModelsRes = z.looseObject({ data: z.array(z.looseObject({ id: z.string() }
 const EmbeddingsRes = z.looseObject({
   data: z.array(z.looseObject({ index: z.number().int().optional(), embedding: z.array(z.number()) })),
 });
+/**
+ * llama.cpp /v1/rerank (README): the Jina shape `{ results: [{ index, relevance_score }] }` when the request carries
+ * `documents`, or a bare TEI array `[{ index, score }]`. Scores are probabilities in [0, 1].
+ */
+const RerankRes = z.union([
+  z.looseObject({ results: z.array(z.looseObject({ index: z.number().int().nonnegative(), relevance_score: z.number() })) }),
+  z.array(z.looseObject({ index: z.number().int().nonnegative(), score: z.number() })),
+]);
 const StreamChunk = z.looseObject({
   choices: z
     .array(
@@ -36,11 +44,21 @@ const StreamChunk = z.looseObject({
           })
           .optional(),
         finish_reason: z.string().nullish(),
+        logprobs: z.looseObject({ content: z.array(z.looseObject({ logprob: z.number() })).nullish() }).nullish(),
       }),
     )
     .optional(),
   usage: z.looseObject({ prompt_tokens: z.number().optional(), completion_tokens: z.number().optional() }).nullish(),
-  timings: z.looseObject({ predicted_per_second: z.number().optional(), prompt_per_second: z.number().optional() }).optional(),
+  /** llama.cpp server extension (tools/server/README.md): prompt_ms / predicted_ms / cache_n = prefix-cache reuse. */
+  timings: z
+    .looseObject({
+      predicted_per_second: z.number().optional(),
+      prompt_per_second: z.number().optional(),
+      prompt_ms: z.number().nonnegative().optional(),
+      predicted_ms: z.number().nonnegative().optional(),
+      cache_n: z.number().int().nonnegative().optional(),
+    })
+    .optional(),
 });
 
 export interface OpenAiCompatSpec {
@@ -82,6 +100,10 @@ export function buildOpenAiChatBody(request: ChatRequest): Record<string, unknow
     ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
     ...(request.maxTokens !== undefined ? { max_tokens: request.maxTokens } : {}),
     ...(request.minP !== undefined ? { min_p: request.minP } : {}),
+    ...(request.topP !== undefined ? { top_p: request.topP } : {}),
+    ...(request.topK !== undefined ? { top_k: request.topK } : {}),
+    ...(request.presencePenalty !== undefined ? { presence_penalty: request.presencePenalty } : {}),
+    ...(request.logprobs ? { logprobs: true } : {}),
     ...(typeof request.think === "string" ? { reasoning_effort: request.think } : {}),
   };
 }
@@ -128,11 +150,16 @@ export function createOpenAiCompatProvider(spec: OpenAiCompatSpec, config: Provi
       if (!res.ok || !res.body) throw new AppError("engine_error", `${spec.label}: ${await readErrorBody(res)}`);
 
       const toolCalls = new ToolCallAccumulator();
+      let logprobSum = 0;
+      let logprobCount = 0;
       let finishReason: string | undefined;
       let promptTokens: number | undefined;
       let completionTokens: number | undefined;
       let tokensPerSecond: number | undefined;
       let prefillTokensPerSecond: number | undefined;
+      let promptEvalMs: number | undefined;
+      let evalMs: number | undefined;
+      let cachedPromptTokens: number | undefined;
 
       for await (const data of readSseData(res.body, signal)) {
         if (data === "[DONE]") break;
@@ -140,6 +167,10 @@ export function createOpenAiCompatProvider(spec: OpenAiCompatSpec, config: Provi
         if (!parsed.success) throw new AppError("engine_error", `${spec.label} sent an unexpected chunk`, { cause: parsed.error });
         const chunk = parsed.data;
         for (const choice of chunk.choices ?? []) {
+          for (const lp of choice.logprobs?.content ?? []) {
+            logprobSum += lp.logprob;
+            logprobCount++;
+          }
           if (choice.delta?.reasoning_content) yield { type: "thinking", delta: choice.delta.reasoning_content };
           if (choice.delta?.content) yield { type: "text", delta: choice.delta.content };
           for (const fragment of choice.delta?.tool_calls ?? []) {
@@ -158,9 +189,14 @@ export function createOpenAiCompatProvider(spec: OpenAiCompatSpec, config: Provi
         }
         if (chunk.timings?.predicted_per_second !== undefined) tokensPerSecond = chunk.timings.predicted_per_second;
         if (chunk.timings?.prompt_per_second !== undefined) prefillTokensPerSecond = chunk.timings.prompt_per_second;
+        if (chunk.timings?.prompt_ms !== undefined) promptEvalMs = chunk.timings.prompt_ms;
+        if (chunk.timings?.predicted_ms !== undefined) evalMs = chunk.timings.predicted_ms;
+        if (chunk.timings?.cache_n !== undefined) cachedPromptTokens = chunk.timings.cache_n;
       }
 
-      for (const call of toolCalls.finish()) yield { type: "toolCall", call };
+      for (const assembled of toolCalls.finish()) {
+        yield assembled.ok ? { type: "toolCall", call: assembled.call } : { type: "toolCallInvalid", ...assembled.invalid };
+      }
       yield {
         type: "usage",
         usage: {
@@ -168,6 +204,10 @@ export function createOpenAiCompatProvider(spec: OpenAiCompatSpec, config: Provi
           ...(completionTokens !== undefined ? { completionTokens } : {}),
           ...(tokensPerSecond !== undefined ? { tokensPerSecond } : {}),
           ...(prefillTokensPerSecond !== undefined ? { prefillTokensPerSecond } : {}),
+          ...(promptEvalMs !== undefined ? { promptEvalMs } : {}),
+          ...(evalMs !== undefined ? { evalMs } : {}),
+          ...(cachedPromptTokens !== undefined ? { cachedPromptTokens } : {}),
+          ...(logprobCount > 0 ? { meanLogprob: logprobSum / logprobCount } : {}),
         },
       };
       yield {
@@ -188,6 +228,22 @@ export function createOpenAiCompatProvider(spec: OpenAiCompatSpec, config: Provi
       return [...parsed.data.data]
         .sort((a, b) => (a.index ?? 0) - (b.index ?? 0))
         .map((item) => item.embedding);
+    },
+
+    async rerank(model, query, documents, signal) {
+      const res = await fetchWithTimeout(
+        `${baseUrl}/v1/rerank`,
+        { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model, query, documents }) },
+        { timeoutMs: REQUEST_TIMEOUT_MS * 2, signal },
+      );
+      if (!res.ok) throw new AppError("engine_error", `${spec.label} /v1/rerank: ${await readErrorBody(res)}`);
+      const parsed = RerankRes.safeParse(await res.json());
+      if (!parsed.success) throw new AppError("engine_error", `${spec.label} /v1/rerank returned an unexpected shape`, { cause: parsed.error });
+      const results = Array.isArray(parsed.data)
+        ? parsed.data
+        : parsed.data.results.map((r) => ({ index: r.index, score: r.relevance_score }));
+      if (results.some((r) => r.index >= documents.length)) throw new AppError("engine_error", `${spec.label} /v1/rerank returned an out-of-range index`);
+      return [...results].sort((a, b) => b.score - a.score).map((r) => ({ index: r.index, score: r.score }));
     },
   };
 }

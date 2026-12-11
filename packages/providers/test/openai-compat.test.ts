@@ -36,6 +36,28 @@ describe("openai-compatible adapter", () => {
     ]);
   });
 
+  it("maps llama.cpp timings (prompt_ms, predicted_ms, cache_n) to prefill/decode time and cached prompt tokens", async () => {
+    const srv = await startFakeServer((_req, _body, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(sse({ choices: [{ delta: { content: "hi" }, finish_reason: "stop" }] }));
+      res.write(
+        sse({
+          choices: [],
+          usage: { prompt_tokens: 237, completion_tokens: 35 },
+          timings: { cache_n: 236, prompt_n: 1, prompt_ms: 30.958, prompt_per_second: 32.3, predicted_n: 35, predicted_ms: 661.064, predicted_per_second: 52.9 },
+        }),
+      );
+      res.end(sse("[DONE]"));
+    });
+    close = srv.close;
+    const provider = providerFactories.llamacpp({ baseUrl: srv.url });
+    const events: ChatEvent[] = [];
+    for await (const ev of provider.chat({ model: "m", messages: [{ role: "user", content: "x" }] }, new AbortController().signal)) events.push(ev);
+    expect(events.find((e) => e.type === "usage")).toMatchObject({
+      usage: { promptTokens: 237, completionTokens: 35, promptEvalMs: 30.958, evalMs: 661.064, cachedPromptTokens: 236 },
+    });
+  });
+
   it("maps structured output to response_format json_schema and tool results to tool_call_id", () => {
     const body = buildOpenAiChatBody({
       model: "m",

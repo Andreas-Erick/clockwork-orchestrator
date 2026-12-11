@@ -7,4 +7,8 @@ export * from "./catalog.ts";
 export * from "./bench.ts";
 export * from "./intel.ts";
 export * from "./delegation.ts";
+export * from "./profiles.ts";
+export * from "./schema-compat.ts";
+export * from "./golden.ts";
 export type * from "./ports.ts";
+export * from "./llamacpp-presets.ts";
