@@ -73,6 +73,21 @@ code point at the research summarised in
 - **Revert** restores the exact pre-run bytes of every edited file.
   Shell side effects (installs, generated files) can't be undone, and
   the button says so.
+- **Gear Train (optional).** Pick a fast worker model and a larger
+  escalation model. Steps run on the worker; a step that fails its
+  check twice, reports it is blocked, repeats the same tool call three
+  times or keeps sending malformed calls is handed to the escalation
+  model, together with every step that waits on it, in one batch at
+  the end, so the larger model loads once. Steps without a check are
+  also escalated when the worker's confidence is below that model's
+  measured threshold (see the Regulator).
+- **Parallel benches.** Plans can say which earlier steps a step needs.
+  Read-only steps whose inputs are ready can share the engine when it
+  has spare slots (llama.cpp `-np`, Ollama `OLLAMA_NUM_PARALLEL`) and
+  free VRAM for their KV caches. Changing steps always run alone.
+- **Malformed tool calls** (invalid JSON arguments) are repaired when
+  the fix is unambiguous (code fence, trailing comma, one missing
+  brace) and otherwise sent back to the model as an error it can fix.
 
 ## Engines
 
@@ -88,6 +103,42 @@ code point at the research summarised in
   reserving memory for Windows), with one recommendation first.
 - An optional co-tenancy mode lowers engine process priority so the
   desktop stays responsive.
+- **Movement Profiles** apply each model family's recommended sampling
+  and system-prompt conventions from its model card. Structured
+  outputs are compiled for the engine's grammar (llama.cpp gets a
+  flattened schema it can enforce). The profile in use is shown on
+  each receipt.
+- **llama.cpp launch presets:** Standard, Fast edits (draft-free
+  speculative decoding with `--spec-type ngram-mod`), Reranker
+  (`--reranking`, which adds a reranking stage to workspace RAG) and
+  Parallel benches (`-np` with a unified KV cache).
+- **Tracing (optional).** Set `CO_OTLP_ENDPOINT` to a local
+  OpenTelemetry collector to get GenAI spans for chat turns and tasks.
+  Message content is not exported unless
+  `OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT` asks for it, and never
+  for sensitive workspaces.
+- **MCP servers** are pinned by a fingerprint of their launch command
+  and tool list. If either changes, the server's tools are quarantined
+  until you review the difference and accept it.
+
+## Regression Bench
+
+Pin a chat answer or a finished run's plan as a golden test case and
+grade it with deterministic checks (contains, pattern, number within a
+tolerance, valid JSON, code that checks out, plan shape, report
+outcome). Every run is stored per model, quant, sampling profile and
+engine version, and compared with the previous one case by case.
+
+- **Chronometer Certificate:** a model that passes 80% of the golden
+  set is certified for that engine version. A new engine release, a
+  profile change or new cases ask for a re-run.
+- **Regulator:** compares each model's stated confidence (from token
+  log-probabilities) with how often its checks actually pass, and sets
+  the Gear Train's confidence threshold from that measurement.
+- **Horologist:** proposes extra instructions for the planner or
+  report prompt aimed at the most common failure type, re-runs the
+  cases several times, and offers a change only when the paired
+  results clear a sign test. You accept it; nothing changes on its own.
 
 ## Test my model (A/B)
 

@@ -54,7 +54,26 @@ you configure yourself.
 - **Workspace RAG** on SQLite FTS5 (+ optional embeddings) with
   `[file:line]` citations.
 - **Delegation** with plan review, approval gates, a lethal-trifecta
-  warning, sensitive workspaces and Revert.
+  warning, sensitive workspaces and Revert. Optional **Gear Train**
+  roles: steps run on a fast worker model, and steps that fail their
+  checks go to a larger model in one batch, so it loads once.
+  Independent read-only steps can share the engine.
+- **Per-model sampling profiles** taken from each lab's model card
+  (Qwen, Gemma, Mistral, DeepSeek-R1, gpt-oss, Phi-4), shown on every
+  receipt. Malformed tool calls go back to the model as fixable errors.
+- **Regression Bench**: pin chat answers and task plans as test cases,
+  grade them with deterministic checks, and keep every run per model,
+  quant, profile and engine version. Models that pass earn a
+  Chronometer Certificate, which asks for a re-run when the engine
+  changes. The **Regulator** compares each model's stated confidence
+  with its real pass rate, and the **Horologist** proposes prompt
+  changes that are kept only when the bench shows a real gain.
+- **MCP** over stdio and Streamable HTTP, speaking both the 2025-11-25
+  and the stateless 2026-07-28 revisions, with every server's tools
+  pinned by fingerprint and quarantined if they change.
+- **Observability**: optional OpenTelemetry GenAI spans to a local
+  collector (no message content by default, never for sensitive
+  workspaces), and a "where the time went" breakdown on each reply.
 - **Models & engines**: VRAM breakdown, model catalog fitted to your
   GPU, one-click engine start with `q8_0` KV cache.
 - **Test my model**: an A/B run comparing the model alone vs. with
@@ -191,6 +210,11 @@ Each is written up as an ADR with the alternatives that lost.
   the engine, owns request scheduling.
 - [0006](docs/adr/0006-typescript-type-stripping-without-a-build-step.md)
   The server runs TypeScript directly via Node type stripping.
+- [0007](docs/adr/0007-gear-train-batched-escalation.md) A fast worker,
+  with failed steps escalated to a larger model in one batch.
+- [0008](docs/adr/0008-movement-profiles-at-the-provider-seam.md)
+  Per-model sampling profiles and grammar-safe schemas, applied once at
+  the provider seam.
 
 ## Goals and non-goals
 
