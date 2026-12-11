@@ -18,9 +18,21 @@ import {
   TaskView,
   Workspace,
   WorkspaceInstinct,
+  CalibrationStats,
+  Certificate,
+  GoldenCase,
+  GoldenRun,
+  GoldenStreamEvent,
+  HorologistStreamEvent,
+  MovementProfile,
+  ProfileOverride,
+  type CreateGoldenCaseBody,
+  type ProfileProposal,
+  type RunHorologistBody,
   type ConversationId,
   type DecideToolCallBody,
   type IntelTaskCategory,
+  type ModelRoles,
   type Plan,
   type RunBenchBody,
   type ScanIntelBody,
@@ -124,8 +136,14 @@ export const api = {
   addMcpServer: (body: { name: string; transport: "stdio" | "http"; command?: string; args?: string[]; url?: string }) =>
     request("/api/mcp/servers", z.object({ server: McpServerConfig }), { method: "POST", body }),
   deleteMcpServer: (id: string) => request(`/api/mcp/servers/${id}`, Empty, { method: "DELETE" }),
+  /** Accepts the changed mark the user reviewed (its exact hashes), lifting the quarantine on the server's tools. */
+  acceptMcpMark: (id: string, reviewed: { launchHash: string; toolsHash: string | null }) =>
+    request(`/api/mcp/servers/${id}/mark/accept`, z.object({ server: McpServerConfig }), { method: "POST", body: reviewed }),
   tasks: () => request("/api/tasks?limit=50", z.object({ tasks: z.array(TaskSummary) })),
-  createTask: (body: { goal: string; workspaceId: string; provider: string; model: string }) => request("/api/tasks", z.object({ task: Task }), { method: "POST", body }),
+  createTask: (body: { goal: string; workspaceId: string; provider: string; model: string; roles?: ModelRoles }) =>
+    request("/api/tasks", z.object({ task: Task }), { method: "POST", body }),
+  /** Pins a finished run's plan as a golden test case. */
+  pinTaskAsCase: (taskId: string) => request(`/api/golden/pin-task/${taskId}`, z.object({ case: GoldenCase }), { method: "POST" }),
   editPlan: (id: string, plan: Plan) => request(`/api/tasks/${id}/plan`, TaskView, { method: "PUT", body: { plan } }),
   approvePlan: (id: string) => request(`/api/tasks/${id}/approve`, Empty, { method: "POST" }),
   cancelTask: (id: string) => request(`/api/tasks/${id}/cancel`, Empty, { method: "POST" }),
@@ -140,6 +158,20 @@ export const api = {
   messages: (id: ConversationId, signal?: AbortSignal) =>
     request(`/api/conversations/${id}/messages`, z.object({ conversation: Conversation, messages: z.array(StoredMessage) }), signal ? { signal } : {}),
   benchCases: () => request("/api/bench/cases", z.object({ cases: z.array(BenchCaseInfo) })),
+  goldenCases: () => request("/api/golden/cases", z.object({ cases: z.array(GoldenCase) })),
+  createGoldenCase: (body: CreateGoldenCaseBody) => request("/api/golden/cases", z.object({ case: GoldenCase }), { method: "POST", body }),
+  deleteGoldenCase: (id: string) => request(`/api/golden/cases/${id}`, Empty, { method: "DELETE" }),
+  goldenRuns: (ref?: { provider: string; model: string }) =>
+    request(
+      `/api/golden/runs${ref ? `?provider=${encodeURIComponent(ref.provider)}&model=${encodeURIComponent(ref.model)}` : ""}`,
+      z.object({ runs: z.array(GoldenRun) }),
+    ),
+  certificates: () => request("/api/golden/certificates", z.object({ certificates: z.array(Certificate) })),
+  regulator: () => request("/api/regulator", z.object({ models: z.array(CalibrationStats) })),
+  profiles: () => request("/api/profiles", z.object({ profiles: z.array(MovementProfile), overrides: z.array(ProfileOverride) })),
+  removeProfileOverride: (model: string) => request(`/api/profiles/overrides/${encodeURIComponent(model)}`, Empty, { method: "DELETE" }),
+  acceptProposal: (model: string, proposal: ProfileProposal) =>
+    request("/api/horologist/accept", z.object({ override: ProfileOverride }), { method: "POST", body: { model, proposal } }),
   intelLatest: (task?: IntelTaskCategory) =>
     request(`/api/intel/latest${task ? `?task=${encodeURIComponent(task)}` : ""}`, z.object({ report: IntelRadarReport.nullable() })),
   scanIntel: (body: ScanIntelBody, signal?: AbortSignal) =>
@@ -228,6 +260,56 @@ export async function streamBenchRun(
     if (signal.aborted) return;
     throw new ApiError("offline", "The connection to the server dropped during the benchmark.", 0);
   }
+}
+
+/** POSTs `body` and feeds each parsed server-sent event to `onEvent`; frames the schema rejects are skipped. */
+async function postSse<S extends z.ZodType>(
+  path: string,
+  body: unknown,
+  schema: S,
+  onEvent: (event: z.output<S>) => void,
+  signal: AbortSignal,
+  droppedMessage: string,
+): Promise<void> {
+  let res: Response;
+  try {
+    res = await fetch(path, { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal });
+  } catch {
+    if (signal.aborted) return;
+    throw new ApiError("offline", OFFLINE_MESSAGE, 0);
+  }
+  if (!res.ok || !res.body) throw await toApiError(res);
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const { data, rest } = drainSseFrames(buffer + value);
+      buffer = rest;
+      for (const raw of parseJsonFrames(data)) {
+        const parsed = schema.safeParse(raw);
+        if (parsed.success) onEvent(parsed.data);
+      }
+    }
+  } catch {
+    if (signal.aborted) return;
+    throw new ApiError("offline", droppedMessage, 0);
+  }
+}
+
+/** Runs the golden set (or some of its cases) on one model, case by case. */
+export function streamGoldenRun(
+  body: { provider: string; model: string; caseIds?: string[] },
+  onEvent: (event: GoldenStreamEvent) => void,
+  signal: AbortSignal,
+): Promise<void> {
+  return postSse("/api/golden/run", body, GoldenStreamEvent, onEvent, signal, "The connection to the server dropped during the run.");
+}
+
+/** Runs the Horologist: a baseline, then each candidate prompt adjustment against the same cases. */
+export function streamHorologist(body: RunHorologistBody, onEvent: (event: HorologistStreamEvent) => void, signal: AbortSignal): Promise<void> {
+  return postSse("/api/horologist/run", body, HorologistStreamEvent, onEvent, signal, "The connection to the server dropped while tuning.");
 }
 
 /** Subscribes to live engine status. EventSource reconnects by itself after drops. */

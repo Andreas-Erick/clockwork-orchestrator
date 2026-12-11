@@ -7,6 +7,8 @@ export interface Command {
   readonly title: string;
   readonly meta?: string;
   readonly keywords?: string;
+  /** Small status tag after the title (e.g. a model's certificate), with a tooltip explaining it. */
+  readonly badge?: { readonly label: string; readonly title: string; readonly tone: "ok" | "warn" | "danger" | "muted" };
   readonly run: () => void;
 }
 
@@ -149,6 +151,12 @@ export function CommandDeck({ open, initialQuery, scope, commands, onClose }: Pr
                   onClick={() => choose(cmd)}
                 >
                   <span className="deck__item-title">{cmd.title}</span>
+                  {cmd.badge ? (
+                    <span className={`pill deck__badge deck__badge--${cmd.badge.tone}`} title={cmd.badge.title}>
+                      {cmd.badge.label}
+                      <span className="sr-only">: {cmd.badge.title}</span>
+                    </span>
+                  ) : null}
                   {cmd.meta ? <span className="deck__item-meta num">{cmd.meta}</span> : null}
                 </li>,
               ];

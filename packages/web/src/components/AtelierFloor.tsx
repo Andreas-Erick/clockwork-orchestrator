@@ -5,13 +5,13 @@ import { GLTFLoader, type GLTF } from "three/addons/loaders/GLTFLoader.js";
 import * as SkeletonUtils from "three/addons/utils/SkeletonUtils.js";
 import { glowModeForBeacon, glowModeForPosture, type GlowColorKey } from "../lib/office-glow.ts";
 import {
-  CORE_AGENT_SLOT,
   CORE_POS,
   DAIS,
   DAIS_FRONT_Z,
   HALL,
   PILASTER_Z,
   RACK_POSITIONS,
+  coreAgentSlot,
   hallWaypoint,
 } from "../lib/hall-layout.ts";
 import { buildHallDecor } from "./hall-decor.ts";
@@ -229,8 +229,9 @@ function beaconHex(beacon: BeaconKind, palette: ThemePalette): number {
 /** Computes a target standing point in front of a station so the agent faces the desk cleanly. */
 function computeAgentDeskSlot(station: StationDescriptor, agentIndexOffset = 0): { pos: THREE.Vector3; rotY: number } {
   if (station.id === "escapement-core") {
-    // On the floor in front of the dais, facing the core.
-    return { pos: new THREE.Vector3(CORE_AGENT_SLOT.x, 0, CORE_AGENT_SLOT.z), rotY: Math.PI };
+    // On the floor in front of the dais, facing the core; escalated steps line up side by side (Gear Train).
+    const slot = coreAgentSlot(agentIndexOffset);
+    return { pos: new THREE.Vector3(slot.x, 0, slot.z), rotY: Math.PI };
   }
   const offsetLocal = new THREE.Vector3(agentIndexOffset * 0.45, 0, 0.92);
   offsetLocal.applyAxisAngle(new THREE.Vector3(0, 1, 0), station.rotationY);

@@ -291,7 +291,7 @@ export function buildHallFurnishings(d: FurnishingDeps): HallFurnishings {
       const speed = wallGearSpeed(model.escapement.rpm) * (model.escapement.swapping ? Math.sin(t * 4) : 1);
       for (const g of gears) g.mesh.rotation.z += speed * g.ratio * dt;
 
-      board.update(t, model.stations);
+      board.update(t, model.stations, model.gearTrain.boardLine);
       for (const id of newlyBusyStations(model.stations, prevBeacons)) {
         const st = model.stations.find((s) => s.id === id);
         if (st) tube.launch(st, t);
@@ -471,8 +471,11 @@ function buildGearTrains(d: FurnishingDeps, iron: THREE.Material): { mesh: THREE
 
 // ---------- Split-flap status board ----------
 
-function buildStatusBoard(d: FurnishingDeps, iron: THREE.Material): { update(t: number, stations: readonly StationDescriptor[]): void } {
-  const CELLS = 52;
+function buildStatusBoard(
+  d: FurnishingDeps,
+  iron: THREE.Material,
+): { update(t: number, stations: readonly StationDescriptor[], leadLine: string | null): void } {
+  const CELLS = STATUS_BOARD.cells;
   const cellW = 26;
   const H = 72;
   const canvas = document.createElement("canvas");
@@ -498,6 +501,9 @@ function buildStatusBoard(d: FurnishingDeps, iron: THREE.Material): { update(t: 
   let shown = "";
   let target = boardCells("", CELLS);
   let flipStart = -1;
+  let linesFor: readonly StationDescriptor[] | null = null;
+  let linesLead: string | null = null;
+  let lines: string[] = [];
   const paint = (text: string) => {
     if (!ctx) return;
     ctx.fillStyle = "#0b0d0e";
@@ -519,8 +525,14 @@ function buildStatusBoard(d: FurnishingDeps, iron: THREE.Material): { update(t: 
   paint(target);
 
   return {
-    update(t, stations) {
-      const next = boardCells(boardLineAt(statusBoardLines(stations), t), CELLS);
+    update(t, stations, leadLine) {
+      // The scene model only changes on state updates: rebuild the board's lines then, not every frame.
+      if (stations !== linesFor || leadLine !== linesLead) {
+        linesFor = stations;
+        linesLead = leadLine;
+        lines = statusBoardLines(stations, leadLine);
+      }
+      const next = boardCells(boardLineAt(lines, t), CELLS);
       if (next !== target) {
         target = next;
         flipStart = t;

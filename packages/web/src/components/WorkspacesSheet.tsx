@@ -1,17 +1,38 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { McpServerConfig, Workspace, WorkspaceInstinct } from "@co/core";
 import { ApiError, api } from "../api/client.ts";
 import { desktop } from "../desktop-bridge.ts";
 import { useModalDialog } from "../lib/hooks.ts";
+
+/** What the add-server form will save, shown exactly (every argument) before the user confirms. */
+type McpDraft =
+  | { readonly name: string; readonly transport: "stdio"; readonly command: string; readonly args: string[] }
+  | { readonly name: string; readonly transport: "http"; readonly url: string };
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+function McpMarkPill({ server }: { readonly server: McpServerConfig }) {
+  if (!server.mark) return <span className="pill" title="Its tools are fingerprinted the first time Clockwork checks them.">Not yet checked</span>;
+  if (server.mark.state === "pinned") {
+    return (
+      <span className="pill pill--ok" title={`Its launch command and tool list match what was recorded on ${new Date(server.mark.pinnedAt).toLocaleString()}.`}>
+        Pinned
+      </span>
+    );
+  }
+  return <span className="pill pill--warn">Changed - review</span>;
+}
 
 interface Props {
   readonly open: boolean;
   readonly workspaces: readonly Workspace[];
   readonly onClose: () => void;
   readonly onChanged: () => void;
+  /** Models for delegated tasks (the Gear Train picker), shown under the folder form. */
+  readonly taskModels?: ReactNode;
 }
 
-export function WorkspacesSheet({ open, workspaces, onClose, onChanged }: Props) {
+export function WorkspacesSheet({ open, workspaces, onClose, onChanged, taskModels }: Props) {
   const ref = useModalDialog(open, onClose);
   const [path, setPath] = useState("");
   const [readOnly, setReadOnly] = useState(false);
@@ -36,6 +57,9 @@ export function WorkspacesSheet({ open, workspaces, onClose, onChanged }: Props)
   const [mcpName, setMcpName] = useState("");
   const [mcpTransport, setMcpTransport] = useState<"stdio" | "http">("stdio");
   const [mcpTarget, setMcpTarget] = useState("");
+  const [mcpDraft, setMcpDraft] = useState<McpDraft | null>(null);
+  const [mcpChecking, setMcpChecking] = useState(false);
+  const [mcpNotice, setMcpNotice] = useState<string | null>(null);
 
   const activeWsId = selectedWsId && workspaces.some((w) => w.id === selectedWsId) ? selectedWsId : (workspaces[0]?.id ?? null);
 
@@ -130,22 +154,59 @@ export function WorkspacesSheet({ open, workspaces, onClose, onChanged }: Props)
     }
   };
 
-  const addMcp = async (e: FormEvent) => {
+  // Step 1: show exactly what would run. Nothing is saved until the user confirms it (MCP security guidance).
+  const previewMcp = (e: FormEvent) => {
     e.preventDefault();
     if (!mcpName.trim() || !mcpTarget.trim()) return;
     setError(null);
+    const parts = mcpTarget.trim().split(/\s+/);
+    setMcpDraft(
+      mcpTransport === "http"
+        ? { name: mcpName.trim(), transport: "http", url: mcpTarget.trim() }
+        : { name: mcpName.trim(), transport: "stdio", command: parts[0]!, args: parts.slice(1) },
+    );
+  };
+
+  const saveMcp = async () => {
+    if (!mcpDraft) return;
+    setError(null);
     try {
-      const parts = mcpTarget.trim().split(/\s+/);
-      const body =
-        mcpTransport === "http"
-          ? { name: mcpName.trim(), transport: "http" as const, url: mcpTarget.trim() }
-          : { name: mcpName.trim(), transport: "stdio" as const, command: parts[0]!, args: parts.slice(1) };
-      const res = await api.addMcpServer(body);
+      const res = await api.addMcpServer(mcpDraft);
       setMcpServers((prev) => [...prev, res.server]);
+      setMcpDraft(null);
       setMcpName("");
       setMcpTarget("");
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Couldn't add that tool server.");
+    }
+  };
+
+  const checkMcp = async () => {
+    if (mcpChecking) return;
+    setMcpChecking(true);
+    setError(null);
+    setMcpNotice(null);
+    try {
+      const res = await api.mcpServers(true);
+      setMcpServers(res.servers);
+      const held = res.servers.filter((s) => s.mark?.state === "changed").length;
+      setMcpNotice(`${plural(res.tools.length, "tool")} ready.${held > 0 ? ` ${plural(held, "server")} paused until you review what changed.` : ""}`);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Couldn't check the tool servers.");
+    } finally {
+      setMcpChecking(false);
+    }
+  };
+
+  const acceptMark = async (server: McpServerConfig) => {
+    const pendingMark = server.mark?.pending;
+    if (!pendingMark) return;
+    setError(null);
+    try {
+      const res = await api.acceptMcpMark(server.id, { launchHash: pendingMark.launchHash, toolsHash: pendingMark.toolsHash });
+      setMcpServers((prev) => prev.map((s) => (s.id === server.id ? res.server : s)));
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Couldn't accept those changes.");
     }
   };
 
@@ -264,6 +325,8 @@ export function WorkspacesSheet({ open, workspaces, onClose, onChanged }: Props)
             </label>
           </form>
 
+          {taskModels}
+
           {workspaces.length > 0 ? (
             <details className="receipt">
               <summary>
@@ -326,38 +389,108 @@ export function WorkspacesSheet({ open, workspaces, onClose, onChanged }: Props)
               <p style={{ margin: 0, color: "var(--ink-2)", fontSize: "var(--fs-small)" }}>
                 Connect other programs that give the AI new abilities (for example a database or a browser). Only add tools you trust.
               </p>
-              <form onSubmit={(e) => void addMcp(e)} style={{ display: "flex", gap: "var(--s-2)", flexWrap: "wrap" }}>
+              <form onSubmit={previewMcp} style={{ display: "flex", gap: "var(--s-2)", flexWrap: "wrap" }}>
                 <input
                   placeholder="Tool name"
                   aria-label="Tool name"
                   value={mcpName}
-                  onChange={(e) => setMcpName(e.target.value)}
+                  onChange={(e) => (setMcpName(e.target.value), setMcpDraft(null))}
                   style={{ inlineSize: "140px", background: "var(--bg-well)", border: "1px solid var(--hairline-strong)", borderRadius: "var(--r-sm)", padding: "6px 10px" }}
                 />
-                <select aria-label="How to connect" title="stdio starts a local program; Streamable HTTP connects to a URL." value={mcpTransport} onChange={(e) => setMcpTransport(e.target.value as "stdio" | "http")}>
+                <select aria-label="How to connect" title="stdio starts a local program; Streamable HTTP connects to a URL." value={mcpTransport} onChange={(e) => (setMcpTransport(e.target.value as "stdio" | "http"), setMcpDraft(null))}>
                   <option value="stdio">Run a program (stdio)</option>
                   <option value="http">Connect to a URL (HTTP)</option>
                 </select>
                 <input
                   placeholder={mcpTransport === "http" ? "http://127.0.0.1:8900/mcp" : "node C:\\tools\\mcp-server.js"}
                   value={mcpTarget}
-                  onChange={(e) => setMcpTarget(e.target.value)}
+                  aria-label={mcpTransport === "http" ? "Server URL" : "Command to run"}
+                  onChange={(e) => (setMcpTarget(e.target.value), setMcpDraft(null))}
                   style={{ flex: 1, minInlineSize: "200px", background: "var(--bg-well)", border: "1px solid var(--hairline-strong)", borderRadius: "var(--r-sm)", padding: "6px 10px" }}
                 />
                 <button type="submit" className="btn" disabled={!mcpName.trim() || !mcpTarget.trim()}>
                   Add tool
                 </button>
               </form>
+              {mcpDraft ? (
+                <div className="notice" role="group" aria-label="Confirm the tool server" style={{ flexDirection: "column", alignItems: "stretch" }}>
+                  {mcpDraft.transport === "stdio" ? (
+                    <>
+                      <p>
+                        Saving <strong>{mcpDraft.name}</strong> lets Clockwork start this program on your PC, exactly as written:
+                      </p>
+                      <p>
+                        Program: <code>{mcpDraft.command}</code>
+                      </p>
+                      {mcpDraft.args.length > 0 ? (
+                        <ol style={{ margin: 0, paddingInlineStart: "var(--s-5)" }} aria-label="Arguments">
+                          {mcpDraft.args.map((a, i) => (
+                            <li key={i} style={{ overflowWrap: "anywhere" }}>
+                              <code>{a}</code>
+                            </li>
+                          ))}
+                        </ol>
+                      ) : (
+                        <p>No arguments.</p>
+                      )}
+                    </>
+                  ) : (
+                    <p>
+                      Saving <strong>{mcpDraft.name}</strong> lets Clockwork connect to <code>{mcpDraft.url}</code>.
+                    </p>
+                  )}
+                  <div style={{ display: "flex", gap: "var(--s-2)" }}>
+                    <button type="button" className="btn" onClick={() => void saveMcp()}>
+                      Save
+                    </button>
+                    <button type="button" className="btn btn--quiet" onClick={() => setMcpDraft(null)}>
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+              {mcpServers.length > 0 ? (
+                <div style={{ display: "flex", gap: "var(--s-2)", alignItems: "center", flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    className="btn btn--quiet"
+                    disabled={mcpChecking}
+                    title="Starts each server, lists its tools and compares them with what was recorded the first time."
+                    onClick={() => void checkMcp()}
+                  >
+                    {mcpChecking ? "Checking…" : "Check tools now"}
+                  </button>
+                  {mcpNotice ? <span style={{ color: "var(--ink-2)", fontSize: "var(--fs-small)" }} role="status">{mcpNotice}</span> : null}
+                </div>
+              ) : null}
               {mcpServers.length > 0 ? (
                 <ul className="receipt__citations">
                   {mcpServers.map((s) => (
-                    <li key={s.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "var(--s-2)" }}>
-                      <span style={{ minInlineSize: 0, overflowWrap: "anywhere" }}>
-                        <strong>{s.name}</strong> ({s.transport}) · <code>{s.transport === "http" ? s.url : `${s.command} ${s.args.join(" ")}`}</code>
-                      </span>
-                      <button type="button" className="btn btn--quiet" style={{ flex: "none" }} onClick={() => void removeMcp(s.id)}>
-                        Remove
-                      </button>
+                    <li key={s.id} style={{ display: "flex", flexDirection: "column", gap: "var(--s-1)" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "var(--s-2)" }}>
+                        <span style={{ minInlineSize: 0, overflowWrap: "anywhere" }}>
+                          <strong>{s.name}</strong> ({s.transport}) <McpMarkPill server={s} /> · <code>{s.transport === "http" ? s.url : [s.command, ...s.args].join(" ")}</code>
+                        </span>
+                        <button type="button" className="btn btn--quiet" style={{ flex: "none" }} onClick={() => void removeMcp(s.id)}>
+                          Remove
+                        </button>
+                      </div>
+                      {s.mark?.pending ? (
+                        <div className="notice" role="group" aria-label={`What changed in ${s.name}`} style={{ flexDirection: "column", alignItems: "stretch" }}>
+                          <p>Its tools are paused until you accept these changes:</p>
+                          <ul style={{ margin: 0, paddingInlineStart: "var(--s-5)", overflowWrap: "anywhere" }}>
+                            {s.mark.pending.diff.launchChanged ? <li>How it starts changed, so it was not started.</li> : null}
+                            {s.mark.pending.diff.added.length > 0 ? <li>New tools: {s.mark.pending.diff.added.join(", ")}</li> : null}
+                            {s.mark.pending.diff.removed.length > 0 ? <li>Removed tools: {s.mark.pending.diff.removed.join(", ")}</li> : null}
+                            {s.mark.pending.diff.changed.length > 0 ? <li>Changed description or inputs: {s.mark.pending.diff.changed.join(", ")}</li> : null}
+                          </ul>
+                          <div>
+                            <button type="button" className="btn" onClick={() => void acceptMark(s)}>
+                              Accept changes
+                            </button>
+                          </div>
+                        </div>
+                      ) : null}
                     </li>
                   ))}
                 </ul>

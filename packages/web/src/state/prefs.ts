@@ -1,6 +1,6 @@
 import { useCallback, useState } from "react";
 import { z } from "zod";
-import { CognitiveEffort, ProviderId } from "@co/core";
+import { CognitiveEffort, ModelRef, ProviderId } from "@co/core";
 
 export const ThemeId = z.enum(["graphite", "paper", "walnut"]);
 export type ThemeId = z.infer<typeof ThemeId>;
@@ -26,6 +26,9 @@ const Prefs = z.object({
   groundInWorkspace: z.boolean().catch(false),
   verifyCode: z.boolean().catch(true),
   workspaceId: z.string().nullable().catch(null),
+  /** Gear Train picks for new tasks: unset means the chat model does every step. */
+  workerModel: ModelRef.nullable().catch(null),
+  escalationModel: ModelRef.nullable().catch(null),
 });
 export type Prefs = z.infer<typeof Prefs>;
 
@@ -43,6 +46,8 @@ const DEFAULTS: Prefs = {
   groundInWorkspace: false,
   verifyCode: true,
   workspaceId: null,
+  workerModel: null,
+  escalationModel: null,
 };
 
 /** Versioned local preferences that fall back to defaults when missing or corrupted. */

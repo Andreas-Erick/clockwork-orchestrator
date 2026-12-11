@@ -8,15 +8,48 @@ import type { StationDescriptor } from "./atelier-state.ts";
 
 const BUSY: ReadonlySet<StationDescriptor["beacon"]> = new Set(["active", "thinking", "plan", "approval"]);
 
-/** One line per busy station (the core excluded: its state is the gears), most urgent first. */
-export function statusBoardLines(stations: readonly StationDescriptor[]): string[] {
+/**
+ * One line per busy station (the core excluded: its state is the gears), most urgent first. `leadLine` (the
+ * Gear Train summary) goes first when given.
+ */
+export function statusBoardLines(stations: readonly StationDescriptor[], leadLine: string | null = null): string[] {
   const rank = (b: StationDescriptor["beacon"]) => (b === "approval" ? 0 : b === "plan" ? 1 : b === "active" ? 2 : 3);
   const busy = stations.filter((s) => s.id !== "escapement-core" && BUSY.has(s.beacon)).sort((a, b) => rank(a.beacon) - rank(b.beacon));
-  if (busy.length === 0) return ["ALL STATIONS IDLE  ·  READY FOR WORK"];
-  return busy.map((s) => {
+  const lead = leadLine ? [leadLine] : [];
+  if (busy.length === 0) return lead.length > 0 ? lead : ["ALL STATIONS IDLE  ·  READY FOR WORK"];
+  return [...lead, ...busy.map((s) => {
     const state = s.beacon === "approval" ? "NEEDS YOUR OK" : s.beacon === "plan" ? "PLAN READY" : s.beacon === "thinking" ? "THINKING" : "WORKING";
     return `${s.label.toUpperCase()}  ·  ${state}${s.headline ? `  ·  ${s.headline.toUpperCase()}` : ""}`;
-  });
+  })];
+}
+
+export interface GearTrainCounts {
+  /** Worker steps in progress at the same time (parallel benches). */
+  readonly benchesRunning: number;
+  /** Steps handed to the escalation model, or waiting on one that was, until the large model is loaded. */
+  readonly waiting: number;
+  /** Escalated steps the large model is working on now. */
+  readonly onLargeModel: number;
+}
+
+/**
+ * The board's Gear Train line, e.g. "2 BENCHES RUNNING  ·  1 WAITING ON GEAR SWAP", or null when there is
+ * nothing beyond a single running step to report. Fits `cells`: tighter separators first, then the least
+ * important parts are dropped (whole words, never mid-word).
+ */
+export function gearTrainBoardLine(c: GearTrainCounts, cells: number): string | null {
+  if (c.benchesRunning < 2 && c.waiting === 0 && c.onLargeModel === 0) return null;
+  const parts: string[] = [];
+  if (c.benchesRunning > 0) parts.push(`${c.benchesRunning} BENCH${c.benchesRunning === 1 ? "" : "ES"} RUNNING`);
+  if (c.onLargeModel > 0) parts.push(`${c.onLargeModel} ON THE LARGE MODEL`);
+  if (c.waiting > 0) parts.push(`${c.waiting} WAITING ON GEAR SWAP`);
+  for (let n = parts.length; n > 0; n--) {
+    for (const sep of ["  ·  ", " · "]) {
+      const line = parts.slice(0, n).join(sep);
+      if (line.length <= cells) return line;
+    }
+  }
+  return boardCells(parts[0]!, cells).trimEnd();
 }
 
 /** The line shown at time `t` (seconds): the board flips to the next line every `holdSec`. */

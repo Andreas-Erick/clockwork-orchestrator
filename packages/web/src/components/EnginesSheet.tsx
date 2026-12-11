@@ -1,6 +1,15 @@
 import { useState } from "react";
 import { OLLAMA_DOWNLOAD_URL } from "../lib/onboarding.ts";
-import { estimateLoadMs, type Download, type EngineStatus, type ProviderStatus } from "@co/core";
+import {
+  LLAMACPP_PRESETS,
+  buildLlamaServerArgs,
+  estimateLoadMs,
+  formatLlamaServerCommand,
+  type Download,
+  type EngineStatus,
+  type LlamaCppPresetId,
+  type ProviderStatus,
+} from "@co/core";
 import { ApiError, api } from "../api/client.ts";
 import { formatBytes, formatGb, formatSeconds } from "../lib/format.ts";
 import { useModalDialog } from "../lib/hooks.ts";
@@ -21,6 +30,11 @@ interface Props {
   readonly onSelect: (provider: ProviderStatus["id"], model: string) => void;
 }
 
+function llamaPort(engines: readonly ProviderStatus[]): number {
+  const url = engines.find((e) => e.id === "llamacpp")?.baseUrl;
+  return Number((url ? URL.parse(url)?.port : undefined) || 8080);
+}
+
 function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
   return (
@@ -36,6 +50,39 @@ function CopyButton({ text }: { text: string }) {
     >
       {copied ? "Copied ✓" : "Copy command"}
     </button>
+  );
+}
+
+/** Named llama-server launch presets, shown as a copyable command (flags documented in the llama.cpp server README). */
+function LlamaCppPresets({ port }: { port: number }) {
+  const [preset, setPreset] = useState<LlamaCppPresetId>("standard");
+  const chosen = LLAMACPP_PRESETS.find((p) => p.id === preset) ?? LLAMACPP_PRESETS[0]!;
+  const command = formatLlamaServerCommand("llama-server", buildLlamaServerArgs({ preset, model: "<path to model.gguf>", port }));
+  return (
+    <details className="engine">
+      <summary>Run llama.cpp yourself? Pick how to start it</summary>
+      <div style={{ display: "grid", gap: "var(--s-2)", marginBlockStart: "var(--s-2)" }}>
+        <label style={{ display: "flex", gap: "var(--s-2)", alignItems: "center", flexWrap: "wrap" }}>
+          <span>Start-up preset</span>
+          <select value={preset} onChange={(e) => setPreset(e.target.value as LlamaCppPresetId)}>
+            {LLAMACPP_PRESETS.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <p style={{ margin: 0, fontSize: "var(--fs-small)", color: "var(--ink-2)" }}>{chosen.description}</p>
+        <code style={{ overflowWrap: "anywhere" }}>{command}</code>
+        <div>
+          <CopyButton text={command} />
+        </div>
+        <p style={{ margin: 0, fontSize: "var(--fs-meta)", color: "var(--ink-2)" }}>
+          Run this in a terminal, then press Check again. To start it from here instead, set CO_LLAMACPP_EXE (path to llama-server), CO_LLAMACPP_MODEL
+          (path to the model) and CO_LLAMACPP_PRESET={preset} before starting Clockwork.
+        </p>
+      </div>
+    </details>
   );
 }
 
@@ -276,6 +323,8 @@ export function EnginesSheet({ open, engines, scanning, scanError, status, selec
               {e.canPull ? <DownloadPanel provider={e.id} downloads={downloads} gpuKnown={gpu !== null} openList={e.models.every((m) => m.isEmbeddingOnly)} /> : null}
             </section>
           ))}
+
+          {engines !== null ? <LlamaCppPresets port={llamaPort(engines)} /> : null}
 
           {offline.length > 0 ? (
             <section className="engine" aria-label="Other engines (not running)">

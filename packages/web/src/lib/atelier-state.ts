@@ -2,6 +2,7 @@ import type {
   Conversation,
   EngineStatus,
   StoredMessage,
+  Subtask,
   SubtaskState,
   TaskSummary,
   TaskView,
@@ -9,7 +10,8 @@ import type {
   Workspace,
 } from "@co/core";
 import type { Draft } from "../state/useThread.ts";
-import { CORE_POS, HALL_STATIONS, HALL_WORKBENCHES } from "./hall-layout.ts";
+import { CORE_POS, HALL_STATIONS, HALL_WORKBENCHES, STATUS_BOARD } from "./hall-layout.ts";
+import { gearTrainBoardLine, type GearTrainCounts } from "./hall-motion.ts";
 
 export type AtelierLayoutMode = "desk" | "split" | "atelier";
 
@@ -87,7 +89,15 @@ export interface EscapementTelemetry {
   readonly modelLabel: string;
 }
 
+/** Gear Train state of the active run: what the split-flap board and the dais walk-ups show. */
+export interface GearTrainState extends GearTrainCounts {
+  /** Ready-made board line (fits the board), or null when there is nothing parallel or escalated to report. */
+  readonly boardLine: string | null;
+  readonly escalationModel: string | null;
+}
+
 export interface AtelierSceneModel {
+  readonly gearTrain: GearTrainState;
   readonly escapement: EscapementTelemetry;
   readonly stations: readonly StationDescriptor[];
   readonly agents: readonly AgentDescriptor[];
@@ -140,6 +150,8 @@ function mapSubtaskBeacon(state: SubtaskState): BeaconKind {
       return "approval";
     case "running":
       return "active";
+    case "deferred":
+      return "thinking";
     case "succeeded":
       return "ok";
     case "failed":
@@ -162,10 +174,47 @@ function mapSubtaskPosture(state: SubtaskState): AgentPosture {
     case "failed":
     case "timed_out":
       return "alert";
+    case "deferred":
     case "queued":
     case "cancelled":
       return "idle";
   }
+}
+
+const IN_PROGRESS: ReadonlySet<SubtaskState> = new Set(["running", "blocked_on_approval"]);
+
+/**
+ * Gear Train: a step handed to the escalation model (or queued behind one that was) is worked at the dais,
+ * the large model's station, so its agent walks there; it returns to its bench once the step is finished.
+ */
+export function headsToDais(step: Pick<Subtask, "state" | "escalated">): boolean {
+  return step.state === "deferred" || (step.escalated && IN_PROGRESS.has(step.state));
+}
+
+/** Counts for the board: worker steps running side by side, steps waiting for the gear swap, steps on the large model. */
+export function gearTrainCounts(subtasks: readonly Pick<Subtask, "state" | "escalated">[]): GearTrainCounts {
+  let benchesRunning = 0;
+  let waiting = 0;
+  let onLargeModel = 0;
+  for (const s of subtasks) {
+    if (s.state === "deferred") waiting++;
+    else if (IN_PROGRESS.has(s.state)) {
+      if (s.escalated) onLargeModel++;
+      else benchesRunning++;
+    }
+  }
+  return { benchesRunning, waiting, onLargeModel };
+}
+
+/** The step a bench shows: one in progress or handed over first, else the latest one assigned to it. */
+function benchStep(subtasks: readonly Subtask[], slotIdx: number): Subtask | null {
+  const matching = subtasks.filter((_, idx) => idx % 4 === slotIdx);
+  return (
+    matching.find((s) => IN_PROGRESS.has(s.state)) ??
+    matching.find((s) => s.state === "deferred") ??
+    matching[matching.length - 1] ??
+    null
+  );
 }
 
 /**
@@ -387,17 +436,14 @@ export function deriveAtelierScene(input: DeriveAtelierInput): AtelierSceneModel
 
   // 7. Four Surgical Workbenches
   const subtasks = activeTask?.subtasks ?? [];
+  const escalationModel = task?.roles?.escalation?.model ?? null;
   const toolCalls = activeTask?.toolCalls ?? [];
 
   // Map each workbench slot (0..3) to the most relevant subtask for that slot
   const workbenchStations: StationDescriptor[] = WORKBENCH_IDS.map((stationId, slotIdx) => {
     const coord = WORKBENCH_COORDS[slotIdx]!;
-    // If >4 subtasks exist, prefer showing an active/blocked subtask mapped to this slot, or latest wave
-    const matching = subtasks.filter((_, idx) => idx % 4 === slotIdx);
-    const activeMatch =
-      matching.find((s) => s.state === "blocked_on_approval" || s.state === "running") ??
-      matching[matching.length - 1] ??
-      null;
+    // If >4 subtasks exist, prefer showing an active/blocked/handed-over subtask mapped to this slot, or latest wave
+    const activeMatch = benchStep(subtasks, slotIdx);
 
     if (!activeMatch) {
       return {
@@ -420,6 +466,13 @@ export function deriveAtelierScene(input: DeriveAtelierInput): AtelierSceneModel
     const latestCall = pendingCall ?? stepCalls[stepCalls.length - 1] ?? null;
 
     const callSummaryLines: string[] = [];
+    const atDais = headsToDais(activeMatch);
+    if (atDais) {
+      callSummaryLines.push(
+        activeMatch.state === "deferred" ? `Waiting for ${escalationModel ?? "the bigger model"}` : `On ${activeMatch.model ?? escalationModel ?? "the bigger model"}`,
+      );
+      if (activeMatch.escalationReason) callSummaryLines.push(trimLine(activeMatch.escalationReason, 38));
+    }
     if (pendingCall) {
       if (pendingCall.preview.kind === "write") {
         callSummaryLines.push(`⚑ ${pendingCall.name}: ${trimLine(pendingCall.preview.path, 28)}`);
@@ -435,6 +488,8 @@ export function deriveAtelierScene(input: DeriveAtelierInput): AtelierSceneModel
         const snippet = tailLines(latestCall.output, 1, 36)[0];
         if (snippet) callSummaryLines.push(snippet);
       }
+    } else if (atDais) {
+      // the hand-over lines above already say what is happening
     } else if (activeMatch.summary) {
       callSummaryLines.push(trimLine(activeMatch.summary, 38));
     } else {
@@ -453,6 +508,10 @@ export function deriveAtelierScene(input: DeriveAtelierInput): AtelierSceneModel
       badge:
         activeMatch.state === "blocked_on_approval"
           ? "⚑ Approve (A/E/D)"
+          : activeMatch.state === "deferred"
+            ? "Gear swap"
+            : atDais
+              ? "Big model"
           : activeMatch.state === "running"
             ? latestCall
               ? latestCall.name
@@ -550,11 +609,8 @@ export function deriveAtelierScene(input: DeriveAtelierInput): AtelierSceneModel
   const workerHues: readonly ("teal" | "brass" | "coral" | "emerald")[] = ["teal", "brass", "coral", "emerald"];
   for (let i = 0; i < 4; i++) {
     const bench = workbenchStations[i]!;
-    const matching = subtasks.filter((_, idx) => idx % 4 === i);
-    const step =
-      matching.find((s) => s.state === "blocked_on_approval" || s.state === "running") ??
-      matching[matching.length - 1] ??
-      null;
+    const step = benchStep(subtasks, i);
+    const toDais = step !== null && headsToDais(step);
 
     // When planning or awaiting plan approval, workers gather near the drafting table or sit ready;
     // when their step is running with 0 tool calls yet, they walk from drafting-table to their workbench!
@@ -567,16 +623,18 @@ export function deriveAtelierScene(input: DeriveAtelierInput): AtelierSceneModel
       role: bench.roleTitle,
       accentHue: workerHues[i]!,
       homeStation: bench.id,
-      targetStation: planning ? "drafting-table" : bench.id,
+      targetStation: planning ? "drafting-table" : toDais ? "escapement-core" : bench.id,
       posture: planning
         ? "reading"
-        : justDispatched
+        : justDispatched && !toDais
           ? "walking"
           : step
             ? mapSubtaskPosture(step.state)
             : "idle",
       speechBubble:
-        step?.state === "blocked_on_approval"
+        step?.state === "deferred"
+          ? `Over to ${escalationModel ?? "the bigger model"}`
+          : step?.state === "blocked_on_approval"
           ? `⚑ Approval needed (${bench.pendingCall?.name ?? "tool"})`
           : step?.state === "running"
             ? trimLine(step.goal, 28)
@@ -605,7 +663,15 @@ export function deriveAtelierScene(input: DeriveAtelierInput): AtelierSceneModel
               ? "dialogue-desk"
               : "escapement-core");
 
+  const counts = gearTrainCounts(subtasks);
+  const gearTrain: GearTrainState = {
+    ...counts,
+    boardLine: gearTrainBoardLine(counts, STATUS_BOARD.cells),
+    escalationModel,
+  };
+
   return {
+    gearTrain,
     escapement,
     stations,
     agents,

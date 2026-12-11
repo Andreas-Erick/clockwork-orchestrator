@@ -1,9 +1,11 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from "react";
-import type { ChatAttachment, CognitiveEffort, EngineStatus, IntelligenceReceipt, StoredMessage, Workspace } from "@co/core";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from "react";
+import type { ChatAttachment, CognitiveEffort, EngineStatus, IntelligenceReceipt, ReceiptTimings, StoredMessage, Workspace } from "@co/core";
 import { Markdown } from "../lib/markdown.tsx";
 import { formatSeconds, modKey } from "../lib/format.ts";
+import { formatDuration, promptTokensNote, timingSegments } from "../lib/receipt-timings.ts";
 import { useDelayedFlag, useNow } from "../lib/hooks.ts";
 import type { ThreadState } from "../state/useThread.ts";
+import { PinCaseDialog, type PinTarget } from "./PinCaseDialog.tsx";
 
 const PIN_THRESHOLD_PX = 48;
 
@@ -34,6 +36,8 @@ interface Props {
   readonly onRetryLoad: () => void;
   readonly mode: "chat" | "delegate";
   readonly onModeChange: (mode: "chat" | "delegate") => void;
+  /** The Gear Train worker model for task steps, when one is picked (shown in the delegate bar). */
+  readonly stepModel?: string | null;
   readonly workspaces: readonly Workspace[];
   readonly workspaceId: string | null;
   readonly onWorkspaceChange: (id: string) => void;
@@ -110,6 +114,33 @@ function ReceiptBadges({ r }: { r: IntelligenceReceipt }) {
   );
 }
 
+/** Receipt complications: where the turn's time went, as one segmented bar plus a plain-label legend. */
+function ReceiptTimingDial({ t }: { t: ReceiptTimings }) {
+  const segments = timingSegments(t);
+  const note = promptTokensNote(t);
+  if (segments.length === 0 && !note) return null;
+  return (
+    <div className="receipt__section vram-breakdown">
+      <strong>Where the time went:</strong>
+      {segments.length > 0 ? (
+        <div className="vram-seg" role="img" aria-label={segments.map((s) => `${s.label} ${formatDuration(s.ms)}`).join(", ")}>
+          {segments.map((s) => (
+            <span key={s.key} style={{ flex: s.ms, background: s.color }} title={`${s.label}: ${formatDuration(s.ms)}`} />
+          ))}
+        </div>
+      ) : null}
+      <div className="vram-legend">
+        {segments.map((s) => (
+          <span key={s.key}>
+            <span aria-hidden="true" style={{ color: s.color }}>●</span> {s.label} {formatDuration(s.ms)}
+          </span>
+        ))}
+        {note ? <span>{note}</span> : null}
+      </div>
+    </div>
+  );
+}
+
 function GlassBoxReceipt({ message }: { message: StoredMessage }) {
   const r = message.receipt;
   if (!r) return null;
@@ -129,6 +160,12 @@ function GlassBoxReceipt({ message }: { message: StoredMessage }) {
           <strong>Memory used:</strong> {r.activeHistoryTokens.toLocaleString()} tokens of the ~{Math.round(r.rulerSafeCtx / 1024)}K it can reliably handle
           {r.compactedTurns ? ` · ${r.compactedTurns} older messages summarised to save room` : ""}
         </div>
+        {r.profile ? (
+          <div title="The sampling settings (temperature and similar) from this model family's published guidance. A +u suffix means your saved adjustments were applied on top.">
+            <strong>Sampling profile:</strong> <code>{r.profile}</code>
+          </div>
+        ) : null}
+        {r.timings ? <ReceiptTimingDial t={r.timings} /> : null}
         {r.oscillationStopped && r.oscillationReason ? (
           <div>
             <strong>Stopped going in circles:</strong> {r.oscillationReason}
@@ -208,7 +245,18 @@ function GlassBoxReceipt({ message }: { message: StoredMessage }) {
  * Memoised: finished messages keep their object identity while a reply streams, so history turns skip
  * re-rendering and Markdown re-parsing on every streamed frame. onRetry is null for every turn while streaming.
  */
-const Turn = memo(function Turn({ message, onRetry }: { message: StoredMessage; onRetry: (() => void) | null }) {
+const Turn = memo(function Turn({
+  message,
+  onRetry,
+  prompt,
+  onPin,
+}: {
+  message: StoredMessage;
+  onRetry: (() => void) | null;
+  /** The user message this answer replied to; null when there is none to pin. */
+  prompt: string | null;
+  onPin: (target: PinTarget) => void;
+}) {
   if (message.role === "user") {
     return (
       <article className="turn turn--user" aria-label="You">
@@ -231,6 +279,18 @@ const Turn = memo(function Turn({ message, onRetry }: { message: StoredMessage; 
       ) : null}
       {message.content ? <Markdown source={message.content} /> : null}
       {message.receipt ? <GlassBoxReceipt message={message} /> : null}
+      {prompt && message.content && message.status === "complete" ? (
+        <div className="turn__actions">
+          <button
+            type="button"
+            className="btn btn--quiet"
+            title="Save this question with a check, so you can test any model against it later"
+            onClick={() => onPin({ prompt, answer: message.content })}
+          >
+            Pin as test case
+          </button>
+        </div>
+      ) : null}
       {message.status === "error" ? (
         <div className="turn__error" role="alert">
           <p>{message.error ?? "The reply failed."}</p>
@@ -315,6 +375,20 @@ export function Thread(props: Props) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const streaming = thread.draft !== null;
   const messages = thread.messages;
+  const [pinTarget, setPinTarget] = useState<PinTarget | null>(null);
+  // Stable, so memoised turns don't re-render while a reply streams.
+  const onPin = useCallback((target: PinTarget) => setPinTarget(target), []);
+  const closePin = useCallback(() => setPinTarget(null), []);
+  /** For each assistant message, the user message right before it (what a pinned case would send). */
+  const promptFor = useMemo(() => {
+    const out = new Map<string, string>();
+    let lastUser: string | null = null;
+    for (const m of messages) {
+      if (m.role === "user") lastUser = m.content;
+      else if (m.role === "assistant" && lastUser) out.set(m.id, lastUser);
+    }
+    return out;
+  }, [messages]);
 
   const onScroll = () => {
     const el = scrollRef.current;
@@ -417,6 +491,8 @@ export function Thread(props: Props) {
               key={m.id}
               message={m}
               onRetry={m.status === "error" && i === messages.length - 1 && lastUserContent && !streaming ? () => void submit(lastUserContent) : null}
+              prompt={promptFor.get(m.id) ?? null}
+              onPin={onPin}
             />
           ))}
           {thread.notice ? (
@@ -513,6 +589,14 @@ export function Thread(props: Props) {
                   <button type="button" className="btn btn--quiet" onClick={props.onOpenWorkspaces}>
                     Manage folders…
                   </button>
+                  <button
+                    type="button"
+                    className="btn btn--quiet"
+                    onClick={props.onOpenWorkspaces}
+                    title="Choose a faster model for task steps, and a bigger one for steps that fail"
+                  >
+                    {props.stepModel ? `Steps on ${props.stepModel}` : "Step models…"}
+                  </button>
                 </>
               ) : (
                 <button type="button" className="btn btn--quiet" onClick={props.onOpenWorkspaces}>
@@ -593,6 +677,7 @@ export function Thread(props: Props) {
           {streaming ? "" : messages.at(-1)?.role === "assistant" ? "Reply finished" : ""}
         </span>
       </footer>
+      <PinCaseDialog target={pinTarget} onClose={closePin} />
     </section>
   );
 }

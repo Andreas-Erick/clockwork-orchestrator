@@ -9,7 +9,6 @@ import {
   type AcceptanceCheck,
   type DecideToolCallBody,
   type Plan,
-  type SubtaskState,
   type TaskState,
   type TaskView,
   type ToolCallRecord,
@@ -18,17 +17,7 @@ import { ApiError, api, subscribeTask } from "../api/client.ts";
 import { useNow } from "../lib/hooks.ts";
 import { modKey } from "../lib/format.ts";
 import { gateShortcut } from "../lib/gate-keys.ts";
-
-/** Typed registry: adding a state is a compile error until it has an icon and label. */
-const STEP_VIEW = {
-  queued: { icon: "○", label: "Queued" },
-  running: { icon: "●", label: "Running" },
-  blocked_on_approval: { icon: "⚑", label: "Needs your approval" },
-  succeeded: { icon: "✓", label: "Done" },
-  failed: { icon: "✕", label: "Failed" },
-  cancelled: { icon: "–", label: "Cancelled" },
-  timed_out: { icon: "◷", label: "Timed out" },
-} as const satisfies Record<SubtaskState, { icon: string; label: string }>;
+import { STEP_VIEW, confidenceLabel, dependencyNote, rolesSummary } from "../lib/gear-train.ts";
 
 function taskLabel(state: TaskState): string {
   switch (state) {
@@ -444,6 +433,7 @@ export function RunLedger({
   sharedView,
   sharedConnected,
   onUpdateView,
+  onToast,
 }: {
   taskId: string;
   onClose: () => void;
@@ -451,6 +441,8 @@ export function RunLedger({
   sharedView?: TaskView | null | undefined;
   sharedConnected?: boolean | undefined;
   onUpdateView?: ((next: TaskView | null) => void) | undefined;
+  /** The app's toast; without it, feedback shows inline in the pane. */
+  onToast?: ((message: string) => void) | undefined;
 }) {
   const usesShared = sharedView !== undefined;
   const [localView, setLocalView] = useState<TaskView | null>(null);
@@ -463,6 +455,8 @@ export function RunLedger({
   const [busyAction, setBusyAction] = useState(false);
   const [revertArmed, setRevertArmed] = useState(false);
   const [cancelArmed, setCancelArmed] = useState(false);
+  const [pinning, setPinning] = useState(false);
+  const [pinnedTaskId, setPinnedTaskId] = useState<string | null>(null);
   const active = view !== null && !isTerminalTask(view.task.state);
   const now = useNow(active);
 
@@ -488,6 +482,8 @@ export function RunLedger({
     );
   const { task, subtasks, toolCalls } = view;
   const pendingCalls = toolCalls.filter((c) => c.status === "pending_approval");
+  const rolesLine = rolesSummary(task.roles);
+  const canPin = task.state === "done" && task.plan !== null && pinnedTaskId !== task.id;
 
   const handleRevert = async () => {
     if (busyAction) return;
@@ -495,11 +491,29 @@ export function RunLedger({
     try {
       const res = await api.revertTask(task.id);
       setView(res.view);
-      setRevertNotice(`Reverted ${res.revertedFiles.length} file${res.revertedFiles.length === 1 ? "" : "s"} (${res.revertedFiles.join(", ")}).`);
+      setRevertNotice(`↺ Reverted ${res.revertedFiles.length} file${res.revertedFiles.length === 1 ? "" : "s"} (${res.revertedFiles.join(", ")}).`);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Couldn't revert file changes.");
     } finally {
       setBusyAction(false);
+    }
+  };
+
+  const handlePin = async () => {
+    if (pinning) return;
+    setPinning(true);
+    try {
+      await api.pinTaskAsCase(task.id);
+      setPinnedTaskId(task.id);
+      const message = "Saved this run as a test case.";
+      if (onToast) onToast(message);
+      else setRevertNotice(message);
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : "Couldn't save this run as a test case.";
+      if (onToast) onToast(message);
+      else setError(message);
+    } finally {
+      setPinning(false);
     }
   };
 
@@ -522,6 +536,15 @@ export function RunLedger({
         <div style={{ minInlineSize: 0 }}>
           <div className="ledger__eyebrow">RUN · {taskLabel(task.state).toUpperCase()}</div>
           <h2 className="ledger__title">{task.goal}</h2>
+          {rolesLine ? (
+            <p className="ledger__hint" title={
+                task.roles?.escalation
+                  ? `Steps that fail their check twice, report they're blocked, go in circles or score low confidence move to ${task.roles.escalation.model}.`
+                  : undefined
+              }>
+              Plan by {task.model} · {rolesLine}
+            </p>
+          ) : null}
           <p className="ledger__stage num" role="status">
             {task.stage ?? (connected ? "" : "Reconnecting…")}
           </p>
@@ -570,7 +593,7 @@ export function RunLedger({
 
       {revertNotice ? (
         <div className="notice" role="status">
-          <p>↺ {revertNotice}</p>
+          <p>{revertNotice}</p>
         </div>
       ) : null}
 
@@ -582,6 +605,9 @@ export function RunLedger({
           {subtasks.map((s) => {
             const v = STEP_VIEW[s.state];
             const isCurrent = s.state === "running" || s.state === "blocked_on_approval";
+            const depNote = dependencyNote(s.index, s.dependsOn);
+            const showReason = s.escalationReason !== null && (s.escalated || s.state === "deferred");
+            const showError = s.error !== null && s.state !== "succeeded" && !(showReason && s.error === s.escalationReason);
             return (
               <li key={s.id} className="step" data-state={s.state} aria-current={isCurrent ? "step" : undefined}>
                 <span className="step__icon" aria-hidden="true">
@@ -593,6 +619,16 @@ export function RunLedger({
                   </div>
                   <div className="step__meta num">
                     <span>{v.label}</span>
+                    {s.escalated ? (
+                      <span className="pill pill--accent" title={s.escalationReason ?? "Handed to the bigger model"}>
+                        Escalated
+                      </span>
+                    ) : null}
+                    {s.model ? <span title="Model that ran this step">{s.model}</span> : null}
+                    {s.confidence !== null ? (
+                      <span title="How sure the model was of its report, from its token probabilities">{confidenceLabel(s.confidence)}</span>
+                    ) : null}
+                    {depNote ? <span>{depNote}</span> : null}
                     {s.iterations > 0 ? <span>iteration {s.iterations}/{MAX_TOOL_ITERATIONS}</span> : null}
                     {s.attempts > 1 ? <span>attempt {s.attempts}</span> : null}
                     {s.tokensUsed > 0 ? (
@@ -603,7 +639,8 @@ export function RunLedger({
                     {s.startedAt ? <time>{elapsed(s.startedAt, s.finishedAt, now)}</time> : null}
                   </div>
                   {s.summary && s.state === "succeeded" ? <p className="step__summary">{s.summary}</p> : null}
-                  {s.error && s.state !== "succeeded" ? <p className="step__error">{s.error}</p> : null}
+                  {showReason ? <p className="step__summary">{s.escalated ? "Moved to the bigger model: " : ""}{s.escalationReason}</p> : null}
+                  {showError ? <p className="step__error">{s.error}</p> : null}
                 </div>
               </li>
             );
@@ -627,8 +664,20 @@ export function RunLedger({
         </div>
       ) : null}
 
-      {!active && (view.canRevert || task.state === "failed") ? (
+      {!active && (view.canRevert || task.state === "failed" || canPin) ? (
         <div style={{ display: "flex", gap: "var(--s-3)", flexWrap: "wrap", justifyContent: "space-between" }}>
+          {canPin ? (
+            <button
+              type="button"
+              className="btn"
+              title="Saves this goal and the shape of its plan as a test case, so you can check how well other models plan it."
+              disabled={pinning}
+              aria-busy={pinning}
+              onClick={() => void handlePin()}
+            >
+              {pinning ? "Saving…" : "Pin as test case"}
+            </button>
+          ) : null}
           {task.state === "failed" && onSwitchTask ? (
             <button type="button" className="btn btn--primary" disabled={busyAction} onClick={() => void handleReplan()}>
               Try again with a new plan

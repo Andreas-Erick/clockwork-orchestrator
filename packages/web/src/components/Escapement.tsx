@@ -26,6 +26,7 @@ interface Props {
   readonly onOpenApprovals: () => void;
   readonly onOpenLab: () => void;
   readonly onOpenIntel: () => void;
+  readonly onOpenBench: () => void;
   readonly onOpenWorkspaces: () => void;
   /** Opens the latest task (or Delegate mode when there is none). */
   readonly onOpenTasks: () => void;
@@ -52,6 +53,7 @@ export function Escapement({
   onOpenApprovals,
   onOpenLab,
   onOpenIntel,
+  onOpenBench,
   onOpenWorkspaces,
   onOpenTasks,
   liveTaskCount,
@@ -236,6 +238,16 @@ export function Escapement({
       >
         <span aria-hidden="true">⇄</span>
         <span className="escapement__hide-narrow">Test model</span>
+      </button>
+      <button
+        type="button"
+        className="btn btn--quiet"
+        onClick={onOpenBench}
+        title={`Regulator Bench: your own test questions, certificates and tuning (${modKey}+Shift+G)`}
+        aria-label="Regulator Bench"
+      >
+        <span aria-hidden="true">◷</span>
+        <span className="escapement__hide-narrow">Bench</span>
       </button>
       <button type="button" className="btn btn--quiet" onClick={onOpenDeck} aria-keyshortcuts="Control+K" title="Search every action, model and conversation">
         <span className="escapement__hide-narrow">Commands</span>

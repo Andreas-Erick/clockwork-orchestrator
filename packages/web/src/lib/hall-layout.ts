@@ -58,6 +58,18 @@ export const HALL_WORKBENCHES: readonly BenchCoord[] = [bench(-1, 3.6), bench(-1
 
 /** Where an agent stands to attend the GPU core: on the floor just in front of the dais. */
 export const CORE_AGENT_SLOT: Vec2 = { x: 0, z: DAIS_FRONT_Z + 0.65 };
+/** Spacing of agents lined up at the dais (escalated steps queue there side by side). */
+export const CORE_SLOT_SPACING = 0.6;
+
+/**
+ * Standing point for the n-th agent at the dais (0 = centre, then 1, -1, 2, -2… as the station's slot
+ * offsets go), on the floor in front of it and never wider than the dais itself.
+ */
+export function coreAgentSlot(slotOffset: number): Vec2 {
+  const maxOffset = Math.floor((DAIS.width / 2 - 0.4) / CORE_SLOT_SPACING);
+  const clamped = Math.max(-maxOffset, Math.min(maxOffset, slotOffset));
+  return { x: CORE_AGENT_SLOT.x + clamped * CORE_SLOT_SPACING, z: CORE_AGENT_SLOT.z };
+}
 
 /**
  * Next point an agent should walk toward on its way to `target`. Agents step out of their
@@ -197,7 +209,7 @@ export const GEAR_CLUSTERS: readonly { readonly x: number; readonly y: number }[
 ];
 
 /** Split-flap status board above the back-lit grille. */
-export const STATUS_BOARD = { width: 6.4, height: 0.38, y: 3.79 } as const;
+export const STATUS_BOARD = { width: 6.4, height: 0.38, y: 3.79, cells: 52 } as const;
 
 /** Floor footprint (half-extents in x/z after rotation) of every free-standing furnishing, for clearance checks. */
 export function furnishingFootprints(): { readonly id: string; readonly x: number; readonly z: number; readonly hx: number; readonly hz: number }[] {

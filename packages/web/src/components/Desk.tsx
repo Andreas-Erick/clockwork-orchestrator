@@ -1,6 +1,7 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type {
+  Certificate,
   ChatAttachment,
   CognitiveEffort,
   Conversation,
@@ -16,17 +17,21 @@ import { estimateLoadMs, isTerminalTask, pickFastModel, pickMainModel } from "@c
 import { ApiError, api, subscribeDownloads, subscribeEngineStatus } from "../api/client.ts";
 import { desktop } from "../desktop-bridge.ts";
 import { formatBytes, formatSeconds, modKey } from "../lib/format.ts";
+import { buildTaskRoles } from "../lib/gear-train.ts";
 import { pullTarget, recommendModel, setupStage, type CatalogRec } from "../lib/onboarding.ts";
+import { certificateView, modelKey } from "../lib/bench-view.ts";
 import { LayoutMode, THEME_LABELS, ThemeId, usePrefs, type AtelierFrameMode } from "../state/prefs.ts";
 import { useTaskView } from "../state/useTaskView.ts";
 import { useThread } from "../state/useThread.ts";
 import { CommandDeck, type Command } from "./CommandDeck.tsx";
 import { EnginesSheet } from "./EnginesSheet.tsx";
+import { GearTrainPicker } from "./GearTrainPicker.tsx";
 import { Escapement } from "./Escapement.tsx";
 import { HistoryDrawer } from "./HistoryDrawer.tsx";
 import { Home } from "./Home.tsx";
 import { IntelRadarSheet } from "./IntelRadarSheet.tsx";
 import { IntelligenceLabSheet } from "./IntelligenceLabSheet.tsx";
+import { RegulatorBenchSheet } from "./RegulatorBenchSheet.tsx";
 import { RunLedger } from "./RunLedger.tsx";
 import { Thread } from "./Thread.tsx";
 import { WorkspacesSheet } from "./WorkspacesSheet.tsx";
@@ -41,6 +46,7 @@ type Overlay =
   | { kind: "engines" }
   | { kind: "workspaces" }
   | { kind: "lab" }
+  | { kind: "bench" }
   | { kind: "intel" };
 
 interface Toast {
@@ -113,6 +119,15 @@ export function Desk() {
       // surfaced when the user opens the workspaces dialog
     }
   }, []);
+  const [certificates, setCertificates] = useState<ReadonlyMap<string, Certificate>>(new Map());
+  const loadCertificates = useCallback(async () => {
+    try {
+      const { certificates: list } = await api.certificates();
+      setCertificates(new Map(list.map((c) => [modelKey(c), c])));
+    } catch {
+      // badges are a hint in the model picker; the Regulator Bench shows the error
+    }
+  }, []);
   const loadRuns = useCallback(async () => {
     try {
       setRuns((await api.tasks()).tasks);
@@ -138,6 +153,7 @@ export function Desk() {
     void loadConversations();
     void loadWorkspaces();
     void loadRuns();
+    void loadCertificates();
     const stopDownloads = subscribeDownloads((list) => {
       setDownloads(list);
       for (const d of list) {
@@ -168,7 +184,7 @@ export function Desk() {
       stopDownloads();
       stopStatus?.();
     };
-  }, [rescan, loadConversations, loadWorkspaces, loadRuns]);
+  }, [rescan, loadConversations, loadWorkspaces, loadRuns, loadCertificates]);
 
   useEffect(() => {
     const url = new URL(window.location.href);
@@ -204,6 +220,7 @@ export function Desk() {
         .flatMap((e) => e.models.filter((m) => !m.isEmbeddingOnly).map((m) => ({ provider: e.id, model: m.id, sizeBytes: m.sizeBytes, info: m }))),
     [engines],
   );
+  const installedRefs = useMemo(() => available.map((a) => ({ provider: a.provider, model: a.model })), [available]);
   const gpuTotalMb = status?.gpu?.totalMb ?? null;
   const mainModel = useMemo(() => pickMainModel(available, gpuTotalMb), [available, gpuTotalMb]);
   const fastModel = useMemo(() => pickFastModel(available), [available]);
@@ -308,7 +325,9 @@ export function Desk() {
     async (goal: string) => {
       if (!selection || !workspaceId) return false;
       try {
-        const { task } = await api.createTask({ goal, workspaceId, provider: selection.provider, model: selection.model });
+        const planner = { provider: selection.provider, model: selection.model };
+        const roles = buildTaskRoles(planner, { worker: prefs.workerModel, escalation: prefs.escalationModel }, installedRefs);
+        const { task } = await api.createTask({ goal, workspaceId, ...planner, ...(roles ? { roles } : {}) });
         setActiveRunId(task.id);
         void loadRuns();
         return true;
@@ -317,7 +336,7 @@ export function Desk() {
         return false;
       }
     },
-    [selection, workspaceId, loadRuns],
+    [selection, workspaceId, loadRuns, prefs.workerModel, prefs.escalationModel, installedRefs],
   );
 
   const newConversation = useCallback(() => {
@@ -390,6 +409,9 @@ export function Desk() {
       } else if (mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === "i") {
         e.preventDefault();
         setOverlay((o) => (o.kind === "intel" ? { kind: "none" } : { kind: "intel" }));
+      } else if (mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === "g") {
+        e.preventDefault();
+        setOverlay((o) => (o.kind === "bench" ? { kind: "none" } : { kind: "bench" }));
       } else if (mod && e.shiftKey && !e.altKey && (e.code === "Digit3" || e.key === "3" || e.key === "#")) {
         e.preventDefault();
         const nextLayout = LAYOUT_CYCLE[(LAYOUT_CYCLE.indexOf(prefs.layout) + 1) % LAYOUT_CYCLE.length] ?? "split";
@@ -475,6 +497,14 @@ export function Desk() {
         run: () => setOverlay({ kind: "intel" }),
       },
       { id: "lab", group: "Actions", title: "Test my model (with vs without Clockwork)…", meta: `${modKey}+Shift+L`, keywords: "benchmark test proof compound raw", run: () => setOverlay({ kind: "lab" }) },
+      {
+        id: "bench",
+        group: "Actions",
+        title: "Regulator Bench: test models on your own questions…",
+        meta: `${modKey}+Shift+G`,
+        keywords: "golden set regression test cases certificate calibration confidence horologist tune prompt",
+        run: () => setOverlay({ kind: "bench" }),
+      },
       { id: "history", group: "Actions", title: "Your chats", keywords: "history conversations old find", meta: `${modKey}+B`, run: () => setOverlay({ kind: "history" }) },
       { id: "engines", group: "Actions", title: "Models & engines (download, start, memory)…", keywords: "ollama lm studio llama vllm settings engines vram catalog", run: () => setOverlay({ kind: "engines" }) },
       { id: "delegate", group: "Actions", title: mode === "chat" ? "Give the AI a task in a folder…" : "Back to chat", meta: `${modKey}+Shift+D`, keywords: "plan run agent", run: () => setMode(mode === "chat" ? "delegate" : "chat") },
@@ -499,6 +529,7 @@ export function Desk() {
         run: () => openCatalog(),
       },
       { id: "workspaces", group: "Actions", title: "Project folders…", keywords: "folders workspaces delegate rag instincts rules mcp tools", run: () => setOverlay({ kind: "workspaces" }) },
+      { id: "task-models", group: "Actions", title: "Use a faster model for task steps…", keywords: "worker escalation gear train roles small large model", run: () => setOverlay({ kind: "workspaces" }) },
       {
         id: "effort",
         group: "Actions",
@@ -510,12 +541,14 @@ export function Desk() {
     for (const a of available) {
       const resident = status?.resident.some((r) => r.provider === a.provider && r.model === a.model);
       const isSelected = selection?.provider === a.provider && selection.model === a.model;
+      const cert = certificateView(certificates.get(modelKey(a)), (iso) => new Date(iso).toLocaleDateString());
       list.push({
         id: `model-${a.provider}-${a.model}`,
         group: "Models",
         title: `${a.model}${mainModel === a && fastModel !== a ? " (main)" : fastModel === a && mainModel !== a ? " (fast)" : ""}`,
         keywords: `model ${a.provider} ${a.info.family ?? ""} ${a.info.parameterSize ?? ""}`,
         meta: isSelected ? "in use" : resident ? "loaded" : a.provider === "ollama" ? `${formatBytes(a.info.sizeBytes)} · ~${formatSeconds(estimateLoadMs(a.info.sizeBytes))} to load` : a.provider,
+        ...(cert.badge ? { badge: { label: cert.badge, title: cert.badgeTitle, tone: cert.tone } } : {}),
         run: () => selectModel(a.provider, a.model),
       });
     }
@@ -529,7 +562,7 @@ export function Desk() {
       list.push({ id: `conv-${c.id}`, group: "Conversations", title: c.title, run: () => setConversationId(c.id) });
     }
     return list;
-  }, [openCatalog, engines, startEngine, available, status?.resident, selection, mainModel, fastModel, mode, runs, prefs.effort, prefs.layout, prefs.theme, conversations, hidden, newConversation, selectModel, setPrefs]);
+  }, [openCatalog, engines, startEngine, available, certificates, status?.resident, selection, mainModel, fastModel, mode, runs, prefs.effort, prefs.layout, prefs.theme, conversations, hidden, newConversation, selectModel, setPrefs]);
 
   const onToggleAtelierAutoFollow = useCallback((atelierAutoFollow: boolean) => setPrefs({ atelierAutoFollow }), [setPrefs]);
   const onAtelierFrameModeChange = useCallback((atelierFrameMode: AtelierFrameMode) => setPrefs({ atelierFrameMode }), [setPrefs]);
@@ -558,6 +591,7 @@ export function Desk() {
         onOpenHistory={() => setOverlay({ kind: "history" })}
         onOpenLab={() => setOverlay({ kind: "lab" })}
         onOpenIntel={() => setOverlay({ kind: "intel" })}
+        onOpenBench={() => setOverlay({ kind: "bench" })}
         onOpenWorkspaces={() => setOverlay({ kind: "workspaces" })}
         onOpenTasks={openTasks}
         liveTaskCount={runs.filter((r) => !isTerminalTask(r.state)).length}
@@ -576,6 +610,7 @@ export function Desk() {
       >
         {prefs.layout !== "atelier" ? (
           <Thread
+            stepModel={prefs.workerModel?.model ?? null}
             thread={thread}
             status={status}
             selectionLabel={selection ? `${selection.model}` : null}
@@ -644,6 +679,7 @@ export function Desk() {
             onUpdateView={observedTaskId === activeRunId ? setSharedTaskView : undefined}
             onClose={() => (setActiveRunId(null), void loadRuns())}
             onSwitchTask={(nextId) => (setActiveRunId(nextId), void loadRuns())}
+            onToast={(message) => setToast({ id: Date.now(), message })}
           />
         ) : null}
         {prefs.layout !== "desk" ? (
@@ -717,11 +753,33 @@ export function Desk() {
         onSelect={(p, m) => selectModel(p, m)}
       />
 
-      <WorkspacesSheet open={overlay.kind === "workspaces"} workspaces={workspaces} onClose={close} onChanged={() => void loadWorkspaces()} />
+      <WorkspacesSheet
+        open={overlay.kind === "workspaces"}
+        workspaces={workspaces}
+        onClose={close}
+        onChanged={() => void loadWorkspaces()}
+        taskModels={
+          <GearTrainPicker
+            installed={installedRefs}
+            planner={selection ? { provider: selection.provider, model: selection.model } : null}
+            worker={prefs.workerModel}
+            escalation={prefs.escalationModel}
+            onChange={setPrefs}
+          />
+        }
+      />
 
       <IntelligenceLabSheet
         open={overlay.kind === "lab"}
         selection={selection ? { provider: selection.provider, model: selection.model } : null}
+        onClose={close}
+      />
+
+      <RegulatorBenchSheet
+        open={overlay.kind === "bench"}
+        models={installedRefs}
+        selection={selection ? { provider: selection.provider, model: selection.model } : null}
+        onCertificatesChanged={() => void loadCertificates()}
         onClose={close}
       />
 
