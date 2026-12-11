@@ -185,6 +185,78 @@ export const MIGRATIONS: readonly { version: number; sql: string }[] = [
       ALTER TABLE workspaces ADD COLUMN sensitive INTEGER NOT NULL DEFAULT 0;
     `,
   },
+  {
+    // Assay Marks: the pinned fingerprint of each MCP server; pending_json holds a changed mark awaiting review.
+    version: 6,
+    sql: `
+      CREATE TABLE mcp_marks (
+        server_id TEXT PRIMARY KEY REFERENCES mcp_servers(id) ON DELETE CASCADE,
+        launch_hash TEXT NOT NULL,
+        tools_hash TEXT NOT NULL,
+        tools_json TEXT NOT NULL,
+        pinned_at TEXT NOT NULL,
+        checked_at TEXT NOT NULL,
+        pending_json TEXT
+      );
+    `,
+  },
+  {
+    // Movement Profile overrides, the golden-set Regression Bench and the Regulator's calibration samples.
+    version: 7,
+    sql: `
+      CREATE TABLE profile_overrides (
+        model TEXT PRIMARY KEY,
+        override_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE golden_cases (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        role TEXT NOT NULL CHECK (role IN ('chat', 'planner', 'report')),
+        input_json TEXT NOT NULL,
+        assertions_json TEXT NOT NULL,
+        source TEXT NOT NULL CHECK (source IN ('builtin', 'pinned_chat', 'pinned_task', 'user')),
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE golden_runs (
+        id TEXT PRIMARY KEY,
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        quantization TEXT,
+        profile TEXT NOT NULL,
+        engine_version TEXT,
+        purpose TEXT NOT NULL CHECK (purpose IN ('bench', 'optimizer')),
+        passed INTEGER NOT NULL,
+        total INTEGER NOT NULL,
+        results_json TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        finished_at TEXT NOT NULL
+      );
+      CREATE INDEX golden_runs_model ON golden_runs(provider, model, finished_at DESC);
+      CREATE TABLE calibration_samples (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        confidence REAL NOT NULL CHECK (confidence >= 0 AND confidence <= 1),
+        passed INTEGER NOT NULL CHECK (passed IN (0, 1)),
+        source TEXT NOT NULL CHECK (source IN ('bench', 'task')),
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX calibration_model ON calibration_samples(provider, model, id DESC);
+    `,
+  },
+  {
+    // Gear Train roles and per-step escalation, dependencies and confidence.
+    version: 8,
+    sql: `
+      ALTER TABLE tasks ADD COLUMN roles_json TEXT;
+      ALTER TABLE subtasks ADD COLUMN depends_on_json TEXT;
+      ALTER TABLE subtasks ADD COLUMN model TEXT;
+      ALTER TABLE subtasks ADD COLUMN escalated INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE subtasks ADD COLUMN escalation_reason TEXT;
+      ALTER TABLE subtasks ADD COLUMN confidence REAL;
+    `,
+  },
 ];
 
 export interface MessagePatch {

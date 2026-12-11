@@ -3,7 +3,10 @@ import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import {
   AcceptanceCheck,
+  McpMarkDiff,
   McpServerConfig,
+  McpServerMark,
+  ModelRoles,
   Plan,
   Subtask,
   Task,
@@ -19,8 +22,18 @@ import {
   type ToolCallId,
   type WorkspaceId,
 } from "@co/core";
+import { McpToolDigest, diffMcpMark, type McpMarkRecorder } from "./mcp-mark.ts";
 
 type Row = Record<string, unknown>;
+
+/**
+ * Turns a planned step's 1-based "dependsOn" into 0-based indexes of EARLIER steps. A step without the field
+ * waits for every earlier step, which is the safe default; references to itself or later steps are dropped.
+ */
+export function resolveDependsOn(dependsOn: readonly number[] | undefined, index: number): number[] {
+  if (dependsOn === undefined) return Array.from({ length: index }, (_, i) => i);
+  return [...new Set(dependsOn.map((n) => n - 1).filter((i) => i >= 0 && i < index))].sort((a, b) => a - b);
+}
 
 function parseJson<S extends z.ZodType>(schema: S, raw: unknown, fallback: z.output<S>): z.output<S> {
   if (typeof raw !== "string") return fallback;
@@ -53,6 +66,32 @@ const rowToInstinct = (r: Row): WorkspaceInstinct =>
     createdAt: r["created_at"],
   });
 
+/** A changed mark awaiting review, as stored: the observed tool digests ride along so accepting can pin them. */
+const PendingMark = z.strictObject({
+  launchHash: z.string(),
+  toolsHash: z.string().nullable(),
+  tools: z.array(McpToolDigest).nullable(),
+  diff: McpMarkDiff,
+  seenAt: z.string(),
+});
+
+const MCP_SERVER_SELECT = `SELECT s.*, m.launch_hash AS mark_launch_hash, m.tools_hash AS mark_tools_hash, m.pinned_at AS mark_pinned_at,
+  m.checked_at AS mark_checked_at, m.pending_json AS mark_pending_json
+  FROM mcp_servers s LEFT JOIN mcp_marks m ON m.server_id = s.id`;
+
+function rowToMcpMark(r: Row): McpServerMark | null {
+  if (typeof r["mark_launch_hash"] !== "string") return null;
+  const pending = parseJson(PendingMark.nullable(), r["mark_pending_json"], null);
+  return McpServerMark.parse({
+    state: pending ? "changed" : "pinned",
+    launchHash: r["mark_launch_hash"],
+    toolsHash: r["mark_tools_hash"],
+    pinnedAt: r["mark_pinned_at"],
+    checkedAt: r["mark_checked_at"],
+    pending: pending ? { launchHash: pending.launchHash, toolsHash: pending.toolsHash, diff: pending.diff, seenAt: pending.seenAt } : null,
+  });
+}
+
 const rowToMcpServer = (r: Row): McpServerConfig =>
   McpServerConfig.parse({
     id: r["id"],
@@ -63,6 +102,7 @@ const rowToMcpServer = (r: Row): McpServerConfig =>
     url: (r["url"] as string | null) ?? null,
     enabled: r["enabled"] === 1,
     createdAt: r["created_at"],
+    mark: rowToMcpMark(r),
   });
 
 const rowToTask = (r: Row): Task =>
@@ -72,6 +112,7 @@ const rowToTask = (r: Row): Task =>
     workspaceId: r["workspace_id"],
     provider: r["provider"],
     model: r["model"],
+    roles: parseJson(ModelRoles.nullable(), r["roles_json"], null),
     state: r["state"],
     plan: parseJson(Plan.nullable(), r["plan_json"], null),
     summary: r["summary"] ?? null,
@@ -89,7 +130,12 @@ const rowToSubtask = (r: Row): Subtask =>
     goal: r["goal"],
     tools: parseJson(z.array(z.string()), r["tools_json"], []),
     check: parseJson(AcceptanceCheck, r["check_json"], { kind: "none" }),
+    dependsOn: parseJson(z.array(z.number().int().nonnegative()), r["depends_on_json"], []),
     state: r["state"],
+    model: (r["model"] as string | null | undefined) ?? null,
+    escalated: r["escalated"] === 1,
+    escalationReason: (r["escalation_reason"] as string | null | undefined) ?? null,
+    confidence: typeof r["confidence"] === "number" ? r["confidence"] : null,
     iterations: r["iterations"],
     tokensUsed: r["tokens_used"],
     attempts: r["attempts"],
@@ -117,7 +163,9 @@ const rowToToolCall = (r: Row): ToolCallRecord =>
   });
 
 type TaskPatch = Partial<Pick<Task, "state" | "plan" | "summary" | "error" | "stage">>;
-type SubtaskPatch = Partial<Pick<Subtask, "state" | "iterations" | "tokensUsed" | "attempts" | "summary" | "error" | "startedAt" | "finishedAt">>;
+type SubtaskPatch = Partial<
+  Pick<Subtask, "state" | "iterations" | "tokensUsed" | "attempts" | "summary" | "error" | "startedAt" | "finishedAt" | "model" | "escalated" | "escalationReason" | "confidence">
+>;
 type ToolCallPatch = Partial<Pick<ToolCallRecord, "status" | "args" | "preview" | "output" | "denyReason" | "decidedAt" | "editedByUser">>;
 
 const TASK_COLS: Record<keyof TaskPatch, string> = { state: "state", plan: "plan_json", summary: "summary", error: "error", stage: "stage" };
@@ -130,6 +178,10 @@ const SUBTASK_COLS: Record<keyof SubtaskPatch, string> = {
   error: "error",
   startedAt: "started_at",
   finishedAt: "finished_at",
+  model: "model",
+  escalated: "escalated",
+  escalationReason: "escalation_reason",
+  confidence: "confidence",
 };
 const TOOLCALL_COLS: Record<keyof ToolCallPatch, string> = {
   status: "status",
@@ -170,7 +222,7 @@ export interface FileSnapshot {
   readonly beforeContent: Uint8Array | null;
 }
 
-export interface TaskStore {
+export interface TaskStore extends McpMarkRecorder {
   listWorkspaces(): Workspace[];
   getWorkspace(id: WorkspaceId): Workspace | undefined;
   createWorkspace(input: { name: string; path: string; readOnly: boolean; sensitive?: boolean }): Workspace;
@@ -183,7 +235,12 @@ export interface TaskStore {
   listMcpServers(): McpServerConfig[];
   addMcpServer(input: { name: string; transport: "stdio" | "http"; command?: string | undefined; args?: readonly string[] | undefined; url?: string | undefined }): McpServerConfig;
   deleteMcpServer(id: string): boolean;
-  createTask(input: { goal: string; workspaceId: WorkspaceId; provider: Task["provider"]; model: string }): Task;
+  /**
+   * Pins the reviewed pending mark. "stale" when the pending mark is no longer the one the user saw (or there is none);
+   * undefined when the server doesn't exist.
+   */
+  acceptMcpMark(serverId: string, reviewed: { launchHash: string; toolsHash: string | null }): McpServerConfig | "stale" | undefined;
+  createTask(input: { goal: string; workspaceId: WorkspaceId; provider: Task["provider"]; model: string; roles?: ModelRoles | undefined }): Task;
   getTask(id: TaskId): Task | undefined;
   listTasks(limit: number): TaskSummary[];
   updateTask(id: TaskId, patch: TaskPatch): Task;
@@ -268,7 +325,7 @@ export function openTaskStore(db: DatabaseSync, now: () => Date = () => new Date
         .map((s) => s.instinct);
     },
 
-    listMcpServers: () => all("SELECT * FROM mcp_servers ORDER BY name COLLATE NOCASE").map(rowToMcpServer),
+    listMcpServers: () => all(`${MCP_SERVER_SELECT} ORDER BY s.name COLLATE NOCASE`).map(rowToMcpServer),
 
     addMcpServer(input) {
       const id = randomUUID();
@@ -281,16 +338,62 @@ export function openTaskStore(db: DatabaseSync, now: () => Date = () => new Date
         input.url?.trim() || null,
         ts(),
       );
-      return rowToMcpServer(one("SELECT * FROM mcp_servers WHERE id = ?", id)!);
+      return rowToMcpServer(one(`${MCP_SERVER_SELECT} WHERE s.id = ?`, id)!);
     },
 
     deleteMcpServer: (id) => Number(db.prepare("DELETE FROM mcp_servers WHERE id = ?").run(id).changes) > 0,
 
+    recordMcpObservation(serverId, observed) {
+      const t = ts();
+      const row = one("SELECT * FROM mcp_marks WHERE server_id = ?", serverId);
+      if (!row) {
+        // Trust on first use: the first successful check pins the mark.
+        if (observed.toolsHash === null || observed.tools === null) throw new Error("An MCP server's first mark needs its tool list.");
+        db.prepare(
+          "INSERT INTO mcp_marks (server_id, launch_hash, tools_hash, tools_json, pinned_at, checked_at, pending_json) VALUES (?, ?, ?, ?, ?, ?, NULL)",
+        ).run(serverId, observed.launchHash, observed.toolsHash, JSON.stringify(observed.tools), t, t);
+      } else {
+        const diff = diffMcpMark(
+          {
+            launchHash: String(row["launch_hash"]),
+            toolsHash: String(row["tools_hash"]),
+            tools: parseJson(z.array(McpToolDigest), row["tools_json"], []),
+          },
+          observed,
+        );
+        const pending = diff
+          ? JSON.stringify({ launchHash: observed.launchHash, toolsHash: observed.toolsHash, tools: observed.tools, diff, seenAt: t })
+          : null;
+        db.prepare("UPDATE mcp_marks SET checked_at = ?, pending_json = ? WHERE server_id = ?").run(t, pending, serverId);
+      }
+      const mark = rowToMcpMark(one(`${MCP_SERVER_SELECT} WHERE s.id = ?`, serverId) ?? {});
+      if (!mark) throw new Error(`MCP server ${serverId} has no mark after recording.`);
+      return mark;
+    },
+
+    acceptMcpMark(serverId, reviewed) {
+      const server = one("SELECT id FROM mcp_servers WHERE id = ?", serverId);
+      if (!server) return undefined;
+      const row = one("SELECT * FROM mcp_marks WHERE server_id = ?", serverId);
+      const pending = row ? parseJson(PendingMark.nullable(), row["pending_json"], null) : null;
+      if (!row || !pending || pending.launchHash !== reviewed.launchHash || pending.toolsHash !== reviewed.toolsHash) return "stale";
+      const t = ts();
+      if (pending.toolsHash !== null && pending.tools !== null) {
+        db.prepare(
+          "UPDATE mcp_marks SET launch_hash = ?, tools_hash = ?, tools_json = ?, pinned_at = ?, pending_json = NULL WHERE server_id = ?",
+        ).run(pending.launchHash, pending.toolsHash, JSON.stringify(pending.tools), t, serverId);
+      } else {
+        // The launch changed and the server was not started: pin the new launch; the next check compares its tools.
+        db.prepare("UPDATE mcp_marks SET launch_hash = ?, pinned_at = ?, pending_json = NULL WHERE server_id = ?").run(pending.launchHash, t, serverId);
+      }
+      return rowToMcpServer(one(`${MCP_SERVER_SELECT} WHERE s.id = ?`, serverId)!);
+    },
+
     createTask(input) {
       const id = randomUUID();
       const t = ts();
-      db.prepare("INSERT INTO tasks (id, goal, workspace_id, provider, model, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'draft', ?, ?)").run(
-        id, input.goal, input.workspaceId, input.provider, input.model, t, t,
+      db.prepare("INSERT INTO tasks (id, goal, workspace_id, provider, model, roles_json, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?)").run(
+        id, input.goal, input.workspaceId, input.provider, input.model, input.roles ? JSON.stringify(input.roles) : null, t, t,
       );
       return rowToTask(one("SELECT * FROM tasks WHERE id = ?", id)!);
     },
@@ -316,8 +419,12 @@ export function openTaskStore(db: DatabaseSync, now: () => Date = () => new Date
       db.exec("BEGIN IMMEDIATE");
       try {
         db.prepare("DELETE FROM subtasks WHERE task_id = ?").run(taskId);
-        const insert = db.prepare("INSERT INTO subtasks (id, task_id, idx, goal, tools_json, check_json, state) VALUES (?, ?, ?, ?, ?, ?, 'queued')");
-        planned.forEach((p, i) => insert.run(randomUUID(), taskId, i, p.goal, JSON.stringify(p.tools), JSON.stringify(p.check)));
+        const insert = db.prepare(
+          "INSERT INTO subtasks (id, task_id, idx, goal, tools_json, check_json, depends_on_json, state) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued')",
+        );
+        planned.forEach((p, i) =>
+          insert.run(randomUUID(), taskId, i, p.goal, JSON.stringify(p.tools), JSON.stringify(p.check), JSON.stringify(resolveDependsOn(p.dependsOn, i))),
+        );
         db.exec("COMMIT");
       } catch (err) {
         db.exec("ROLLBACK");
@@ -386,7 +493,7 @@ export function openTaskStore(db: DatabaseSync, now: () => Date = () => new Date
     recoverInterrupted() {
       const reason = "Interrupted: the server stopped while this was running.";
       db.prepare("UPDATE tool_calls SET status = 'denied', deny_reason = ? WHERE status IN ('pending_approval', 'running', 'approved')").run(reason);
-      db.prepare("UPDATE subtasks SET state = 'failed', error = ? WHERE state IN ('running', 'blocked_on_approval')").run(reason);
+      db.prepare("UPDATE subtasks SET state = 'failed', error = ? WHERE state IN ('running', 'blocked_on_approval', 'deferred')").run(reason);
       return Number(
         db.prepare("UPDATE tasks SET state = 'failed', error = ?, stage = NULL, updated_at = ? WHERE state IN ('planning', 'running', 'awaiting_tool_approval', 'verifying')").run(reason, ts()).changes,
       );

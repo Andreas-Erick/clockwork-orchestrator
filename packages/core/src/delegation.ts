@@ -36,6 +36,8 @@ export const PlannedSubtask = z.strictObject({
   goal: z.string().trim().min(3).max(600),
   tools: z.array(z.string().max(64)).max(MAX_TOOLS_PER_SUBTASK),
   check: AcceptanceCheck,
+  /** 1-based numbers of earlier steps this one needs. Omitted means "every earlier step". */
+  dependsOn: z.array(z.number().int().min(1).max(MAX_SUBTASKS)).max(MAX_SUBTASKS).optional(),
 });
 export type PlannedSubtask = z.infer<typeof PlannedSubtask>;
 
@@ -113,6 +115,32 @@ export const WorkspaceInstinct = z.strictObject({
 });
 export type WorkspaceInstinct = z.infer<typeof WorkspaceInstinct>;
 
+/** What differs between a server's pinned Assay Mark and what it presented on a later check. */
+export const McpMarkDiff = z.strictObject({
+  launchChanged: z.boolean(),
+  added: z.array(z.string()),
+  removed: z.array(z.string()),
+  changed: z.array(z.string()),
+});
+export type McpMarkDiff = z.infer<typeof McpMarkDiff>;
+
+/**
+ * Assay Mark: the fingerprint pinned on a server's first successful check (sha256 of how it is launched, and of its
+ * sorted tool list). A later check that differs quarantines the server's tools until the user accepts the new mark.
+ */
+export const McpServerMark = z.strictObject({
+  state: z.enum(["pinned", "changed"]),
+  launchHash: z.string(),
+  toolsHash: z.string(),
+  pinnedAt: z.string(),
+  checkedAt: z.string(),
+  /** Set while state is "changed": the observed mark awaiting review. `toolsHash` is null when the launch changed (not started). */
+  pending: z
+    .strictObject({ launchHash: z.string(), toolsHash: z.string().nullable(), diff: McpMarkDiff, seenAt: z.string() })
+    .nullable(),
+});
+export type McpServerMark = z.infer<typeof McpServerMark>;
+
 /** Pluggable MCP server definition (stdio or Streamable HTTP, research G12). */
 export const McpServerConfig = z.strictObject({
   id: z.string().uuid(),
@@ -123,6 +151,8 @@ export const McpServerConfig = z.strictObject({
   url: z.string().max(400).nullable(),
   enabled: z.boolean(),
   createdAt: z.string(),
+  /** Null until the server's first successful check. */
+  mark: McpServerMark.nullable(),
 });
 export type McpServerConfig = z.infer<typeof McpServerConfig>;
 
@@ -136,12 +166,28 @@ export const McpToolInfo = z.strictObject({
 });
 export type McpToolInfo = z.infer<typeof McpToolInfo>;
 
+/** One engine + model pair. */
+export const ModelRef = z.strictObject({ provider: ProviderId, model: z.string().min(1).max(200) });
+export type ModelRef = z.infer<typeof ModelRef>;
+
+/**
+ * Gear Train roles (research 2.1). The task's own provider/model is the planner. Steps run on the worker
+ * (fast, small); steps that fail their check twice, report blocked, loop or hit the iteration cap are queued
+ * and run together on the escalation model, so the large model is loaded once rather than once per step.
+ */
+export const ModelRoles = z.strictObject({
+  worker: ModelRef.optional(),
+  escalation: ModelRef.optional(),
+});
+export type ModelRoles = z.infer<typeof ModelRoles>;
+
 export const Task = z.strictObject({
   id: TaskId,
   goal: z.string(),
   workspaceId: WorkspaceId,
   provider: ProviderId,
   model: z.string(),
+  roles: ModelRoles.nullable().default(null),
   state: TaskStateSchema,
   plan: Plan.nullable(),
   summary: z.string().nullable(),
@@ -159,7 +205,15 @@ export const Subtask = z.strictObject({
   goal: z.string(),
   tools: z.array(z.string()),
   check: AcceptanceCheck,
+  /** 0-based indexes of the steps this one waits for. */
+  dependsOn: z.array(z.number().int().nonnegative()).default([]),
   state: SubtaskStateSchema,
+  /** The model that ran (or is running) this step. */
+  model: z.string().nullable().default(null),
+  escalated: z.boolean().default(false),
+  escalationReason: z.string().nullable().default(null),
+  /** The worker's confidence in its report, exp(mean token log-probability), when the engine returned logprobs. */
+  confidence: z.number().min(0).max(1).nullable().default(null),
   iterations: z.number().int().nonnegative(),
   tokensUsed: z.number().int().nonnegative(),
   attempts: z.number().int().nonnegative(),
@@ -224,6 +278,7 @@ export const CreateTaskBody = z.strictObject({
   workspaceId: WorkspaceId,
   provider: ProviderId,
   model: z.string().min(1).max(200),
+  roles: ModelRoles.optional(),
 });
 export const EditPlanBody = z.strictObject({ plan: Plan });
 export const DecideToolCallBody = z.discriminatedUnion("decision", [
@@ -258,6 +313,12 @@ export const CreateMcpServerBody = z.strictObject({
   command: z.string().trim().max(400).optional(),
   args: z.array(z.string().max(400)).max(30).optional(),
   url: z.string().trim().url().max(400).optional(),
+});
+
+/** Accepting a changed mark names the exact pending mark the user reviewed, so a further change can't ride along. */
+export const AcceptMcpMarkBody = z.strictObject({
+  launchHash: z.string().regex(/^[0-9a-f]{64}$/),
+  toolsHash: z.string().regex(/^[0-9a-f]{64}$/).nullable(),
 });
 
 export const TaskSummary = Task.pick({ id: true, goal: true, state: true, updatedAt: true });

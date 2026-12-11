@@ -46,6 +46,8 @@ export interface EnginesService {
   /** Applies Windows 11 BelowNormal / P-core affinity shield to active runner processes. */
   applyCoTenancyShield(signal: AbortSignal): Promise<CoTenancyShieldResult>;
   lastScan(): ProviderStatus[];
+  /** The most recent GPU reading, or null before the first poll or without a GPU. */
+  lastGpu(): GpuStatus | null;
   modelInfo(provider: ProviderId, model: string): ModelInfo | undefined;
   defaultNumCtx(provider: ProviderId, model: string): number;
   /** Estimated ms to load `model`, or 0 when it is already resident or the backend manages loading itself. */
@@ -301,6 +303,7 @@ export function createEnginesService(deps: {
     },
 
     lastScan: () => scan,
+    lastGpu: () => lastGpu,
 
     modelInfo(provider, model) {
       return scan.find((s) => s.id === provider)?.models.find((m) => m.id === model);

@@ -17,9 +17,11 @@ export const TASK_TRANSITIONS = {
 export type TaskState = keyof typeof TASK_TRANSITIONS;
 
 export const SUBTASK_TRANSITIONS = {
-  queued: ["running", "cancelled"],
-  running: ["blocked_on_approval", "succeeded", "failed", "cancelled", "timed_out"],
+  queued: ["running", "deferred", "cancelled"],
+  running: ["blocked_on_approval", "succeeded", "failed", "deferred", "cancelled", "timed_out"],
   blocked_on_approval: ["running", "failed", "cancelled", "timed_out"],
+  /** Handed to the escalation model (Gear Train), or waiting on a step that was. */
+  deferred: ["running", "failed", "cancelled"],
   succeeded: [],
   failed: [],
   cancelled: [],

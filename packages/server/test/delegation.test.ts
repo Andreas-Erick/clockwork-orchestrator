@@ -166,7 +166,18 @@ describe("delegation: limits and failure paths", () => {
   });
 
   it.each([
-    { name: "a worker that never stops calling tools", worker: () => toolCall("fs_list", { path: "." }), report: undefined, error: /reached 8 tool iterations/, iterations: 8 },
+    {
+      name: "a worker that never stops calling tools",
+      // Different arguments each time, so it is busy rather than stuck.
+      worker: (() => {
+        let n = 0;
+        return () => toolCall("fs_list", { path: "./".repeat(n++) + "." });
+      })(),
+      report: undefined,
+      error: /reached 8 tool iterations/,
+      iterations: 8,
+    },
+    { name: "a worker stuck repeating the same call", worker: () => toolCall("fs_list", { path: "." }), report: undefined, error: /is stuck: it repeated fs_list with the same arguments 3 times/, iterations: 3 },
     { name: "a worker that exceeds the token budget", worker: () => toolCall("fs_list", { path: "." }, 20_001), report: undefined, error: /20,000-token budget/ },
     { name: "a step the model reports as blocked", worker: () => text("I can't."), report: { outcome: "blocked" as const, summary: "No access" }, error: /is blocked: No access/ },
   ] as { name: string; worker: () => unknown[]; report: Script["report"]; error: RegExp; iterations?: number }[])("fails the run on $name", async ({ worker, report, error, iterations }) => {
