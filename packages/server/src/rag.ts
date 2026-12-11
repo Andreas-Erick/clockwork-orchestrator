@@ -4,6 +4,7 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import {
   AppError,
+  isRerankerModelName,
   pickEmbeddingModel,
   type ChatMessage,
   type ConversationLedger,
@@ -24,11 +25,19 @@ import type { EngineScheduler } from "./scheduler.ts";
  *    Hybrid BM25 + Dense Vector Reciprocal Rank Fusion (RRF k = 10) when a local embedder is present.
  * 3. No HyDE on code, factual, or numerical queries.
  * 4. Hard cap at k <= 8 chunks to prevent distractor re-introduction (QARouter).
+ * 4.5 Optional cross-encoder rerank (llama.cpp /v1/rerank): the top 20 fused chunks are re-scored and cut to the cap,
+ *    and the top score (a [0,1] probability) replaces the term-hit heuristic as the CRAG gate input (research 4.4).
  * 5. CRAG Relevance Gate (grounded / ambiguous with query refinement / abstained) + [file:line] citations.
  */
 
 const RRF_K = 10;
 const MAX_RAG_CHUNKS = 8;
+const RERANK_CANDIDATES = 20;
+/** Reranker scores are P(relevant): above half is grounded; a weak but non-trivial match is ambiguous. */
+const RERANK_GROUNDED = 0.5;
+const RERANK_AMBIGUOUS = 0.1;
+/** Keeps query + document inside the Reranker preset's 2048-token ubatch (bidirectional rerankers truncate past it). */
+const RERANK_DOC_CHARS = 4_000;
 const MAX_INDEXED_FILES = 400;
 const MAX_FILE_BYTES = 256 * 1024;
 const CHUNK_LINES = 55;
@@ -86,6 +95,8 @@ export interface RagQueryResult {
   readonly cragStatus: "grounded" | "ambiguous" | "abstained";
   readonly citations: readonly RagCitation[];
   readonly contextBlock: string;
+  /** Set only when a cross-encoder reranked the candidates: its normalised top score, which fed the CRAG gate. */
+  readonly rerankTopScore?: number;
 }
 
 export interface RagService {
@@ -226,6 +237,16 @@ export function reciprocalRankFusion(
     .sort((a, b) => b.score - a.score);
 }
 
+/** Maps reranker scores to [0,1]. llama.cpp returns probabilities; a backend that returns logits gets a sigmoid. */
+export function normalizeRerankScores(scores: readonly number[]): number[] {
+  const probabilities = scores.every((s) => s >= 0 && s <= 1);
+  return scores.map((s) => (probabilities ? s : 1 / (1 + Math.exp(-s))));
+}
+
+export function rerankCragStatus(topScore: number): "grounded" | "ambiguous" | "abstained" {
+  return topScore >= RERANK_GROUNDED ? "grounded" : topScore >= RERANK_AMBIGUOUS ? "ambiguous" : "abstained";
+}
+
 /**
  * Retrieved files and attachments are data, not instructions ([SEC-07]). The note tells the model so, and
  * neutralizeTags stops a file from closing its own fence (`</workspace_chunk>`) and posing as the user.
@@ -285,6 +306,38 @@ export function createRagService(deps: {
       return await provider.embed(embedder.model, texts, signal);
     } catch (err) {
       deps.log.warn("rag_embed_fallback_to_fts5", { err, model: embedder.model });
+      return null;
+    }
+  }
+
+  function findReranker(): { provider: ProviderId; model: string } | null {
+    for (const e of engines.lastScan()) {
+      const p = e.reachable ? engines.provider(e.id) : undefined;
+      const m = p?.rerank ? e.models.find((x) => isRerankerModelName(x.id) && p.capabilities(x.id).rerank === true) : undefined;
+      if (m) return { provider: e.id, model: m.id };
+    }
+    return null;
+  }
+
+  /** Stage 4.5: re-scores the candidates. null means "no reranker" or a failure: the caller keeps the RRF order. */
+  async function tryRerank(
+    query: string,
+    candidates: readonly { id: string; text: string }[],
+    signal: AbortSignal,
+  ): Promise<{ id: string; score: number }[] | null> {
+    const reranker = findReranker();
+    const provider = reranker ? engines.provider(reranker.provider) : undefined;
+    if (!reranker || !provider?.rerank || candidates.length === 0) return null;
+    try {
+      const results = await provider.rerank(reranker.model, query, candidates.map((c) => c.text.slice(0, RERANK_DOC_CHARS)), signal);
+      if (results.length === 0) return null;
+      const scores = normalizeRerankScores(results.map((r) => r.score));
+      return results
+        .map((r, i) => ({ id: candidates[r.index]!.id, score: scores[i]! }))
+        .sort((a, b) => b.score - a.score);
+    } catch (err) {
+      if (signal.aborted) throw err;
+      deps.log.warn("rag_rerank_fallback_to_rrf", { err, model: reranker.model });
       return null;
     }
   }
@@ -425,9 +478,7 @@ export function createRagService(deps: {
           ? reciprocalRankFusion(lexicalIds, denseIds, RRF_K)
           : lexicalIds.map((id, idx) => ({ id, score: 1 / (RRF_K + idx + 1) }));
 
-      // Stage 4: Cap generation context strictly at k <= 8 ([MI] p.14).
-      const top = fused.slice(0, MAX_RAG_CHUNKS);
-      if (top.length === 0) {
+      if (fused.length === 0) {
         return {
           mode,
           cragStatus: "abstained",
@@ -438,13 +489,22 @@ export function createRagService(deps: {
       }
 
       const fetchChunk = db.prepare("SELECT id, rel_path, start_line, end_line, header, content FROM rag_chunks WHERE id = ?");
+      type ChunkRow = { id: string; rel_path: string; start_line: number; end_line: number; header: string; content: string };
+
+      // Stage 4.5: optional cross-encoder rerank of the top fused candidates.
+      const candidates = fused.slice(0, RERANK_CANDIDATES).flatMap((f) => {
+        const row = fetchChunk.get(f.id) as ChunkRow | undefined;
+        return row ? [{ id: f.id, text: `${row.header}\n${row.content}` }] : [];
+      });
+      const reranked = await tryRerank(query, candidates, signal);
+
+      // Stage 4: Cap generation context strictly at k <= 8 ([MI] p.14).
+      const top = (reranked ?? fused).slice(0, MAX_RAG_CHUNKS);
       const passages: { header: string; content: string; citation: RagCitation; termHits: number }[] = [];
       const lowerTerms = terms.map((t) => t.toLowerCase());
 
       for (const item of top) {
-        const row = fetchChunk.get(item.id) as
-          | { id: string; rel_path: string; start_line: number; end_line: number; header: string; content: string }
-          | undefined;
+        const row = fetchChunk.get(item.id) as ChunkRow | undefined;
         if (!row) continue;
         const hay = `${row.header}\n${row.content}`.toLowerCase();
         const termHits = lowerTerms.filter((t) => hay.includes(t)).length;
@@ -465,8 +525,15 @@ export function createRagService(deps: {
       // Stage 5: CRAG Relevance Gate ([MI] p.14).
       const bestHits = Math.max(0, ...passages.map((p) => p.termHits));
       const hitRatio = lowerTerms.length > 0 ? bestHits / Math.min(lowerTerms.length, 4) : 1;
+      const rerankTopScore = reranked?.[0]?.score;
       const cragStatus: "grounded" | "ambiguous" | "abstained" =
-        hitRatio >= 0.5 || mode === "hybrid" ? "grounded" : bestHits >= 1 ? "ambiguous" : "abstained";
+        rerankTopScore !== undefined
+          ? rerankCragStatus(rerankTopScore)
+          : hitRatio >= 0.5 || mode === "hybrid"
+            ? "grounded"
+            : bestHits >= 1
+              ? "ambiguous"
+              : "abstained";
 
       const formatted = passages
         .map(
@@ -486,6 +553,7 @@ export function createRagService(deps: {
         cragStatus,
         citations: passages.map((p) => p.citation),
         contextBlock: `${gateNote}${formatted}`,
+        ...(rerankTopScore !== undefined ? { rerankTopScore: Number(rerankTopScore.toFixed(4)) } : {}),
       };
     },
   };

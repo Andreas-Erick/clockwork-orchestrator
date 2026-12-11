@@ -9,6 +9,7 @@ import {
   sanitizePromptForThinkingModel,
   shouldForceWaitBudget,
   type ChatMessage,
+  type ChatRequest,
   type ChatStreamEvent,
   type CognitiveEffort,
   type ConversationId,
@@ -21,6 +22,7 @@ import {
 } from "@co/core";
 import type { EnginesService } from "./engines.ts";
 import type { Logger } from "./log.ts";
+import type { ProfileRegistry } from "./profiles.ts";
 import { PAL_TOOLS, executePalCall, verifyFencedCodeBlocks } from "./pal.ts";
 import {
   UNTRUSTED_CONTEXT_NOTE,
@@ -32,6 +34,17 @@ import {
 } from "./rag.ts";
 import type { EngineScheduler } from "./scheduler.ts";
 import type { Store } from "./store.ts";
+import {
+  emptyUsageTotals,
+  messagesContent,
+  noopTracer,
+  spanErrorFrom,
+  startToolSpan,
+  startWorkflowSpan,
+  traceInference,
+  usageAttributes,
+  type Tracer,
+} from "./telemetry.ts";
 
 const KEEP_ALIVE = "15m";
 /** Wall-clock cap for one reply (research 4.4: per-call timeouts). */
@@ -39,7 +52,6 @@ const REPLY_TIMEOUT_MS = 10 * 60_000;
 const CHARS_PER_TOKEN = 3.5;
 const PERSIST_EVERY_MS = 1_000;
 /** Sampling from [MI] p.12. */
-const MIN_P = 0.1;
 const MAX_PAL_ROUNDS = 3;
 
 const SYSTEM_PROMPT =
@@ -115,7 +127,12 @@ export function createChatService(deps: {
   engines: EnginesService;
   scheduler: EngineScheduler;
   rag?: RagService;
+  profiles?: ProfileRegistry;
   log: Logger;
+  /** OTel GenAI spans (telemetry.ts); off when omitted. */
+  tracer?: Tracer;
+  /** Sensitive workspaces never export content in traces. Unknown (omitted) counts as sensitive. */
+  isSensitiveWorkspace?: (workspaceId: string) => boolean;
 }): ChatService {
   return {
     async send(conversationId, body, emit, clientSignal) {
@@ -160,7 +177,44 @@ export function createChatService(deps: {
       let lastPersist = Date.now();
       const started = Date.now();
 
+      // Telemetry: one invoke_workflow span per turn (it also covers queue wait), inference + tool spans beneath it.
+      const tracer = deps.tracer ?? noopTracer;
+      const sensitive = body.workspaceId ? (deps.isSensitiveWorkspace?.(body.workspaceId) ?? true) : false;
+      const turnSpan = startWorkflowSpan(
+        tracer,
+        { name: "chat_turn", conversationId, model: body.model, sensitive },
+        { "co.correlation_id": correlationId, "co.provider": body.provider, "co.sensitive": sensitive },
+      );
+      turnSpan.setContent({ "gen_ai.input.messages": messagesContent([{ role: "user", content: body.content }]) });
+      const turnUsage = emptyUsageTotals();
+      let queueMs = 0;
+      let toolMs = 0;
+      let turnFailure: { type: string; message?: string } | undefined;
+      const traced = (purpose: string) => (request: ChatRequest, callSignal: AbortSignal) =>
+        traceInference(tracer, { provider: body.provider, parent: turnSpan, conversationId, purpose, totals: turnUsage }, request, provider.chat(request, callSignal));
+
       const finish = (status: "complete" | "aborted" | "error", error: string | null) => {
+        turnSpan.setAttributes({
+          ...usageAttributes(turnUsage),
+          "co.status": status,
+          "co.queue_ms": Math.round(queueMs),
+          "co.tool_ms": Math.round(toolMs),
+          "co.inference_calls": turnUsage.calls,
+          ...(receipt
+            ? {
+                "co.effort.requested": receipt.effortRequested,
+                "co.effort.resolved": receipt.effortResolved,
+                "co.pal_calls": receipt.palCalls?.length ?? 0,
+                ...(receipt.rag ? { "co.rag.mode": receipt.rag.mode, "co.rag.crag_status": receipt.rag.cragStatus, "co.rag.retrieved": receipt.rag.retrieved } : {}),
+                ...(receipt.oscillationStopped ? { "co.oscillation_stopped": true } : {}),
+                ...(receipt.budgetForcedCount ? { "co.budget_forced_count": receipt.budgetForcedCount } : {}),
+                ...(receipt.codeVerification ? { "co.code_verification.repaired": receipt.codeVerification.repaired } : {}),
+                ...(receipt.profile ? { "co.profile": receipt.profile } : {}),
+              }
+            : {}),
+        });
+        if (content) turnSpan.setContent({ "gen_ai.output.messages": messagesContent([{ role: "assistant", content }]) });
+        turnSpan.end(status === "error" ? (turnFailure ?? { type: "_OTHER" }) : undefined);
         const message = deps.store.updateMessage(assistant.id, {
           content,
           thinking: thinking || null,
@@ -177,7 +231,8 @@ export function createChatService(deps: {
         await deps.scheduler.enqueue(
           body.provider,
           body.model,
-          async () => {
+          async ({ queueMs: waited }) => {
+            queueMs = waited;
             emit({ type: "started" });
             const caps = provider.capabilities(body.model);
             const modelInfo = deps.engines.modelInfo(body.provider, body.model);
@@ -239,7 +294,7 @@ export function createChatService(deps: {
                 const extractedFacts: string[] = [];
                 for (let idx = 0; idx < chunks.length; idx++) {
                   let chunkText = "";
-                  for await (const ev of provider.chat(
+                  for await (const ev of traced("extract")(
                     {
                       model: body.model,
                       messages: [
@@ -256,7 +311,6 @@ export function createChatService(deps: {
                       numCtx: Math.min(numCtx, 8_192),
                       keepAlive: KEEP_ALIVE,
                       ...(caps.thinking ? { think: false } : {}),
-                      ...(caps.minP ? { minP: MIN_P } : {}),
                       maxTokens: 600,
                     },
                     signal,
@@ -336,14 +390,13 @@ export function createChatService(deps: {
                     : effortDecision.thinkParam;
 
                 try {
-                  for await (const ev of provider.chat(
+                  for await (const ev of traced("main")(
                     {
                       model: body.model,
                       messages: workingMessages,
                       numCtx,
                       keepAlive: KEEP_ALIVE,
                       ...(palActive && round < MAX_PAL_ROUNDS ? { tools: PAL_TOOLS } : {}),
-                      ...(caps.minP ? { minP: MIN_P } : {}),
                       ...(effectiveThink !== undefined ? { think: effectiveThink } : {}),
                       ...(effortDecision.maxOutputTokens !== undefined ? { maxTokens: effortDecision.maxOutputTokens } : {}),
                     },
@@ -427,14 +480,13 @@ export function createChatService(deps: {
                       content: `Based on your reasoning notes so far:\n<reasoning_notes>\n${thinking.slice(-4_000)}\n</reasoning_notes>\nCommit directly to the cleanest final answer without further second-guessing.`,
                     },
                   ];
-                  for await (const ev of provider.chat(
+                  for await (const ev of traced("finalize")(
                     {
                       model: body.model,
                       messages: finalizeMessages,
                       numCtx,
                       keepAlive: KEEP_ALIVE,
                       ...(caps.thinking ? { think: false } : {}),
-                      ...(caps.minP ? { minP: MIN_P } : {}),
                       maxTokens: 2_048,
                     },
                     signal,
@@ -454,7 +506,20 @@ export function createChatService(deps: {
                 if (palActive && roundToolCalls.length > 0) {
                   workingMessages.push({ role: "assistant", content: roundText, toolCalls: roundToolCalls });
                   for (const tc of roundToolCalls) {
-                    const palRes = await executePalCall(tc.name, tc.arguments, signal);
+                    const toolSpan = startToolSpan(tracer, { name: tc.name, callId: tc.id, parent: turnSpan, conversationId });
+                    toolSpan.setContent({ "gen_ai.tool.call.arguments": JSON.stringify(tc.arguments) });
+                    const toolStarted = performance.now();
+                    const palRes = await executePalCall(tc.name, tc.arguments, signal)
+                      .catch((err: unknown) => {
+                        toolSpan.end(spanErrorFrom(err));
+                        throw err;
+                      })
+                      .finally(() => {
+                        toolMs += performance.now() - toolStarted;
+                      });
+                    toolSpan.setContent({ "gen_ai.tool.call.result": palRes.toolResultText });
+                    // No summary = the call never ran (unknown tool or arguments that failed validation).
+                    toolSpan.end(palRes.summary ? undefined : { type: "invalid_tool_call" });
                     if (palRes.summary) {
                       palCalls.push(palRes.summary);
                       emit({ type: "pal", call: palRes.summary });
@@ -481,7 +546,7 @@ export function createChatService(deps: {
                     const errSummary = initialCheck.errors.map((e) => `${e.lang} block #${e.blockIndex}: ${e.message}`).join("; ");
                     emit({ type: "verification", status: "checking", detail: `Repairing syntax error (${errSummary})` });
                     let repairedReply = "";
-                    for await (const ev of provider.chat(
+                    for await (const ev of traced("repair")(
                       {
                         model: body.model,
                         messages: [
@@ -495,7 +560,6 @@ export function createChatService(deps: {
                         numCtx,
                         keepAlive: KEEP_ALIVE,
                         ...(caps.thinking ? { think: false } : {}),
-                        ...(caps.minP ? { minP: MIN_P } : {}),
                       },
                       signal,
                     )) {
@@ -540,6 +604,25 @@ export function createChatService(deps: {
                 numCtx,
                 rulerSafeCtx,
                 activeHistoryTokens: windowHistory.activeTokens,
+                // Receipt complications: where the turn's time went, summed over every inference call of the turn.
+                timings: {
+                  queueMs: Math.round(queueMs),
+                  swapMs: Math.round(turnUsage.loadMs),
+                  prefillMs: Math.round(turnUsage.prefillMs),
+                  decodeMs: Math.round(turnUsage.decodeMs),
+                  toolMs: Math.round(toolMs),
+                  ...(turnUsage.inputTokens > 0 ? { promptTokens: turnUsage.inputTokens } : {}),
+                  ...(turnUsage.sawCached ? { cachedPromptTokens: turnUsage.cachedInputTokens } : {}),
+                },
+                ...(deps.profiles
+                  ? {
+                      profile: deps.profiles.tag(
+                        body.model,
+                        effortDecision.thinkParam === false || !caps.thinking ? "instruct" : "thinking",
+                        deps.engines.modelInfo(body.provider, body.model)?.family,
+                      ),
+                    }
+                  : {}),
                 ...(windowHistory.nextLedger?.compactedCount ? { compactedTurns: windowHistory.nextLedger.compactedCount } : {}),
                 ...(dncChunkCount ? { divideAndConquerChunks: dncChunkCount } : {}),
                 ...(palCalls.length > 0 ? { palCalls } : {}),
@@ -551,6 +634,7 @@ export function createChatService(deps: {
                         retrieved: ragResult.citations.length,
                         cragStatus: ragResult.cragStatus,
                         citations: [...ragResult.citations],
+                        ...(ragResult.rerankTopScore !== undefined ? { reranked: true, rerankTopScore: ragResult.rerankTopScore } : {}),
                       },
                     }
                   : {}),
@@ -572,6 +656,7 @@ export function createChatService(deps: {
           : err instanceof AppError && !isAbortError(err)
             ? err
             : new AppError("internal", "Something went wrong while generating the reply.", { cause: err });
+        turnFailure = spanErrorFrom(appErr);
         log.warn("chat_reply_failed", { err });
         finish("error", appErr.message);
         emit({ type: "error", code: appErr.code, message: appErr.message });

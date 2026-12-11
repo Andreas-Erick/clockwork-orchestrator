@@ -2,7 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { AppError, type CoTenancyStatus, type ProviderId } from "@co/core";
+import { AppError, LLAMACPP_PRESET_IDS, buildLlamaServerArgs, type CoTenancyStatus, type LlamaCppPresetId, type LlamaServerArgsOptions, type ProviderId } from "@co/core";
 
 /**
  * OS-level helpers for local engines: which address an engine really listens on,
@@ -63,7 +63,20 @@ export interface LaunchSpec {
   readonly args: readonly string[];
 }
 
-/** Known install locations on Windows. llama.cpp needs a model path and vLLM runs under Linux/WSL, so they're started manually. */
+/** A llama-server launch with one of the named presets (see core llamacpp-presets.ts for the README-sourced flags). */
+export function llamaServerLaunch(exe: string, opts: LlamaServerArgsOptions): LaunchSpec {
+  return { exe, args: buildLlamaServerArgs(opts) };
+}
+
+function isPresetId(v: string | undefined): v is LlamaCppPresetId {
+  return v !== undefined && (LLAMACPP_PRESET_IDS as readonly string[]).includes(v);
+}
+
+/**
+ * Known install locations on Windows. vLLM runs under Linux/WSL, so it is started manually. llama.cpp needs a model
+ * path, so it is startable only when CO_LLAMACPP_EXE and CO_LLAMACPP_MODEL are set (CO_LLAMACPP_PRESET picks the
+ * preset, CO_LLAMACPP_SLOT_SAVE_PATH enables prompt-cache save/restore).
+ */
 export function findLaunchers(env: Readonly<Record<string, string | undefined>>, exists: (p: string) => boolean = existsSync): Partial<Record<ProviderId, LaunchSpec>> {
   const found: Partial<Record<ProviderId, LaunchSpec>> = {};
   const local = env["LOCALAPPDATA"];
@@ -75,6 +88,19 @@ export function findLaunchers(env: Readonly<Record<string, string | undefined>>,
   if (home) {
     const lms = path.join(home, ".lmstudio", "bin", "lms.exe");
     if (exists(lms)) found.lmstudio = { exe: lms, args: ["server", "start"] };
+  }
+  const llamaExe = env["CO_LLAMACPP_EXE"];
+  const llamaModel = env["CO_LLAMACPP_MODEL"];
+  if (llamaExe && llamaModel && exists(llamaExe)) {
+    const preset = env["CO_LLAMACPP_PRESET"];
+    const port = Number(URL.parse(env["CO_LLAMACPP_URL"] ?? "")?.port || 8080);
+    const slotSavePath = env["CO_LLAMACPP_SLOT_SAVE_PATH"];
+    found.llamacpp = llamaServerLaunch(llamaExe, {
+      preset: isPresetId(preset) ? preset : "standard",
+      model: llamaModel,
+      port,
+      ...(slotSavePath ? { slotSavePath } : {}),
+    });
   }
   return found;
 }

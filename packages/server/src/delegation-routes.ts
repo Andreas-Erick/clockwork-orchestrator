@@ -2,6 +2,7 @@ import { realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import {
+  AcceptMcpMarkBody,
   AppError,
   CreateInstinctBody,
   CreateMcpServerBody,
@@ -124,8 +125,23 @@ export function buildDelegationRoutes(deps: {
       method: "POST",
       pattern: /^\/api\/mcp\/servers\/discover$/,
       handler: async ({ res, signal, log }) => {
-        const servers = tasks.listMcpServers();
-        sendJson(res, 200, { servers, tools: await discoverMcpTools(servers, signal, log) });
+        // Each check is compared with the server's Assay Mark; a changed server's tools are withheld (quarantined).
+        const tools = await discoverMcpTools(tasks.listMcpServers(), signal, log, tasks);
+        sendJson(res, 200, { servers: tasks.listMcpServers(), tools });
+      },
+    },
+    {
+      // The user reviewed a changed mark's diff and accepts it: the server's tools are offered again.
+      method: "POST",
+      pattern: new RegExp(`^/api/mcp/servers/${ID}/mark/accept$`),
+      handler: async ({ req, res, params, log }) => {
+        const id = parseOrThrow(UuidParam, params[0]);
+        const body = await readJsonBody(req, AcceptMcpMarkBody);
+        const accepted = tasks.acceptMcpMark(id, body);
+        if (accepted === undefined) throw new AppError("not_found", "That MCP server doesn't exist.");
+        if (accepted === "stale") throw new AppError("conflict", "This server changed again since you looked. Check it again and review the new changes.");
+        log.info("mcp_mark_accepted", { server: accepted.name });
+        sendJson(res, 200, { server: accepted });
       },
     },
     {
@@ -179,7 +195,7 @@ export function buildDelegationRoutes(deps: {
         const workspace = tasks.getWorkspace(body.workspaceId);
         if (!workspace) throw new AppError("not_found", "That workspace doesn't exist.");
         if (!engines.provider(body.provider)) throw new AppError("validation_failed", `Unknown engine "${body.provider}".`);
-        sendJson(res, 201, { task: delegation.createTask({ goal: body.goal, workspace, provider: body.provider, model: body.model }) });
+        sendJson(res, 201, { task: delegation.createTask({ goal: body.goal, workspace, provider: body.provider, model: body.model, roles: body.roles }) });
       },
     },
     { method: "GET", pattern: new RegExp(`^/api/tasks/${ID}$`), handler: async ({ res, params }) => sendJson(res, 200, tasks.view(requireTask(params[0]))) },

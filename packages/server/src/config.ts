@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
+import { parseTelemetryEnv, type TelemetryConfig } from "./telemetry.ts";
 
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "::1"]);
 
@@ -30,6 +31,8 @@ export interface ServerConfig {
   readonly isLoopback: boolean;
   /** "token": the CLI server makes and keeps its own token even on loopback. "off": Host/Origin/Fetch-Metadata checks only. */
   readonly loopbackAuth: "token" | "off";
+  /** OTLP trace export (CO_OTLP_ENDPOINT); null = off, the default. */
+  readonly telemetry: TelemetryConfig | null;
 }
 
 export class ConfigError extends Error {
@@ -52,6 +55,8 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>, cw
     );
   }
   if (e.CO_TOKEN && e.CO_TOKEN.length < 16) throw new ConfigError("CO_TOKEN must be at least 16 characters.");
+  const telemetry = parseTelemetryEnv(env);
+  if (!telemetry.ok) throw new ConfigError(telemetry.message);
   return {
     host: e.CO_HOST,
     port: e.CO_PORT,
@@ -62,6 +67,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>, cw
     logLevel: e.LOG_LEVEL,
     isLoopback,
     loopbackAuth: e.CO_LOOPBACK_AUTH,
+    telemetry: telemetry.config,
   };
 }
 

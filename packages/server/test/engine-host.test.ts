@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { exposureWarning, findLaunchers, launch, launchEnv, parseNetstat, type LaunchSpec } from "../src/engine-host.ts";
+import { LLAMACPP_PRESETS, formatLlamaServerCommand } from "@co/core";
+import { exposureWarning, findLaunchers, launch, launchEnv, llamaServerLaunch, parseNetstat, type LaunchSpec } from "../src/engine-host.ts";
 
 const NETSTAT = `
 Active Connections
@@ -77,5 +78,50 @@ describe("launchers", () => {
     launch({ exe: "ollama app.exe", args: [] }, (spec, e) => calls.push({ spec, env: e }), { OLLAMA_HOST: "0.0.0.0" });
     expect(calls).toEqual([{ spec: { exe: "ollama app.exe", args: [] }, env: {} }]);
     expect(() => launch(undefined, () => undefined, {})).toThrow(/start it yourself/);
+  });
+});
+
+describe("llama.cpp launch presets (flags from tools/server/README.md)", () => {
+  const base = ["-m", "C:\\models\\qwen.gguf", "--host", "127.0.0.1", "--port", "8080"];
+  const exe = "C:\\llama\\llama-server.exe";
+  const model = "C:\\models\\qwen.gguf";
+
+  it("builds the exact argv for each preset", () => {
+    expect(llamaServerLaunch(exe, { preset: "standard", model })).toEqual({ exe, args: base });
+    expect(llamaServerLaunch(exe, { preset: "fastEdits", model }).args).toEqual([...base, "--spec-type", "ngram-mod"]);
+    expect(llamaServerLaunch(exe, { preset: "reranker", model }).args).toEqual([...base, "--reranking", "--ubatch-size", "2048"]);
+    expect(llamaServerLaunch(exe, { preset: "parallel", model }).args).toEqual([...base, "-np", "4", "--kv-unified"]);
+    expect(llamaServerLaunch(exe, { preset: "parallel", model, parallel: 3 }).args).toEqual([...base, "-np", "3", "--kv-unified"]);
+    expect(llamaServerLaunch(exe, { preset: "parallel", model, parallel: 99 }).args).toContain("16");
+  });
+
+  it("adds no speculative, rerank or slot flag to the default preset, and never a removed --draft flag", () => {
+    const args = llamaServerLaunch(exe, { preset: "standard", model }).args;
+    expect(args.filter((a) => a.startsWith("--spec") || a.startsWith("--draft") || a === "--reranking" || a === "-np" || a === "--slot-save-path")).toEqual([]);
+    for (const p of LLAMACPP_PRESETS) {
+      expect(llamaServerLaunch(exe, { preset: p.id, model }).args.some((a) => a.startsWith("--draft"))).toBe(false);
+      // Loopback only, whatever the preset: the engine has no password.
+      expect(llamaServerLaunch(exe, { preset: p.id, model }).args.slice(2, 4)).toEqual(["--host", "127.0.0.1"]);
+    }
+  });
+
+  it("appends the slot save path for prompt-cache save/restore with any preset, and honours the port", () => {
+    expect(llamaServerLaunch(exe, { preset: "fastEdits", model, port: 9931, slotSavePath: "C:\\co\\slots" }).args).toEqual([
+      "-m", model, "--host", "127.0.0.1", "--port", "9931", "--spec-type", "ngram-mod", "--slot-save-path", "C:\\co\\slots",
+    ]);
+  });
+
+  it("is startable only when the exe and model are configured, using the chosen preset", () => {
+    const env = { CO_LLAMACPP_EXE: exe, CO_LLAMACPP_MODEL: model, CO_LLAMACPP_PRESET: "reranker", CO_LLAMACPP_URL: "http://127.0.0.1:8090" };
+    expect(findLaunchers(env, (p) => p === exe).llamacpp).toEqual({ exe, args: ["-m", model, "--host", "127.0.0.1", "--port", "8090", "--reranking", "--ubatch-size", "2048"] });
+    expect(findLaunchers({ ...env, CO_LLAMACPP_PRESET: "bogus", CO_LLAMACPP_URL: "not a url" }, () => true).llamacpp?.args).toEqual(base);
+    expect(findLaunchers({ CO_LLAMACPP_EXE: exe }, () => true).llamacpp).toBeUndefined();
+    expect(findLaunchers(env, () => false).llamacpp).toBeUndefined();
+  });
+
+  it("formats a copyable command that quotes paths with spaces", () => {
+    expect(formatLlamaServerCommand("C:\\Program Files\\llama-server.exe", ["-m", "D:\\my models\\a.gguf", "--port", "8080"])).toBe(
+      '"C:\\Program Files\\llama-server.exe" -m "D:\\my models\\a.gguf" --port 8080',
+    );
   });
 });

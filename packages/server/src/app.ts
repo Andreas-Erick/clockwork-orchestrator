@@ -1,7 +1,7 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
-import type { GpuStatus, ProviderId } from "@co/core";
+import { WorkspaceId, type GpuStatus, type ProviderId } from "@co/core";
 import { createProviders } from "@co/providers";
 import { createBenchService } from "./bench.ts";
 import { buildBenchRoutes } from "./bench-routes.ts";
@@ -18,17 +18,26 @@ import { createRequestHandler } from "./http.ts";
 import { createIntelRadarService, type IntelFeedEndpoints } from "./intel-radar.ts";
 import { buildIntelRoutes } from "./intel-routes.ts";
 import type { Logger } from "./log.ts";
+import { createProfileRegistry, profileProviders } from "./profiles.ts";
+import { createRegulator } from "./regulator.ts";
+import { createGoldenService } from "./golden.ts";
+import { buildGoldenRoutes } from "./golden-routes.ts";
+import { createHorologist } from "./horologist.ts";
+import { parallelSlotsFor } from "./parallel-benches.ts";
 import { createRagService } from "./rag.ts";
 import { buildRoutes } from "./routes.ts";
 import { EngineScheduler } from "./scheduler.ts";
 import { openStore, type Store } from "./store.ts";
 import { openTaskStore } from "./task-store.ts";
+import { createTracer, type Tracer } from "./telemetry.ts";
 
 export interface App {
   readonly server: Server;
   readonly url: string;
   readonly engines: EnginesService;
   readonly store: Store;
+  /** OTLP trace exporter (a no-op unless CO_OTLP_ENDPOINT is set). */
+  readonly telemetry: Tracer;
   close(): Promise<void>;
 }
 
@@ -54,18 +63,25 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
   if (interruptedTasks > 0) log.warn("interrupted_tasks_recovered", { count: interruptedTasks });
 
   const scheduler = new EngineScheduler(1);
+  const telemetry = createTracer({ config: config.telemetry, log: log.child({ domain: "telemetry" }), serviceVersion: VERSION });
+  if (config.telemetry) log.info("otlp_export_enabled", { endpoint: new URL(config.telemetry.tracesUrl).origin, contentCapture: config.telemetry.contentCapture });
+  const profiles = createProfileRegistry(store.database);
+  const regulator = createRegulator(store.database);
+  // The profile wrapper needs each model's engine-reported family, which the engines service learns on scan.
+  let enginesRef: EnginesService | undefined;
   const gpu = host.gpu ?? createGpuProbe();
   const engines = createEnginesService({
     launchers: host.launchers ?? findLaunchers(env),
     spawner: host.spawner ?? detachedSpawner,
     listenProbe: host.listenProbe ?? netstatProbe,
     env: { ...env },
-    providers: createProviders(env),
+    providers: profileProviders(createProviders(env), profiles, (p, m) => enginesRef?.modelInfo(p, m)?.family),
     scheduler,
     gpu,
     pendingGates: () => tasks.countPendingApprovals(),
     log: log.child({ domain: "engines" }),
   });
+  enginesRef = engines;
   const rag = createRagService({
     db: store.database,
     engines,
@@ -78,8 +94,25 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
     scheduler,
     log: log.child({ domain: "delegation" }),
     onApprovalsChanged: () => engines.notify(),
+    profiles,
+    regulator,
+    tracer: telemetry,
+    parallelSlots: (ref) => parallelSlotsFor(ref, env, engines),
   });
-  const chat = createChatService({ store, engines, scheduler, rag, log: log.child({ domain: "chat" }) });
+  const chat = createChatService({
+    store,
+    engines,
+    scheduler,
+    rag,
+    profiles,
+    log: log.child({ domain: "chat" }),
+    tracer: telemetry,
+    // Fail closed: an id that does not parse or no longer exists is treated as sensitive.
+    isSensitiveWorkspace: (id) => {
+      const parsed = WorkspaceId.safeParse(id);
+      return parsed.success ? (tasks.getWorkspace(parsed.data)?.sensitive ?? true) : true;
+    },
+  });
   const downloads = createDownloadsService({ engines, gpu, env, log: log.child({ domain: "downloads" }) });
   const bench = createBenchService({ engines, scheduler, log: log.child({ domain: "bench" }) });
   const intel = createIntelRadarService({
@@ -88,11 +121,14 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
     log: log.child({ domain: "intel" }),
     ...(host.intelEndpoints ? { endpoints: host.intelEndpoints } : {}),
   });
+  const golden = createGoldenService({ db: store.database, engines, scheduler, profiles, regulator, log: log.child({ domain: "golden" }) });
+  const horologist = createHorologist({ golden, engines, scheduler, profiles, log: log.child({ domain: "horologist" }) });
   const routes = [
     ...buildRoutes({ store, engines, chat, config, version: VERSION }),
     ...buildDelegationRoutes({ tasks, delegation, engines, rag }),
     ...buildDownloadRoutes(downloads),
     ...buildBenchRoutes(bench),
+    ...buildGoldenRoutes({ golden, horologist, profiles, regulator, tasks }),
     ...buildIntelRoutes(intel),
   ];
 
@@ -115,6 +151,7 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
     url,
     engines,
     store,
+    telemetry,
     async close() {
       delegation.dispose();
       downloads.dispose();
@@ -122,6 +159,7 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       store.close();
+      await telemetry.shutdown();
     },
   };
 }

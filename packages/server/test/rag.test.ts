@@ -1,16 +1,16 @@
 import { writeFileSync, mkdirSync } from "node:fs";
-import { createOllamaProvider } from "@co/providers";
+import { createOllamaProvider, providerFactories } from "@co/providers";
 import { startFakeServer } from "../../providers/test/fake-server.ts";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import type { StoredMessage } from "@co/core";
+import type { ChatStreamEvent, StoredMessage } from "@co/core";
 import { createEnginesService } from "../src/engines.ts";
 import { createLogger } from "../src/log.ts";
-import { buildActiveWindowHistory, createRagService, neutralizeTags, reciprocalRankFusion, splitForDivideAndConquer } from "../src/rag.ts";
+import { buildActiveWindowHistory, createRagService, neutralizeTags, normalizeRerankScores, reciprocalRankFusion, splitForDivideAndConquer } from "../src/rag.ts";
 import { EngineScheduler } from "../src/scheduler.ts";
 import { openStore } from "../src/store.ts";
 import { openTaskStore } from "../src/task-store.ts";
-import { onCleanup, tempDir } from "./harness.ts";
+import { bootApp, createWorkspace, fakeOllama, ndjson, onCleanup, postJson, readSse, tempDir } from "./harness.ts";
 
 describe("5-stage SQLite Hybrid RAG & anti-rot memory", () => {
   const signal = new AbortController().signal;
@@ -225,5 +225,125 @@ describe("interrupted re-index", () => {
     expect(after.indexedChunks).toBe(before.indexedChunks);
     expect(after.indexedAt).toBe(before.indexedAt);
     expect((await rag.retrieve(ws.id, "epsilon", new AbortController().signal))?.citations[0]?.source).toBe("b.md");
+  });
+});
+
+describe("stage 4.5: cross-encoder reranker (llama.cpp /v1/rerank)", () => {
+  const signal = new AbortController().signal;
+
+  /** A fake llama-server serving one reranker model. It scores beta.md as the relevant chunk, unlike BM25/RRF. */
+  async function fakeRerankEngine(rerank: (documents: string[]) => { status: number; body: unknown }) {
+    const srv = await startFakeServer((req, body, res) => {
+      if (req.url === "/v1/models") return void res.end(JSON.stringify({ object: "list", data: [{ id: "qwen3-reranker-0.6b-q8_0" }] }));
+      if (req.url === "/v1/rerank") {
+        const reply = rerank((JSON.parse(body) as { documents: string[] }).documents);
+        res.writeHead(reply.status, { "content-type": "application/json" });
+        return void res.end(JSON.stringify(reply.body));
+      }
+      res.writeHead(404);
+      res.end("{}");
+    });
+    onCleanup(srv.close);
+    return srv;
+  }
+  const preferBeta = (documents: string[]) => ({
+    status: 200,
+    body: { results: documents.map((d, index) => ({ index, relevance_score: d.includes("File: beta.md") ? 0.91 : 0.04 })).sort((a, b) => b.relevance_score - a.relevance_score) },
+  });
+
+  async function setup(engineUrl: string | null) {
+    const dir = tempDir("co-rag-rerank-");
+    // BM25 ranks alpha first (the query term three times); only the reranker knows beta answers the question.
+    writeFileSync(path.join(dir, "alpha.md"), "timeout timeout timeout appears in this changelog line\n");
+    writeFileSync(path.join(dir, "beta.md"), "The request timeout is configured in settings.json as requestTimeoutMs = 30000.\n");
+    const store = openStore(":memory:");
+    onCleanup(() => store.close());
+    const tasks = openTaskStore(store.database);
+    const ws = tasks.createWorkspace({ name: "rr", path: dir, readOnly: true });
+    const scheduler = new EngineScheduler(1);
+    const logs: string[] = [];
+    const engines = createEnginesService({
+      providers: new Map(engineUrl ? [["llamacpp", providerFactories.llamacpp({ baseUrl: engineUrl })] as const] : []),
+      scheduler,
+      gpu: async () => null,
+      pendingGates: () => 0,
+      log: createLogger({ level: "error", domain: "test", write: () => undefined }),
+    });
+    onCleanup(() => engines.dispose());
+    await engines.rescan(signal);
+    const rag = createRagService({ db: store.database, engines, scheduler, log: createLogger({ level: "warn", domain: "rag", write: (l) => logs.push(l) }) });
+    await rag.indexWorkspace(ws, signal);
+    return { rag, ws, logs };
+  }
+
+  it("orders citations by the reranker, not RRF, and gates CRAG on its top score", async () => {
+    const plain = await setup(null);
+    const rrf = await plain.rag.retrieve(plain.ws.id, "timeout", signal);
+    expect(rrf?.citations.map((c) => c.source)).toEqual(["alpha.md", "beta.md"]); // the baseline the reranker must overturn
+    expect(rrf?.rerankTopScore).toBeUndefined();
+
+    let calls = 0;
+    const srv = await fakeRerankEngine((docs) => (calls++, preferBeta(docs)));
+    const { rag, ws } = await setup(srv.url);
+    const hit = await rag.retrieve(ws.id, "timeout", signal);
+    expect(calls).toBe(1);
+    expect(hit?.citations.map((c) => c.source)).toEqual(["beta.md", "alpha.md"]);
+    expect(hit?.citations[0]?.score).toBe(0.91);
+    expect(hit?.rerankTopScore).toBe(0.91);
+    expect(hit?.cragStatus).toBe("grounded");
+    const sent = JSON.parse(srv.requests.find((r) => r.url === "/v1/rerank")!.body) as { model: string; query: string; documents: string[] };
+    expect(sent).toMatchObject({ model: "qwen3-reranker-0.6b-q8_0", query: "timeout" });
+    expect(sent.documents).toHaveLength(2);
+  });
+
+  it("abstains or flags ambiguity from the reranker score even when the terms match", async () => {
+    let top = 0.05;
+    const srv = await fakeRerankEngine((docs) => ({ status: 200, body: { results: docs.map((_, index) => ({ index, relevance_score: index === 0 ? top : 0.01 })) } }));
+    const { rag, ws } = await setup(srv.url);
+    expect((await rag.retrieve(ws.id, "timeout", signal))?.cragStatus).toBe("abstained");
+    top = 0.3;
+    expect((await rag.retrieve(ws.id, "timeout", signal))?.cragStatus).toBe("ambiguous");
+    top = 0.5;
+    expect((await rag.retrieve(ws.id, "timeout", signal))?.cragStatus).toBe("grounded");
+  });
+
+  it("falls back to the RRF order and heuristic gate when the reranker returns 500, and logs a warning", async () => {
+    const srv = await fakeRerankEngine(() => ({ status: 500, body: { error: { message: "reranking is not enabled" } } }));
+    const { rag, ws, logs } = await setup(srv.url);
+    const hit = await rag.retrieve(ws.id, "timeout", signal);
+    expect(hit?.citations.map((c) => c.source)).toEqual(["alpha.md", "beta.md"]);
+    expect(hit?.rerankTopScore).toBeUndefined();
+    expect(hit?.cragStatus).toBe("grounded");
+    expect(logs.some((l) => l.includes("rag_rerank_fallback_to_rrf"))).toBe(true);
+  });
+
+  it("maps logit scores into [0,1] and keeps probabilities as they are", () => {
+    expect(normalizeRerankScores([0.9, 0.1])).toEqual([0.9, 0.1]);
+    const logits = normalizeRerankScores([3, -3]);
+    expect(logits[0]).toBeCloseTo(0.9526, 4);
+    expect(logits[1]).toBeCloseTo(0.0474, 4);
+  });
+
+  it("records reranked + the top score in the chat receipt", async () => {
+    const srv = await fakeRerankEngine(preferBeta);
+    const { app } = await bootApp({
+      env: { CO_LLAMACPP_URL: srv.url },
+      ollama: fakeOllama({ chat: (_req, _body, res) => void res.end(ndjson([{ message: { content: "30 s [beta.md:L1-L1]" } }, { done: true, eval_count: 4 }])) }),
+    });
+    const dir = tempDir("co-rag-receipt-");
+    writeFileSync(path.join(dir, "alpha.md"), "timeout timeout timeout appears in this changelog line\n");
+    writeFileSync(path.join(dir, "beta.md"), "The request timeout is configured in settings.json as requestTimeoutMs = 30000.\n");
+    const wsId = await createWorkspace(app, dir, true);
+    expect((await postJson(app, `/api/workspaces/${wsId}/index`)).status).toBe(200);
+    await fetch(`${app.url}/api/engines?refresh=1`);
+    const convId = ((await (await postJson(app, "/api/conversations", {})).json()) as { conversation: { id: string } }).conversation.id;
+    const events = await readSse<ChatStreamEvent>(
+      await postJson(app, `/api/conversations/${convId}/messages`, { content: "timeout", provider: "ollama", model: "m", workspaceId: wsId }),
+    );
+    const done = events.find((e) => e.type === "done");
+    const rag = done?.type === "done" ? done.message.receipt?.rag : undefined;
+    expect(rag?.reranked).toBe(true);
+    expect(rag?.rerankTopScore).toBe(0.91);
+    expect(rag?.citations[0]?.source).toBe("beta.md");
   });
 });
