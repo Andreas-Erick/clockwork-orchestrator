@@ -32,6 +32,10 @@ import {
   type Workspace,
 } from "@co/core";
 import type { EnginesService } from "./engines.ts";
+import type { GmailService } from "./gmail.ts";
+import type { OcrService } from "./ocr.ts";
+import type { WebClient } from "./web-search.ts";
+import { WEB_TOOL_NAMES } from "./web-tools.ts";
 import type { ProfileRegistry } from "./profiles.ts";
 import { confidenceFromLogprob, type Regulator } from "./regulator.ts";
 import { noopTracer, spanErrorFrom, startAgentSpan, startToolSpan, startWorkflowSpan, traceInference, type Span, type Tracer } from "./telemetry.ts";
@@ -43,6 +47,7 @@ import type { TaskStore } from "./task-store.ts";
 import {
   TOOLS,
   isToolName,
+  offeredTools,
   runCommand,
   scoutWorkspace,
   toolCatalog,
@@ -75,6 +80,7 @@ export interface DelegationService {
     model: string;
     roles?: ModelRoles | undefined;
     priorContext?: string | undefined;
+    webResearch?: boolean | undefined;
   }): Task;
   replanFromTask(taskId: TaskId): Task;
   revertTask(taskId: TaskId): Promise<{ revertedFiles: string[]; view: TaskView }>;
@@ -271,6 +277,12 @@ export function createDelegationService(deps: {
   /** Same-model slots the engine offers for read-only steps (Parallel benches). 1 when absent. */
   parallelSlots?: (ref: ModelRef) => number;
   tracer?: Tracer;
+  /** The Gmail connector; its tools are offered only while a mailbox is connected. */
+  gmail?: GmailService;
+  /** OCR readings of scanned PDF pages, so fs_read and fs_search include pages already read. */
+  ocr?: OcrService;
+  /** Web search and page reading for tasks started with web research. */
+  web?: WebClient;
 }): DelegationService {
   const { tasks, engines, scheduler } = deps;
   const controllers = new Map<TaskId, AbortController>();
@@ -368,7 +380,8 @@ export function createDelegationService(deps: {
     const instincts = tasks.selectRelevantInstincts(ws.id, task.goal, 4);
     const mcpServers = tasks.listMcpServers();
     const discoveredMcp = ws.readOnly || mcpServers.length === 0 ? [] : await discoverMcpTools(mcpServers, signal, deps.log.child({ taskId }), tasks);
-    const routedMcp = routeMcpToolsForGoal(task.goal, discoveredMcp, Object.keys(TOOLS).length);
+    const gmailConnected = deps.gmail?.isConnected() ?? false;
+    const routedMcp = routeMcpToolsForGoal(task.goal, discoveredMcp, offeredTools(ws.readOnly, gmailConnected, task.webResearch).length);
     const mcpMap = new Map(routedMcp.map((t) => [t.qualifiedName, t]));
     taskMcpTools.set(taskId, mcpMap);
 
@@ -380,7 +393,7 @@ export function createDelegationService(deps: {
     const system = buildPlannerSystem({
       workspacePath: ws.path,
       readOnly: ws.readOnly,
-      toolCatalog: toolCatalog(ws.readOnly, ws.sensitive),
+      toolCatalog: toolCatalog(ws.readOnly, ws.sensitive, gmailConnected, task.webResearch),
       mcpCatalog,
       instincts: instincts.map((i) => i.rule),
       override: deps.profiles?.getOverride(planner.model) ?? null,
@@ -601,10 +614,22 @@ export function createDelegationService(deps: {
     if (deniedActions.get(sub.id)?.has(signature)) {
       throw new AppError("engine_error", `The model repeated an action you denied (${call.name}). Try a larger model, or rephrase the step.`);
     }
-    const ctx: ToolContext = { rootReal: ws.path, readOnly: ws.readOnly, signal };
+    const ctx: ToolContext = {
+      rootReal: ws.path,
+      readOnly: ws.readOnly,
+      signal,
+      gmail: deps.gmail?.isConnected() ? deps.gmail.client() : undefined,
+      ...(deps.ocr ? { ocrCache: deps.ocr.cached } : {}),
+      web: task.webResearch ? deps.web : undefined,
+    };
+    // The planner was only offered the web tools for web-research tasks; a model naming them anyway is refused here.
+    if (WEB_TOOL_NAMES.has(tool.name) && !task.webResearch) {
+      return { text: "Error: this task wasn't started with web research, so it can't use the web.", sub, task };
+    }
     if (tool.mutating && ws.readOnly) return { text: "Error: this workspace is read-only.", sub, task };
     // Sensitive workspaces gate reads too, so no file content reaches the model without a human seeing the request.
-    const gated = tool.mutating || ws.sensitive;
+    // Anything that sends data off the machine (a web query, an address) is gated as well.
+    const gated = tool.mutating || ws.sensitive || tool.egress;
 
     let preview;
     try {
@@ -1096,7 +1121,7 @@ export function createDelegationService(deps: {
 
   return {
     createTask(input) {
-      const task = tasks.createTask({ goal: input.goal, workspaceId: input.workspace.id, provider: input.provider, model: input.model, roles: input.roles });
+      const task = tasks.createTask({ goal: input.goal, workspaceId: input.workspace.id, provider: input.provider, model: input.model, roles: input.roles, webResearch: input.webResearch ?? false });
       runInBackground(task.id, "plan", (signal) => plan(task.id, input.workspace, signal, input.priorContext));
       return task;
     },
@@ -1117,7 +1142,7 @@ export function createDelegationService(deps: {
       ]
         .filter(Boolean)
         .join("\n\n");
-      return this.createTask({ goal: prev.goal, workspace: ws, provider: prev.provider, model: prev.model, roles: prev.roles ?? undefined, priorContext });
+      return this.createTask({ goal: prev.goal, workspace: ws, provider: prev.provider, model: prev.model, roles: prev.roles ?? undefined, priorContext, webResearch: prev.webResearch });
     },
 
     async revertTask(taskId) {

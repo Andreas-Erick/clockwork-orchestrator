@@ -2,7 +2,8 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { assertWorkspaceRootAllowed, isSecretFile, resolveInside } from "../src/path-guard.ts";
+import { assertWorkspaceRootAllowed, isInsideAppData, isSecretFile, protectAppDataDir, resolveInside } from "../src/path-guard.ts";
+import { fsSearch } from "../src/tools.ts";
 import { lineDiff } from "../src/diff.ts";
 
 const base = realpathSync.native(mkdtempSync(path.join(tmpdir(), "co-guard-")));
@@ -121,5 +122,25 @@ describe("lineDiff", () => {
   });
   it("treats a new file as all additions", () => {
     expect(lineDiff("", "x\ny")).toMatchObject({ added: 2, removed: 0 });
+  });
+});
+
+describe("Clockwork's own data folder inside a workspace", () => {
+  it("is out of reach of model paths and of fs_search, while the rest of the workspace works", async () => {
+    const repo = path.join(base, "clockwork-repo");
+    mkdirSync(path.join(repo, "data"), { recursive: true });
+    mkdirSync(path.join(repo, "src"), { recursive: true });
+    writeFileSync(path.join(repo, "data", "clockwork.db"), "needle-in-email-text");
+    writeFileSync(path.join(repo, "src", "app.ts"), "needle-in-source");
+    protectAppDataDir(path.join(repo, "data"));
+
+    expect(isInsideAppData(path.join(repo, "DATA", "x"))).toBe(process.platform === "win32");
+    await expect(resolveInside(repo, "data/clockwork.db")).rejects.toThrow(/Clockwork's own data folder/);
+    await expect(resolveInside(repo, "data")).rejects.toThrow(/Clockwork's own data folder/);
+    await expect(resolveInside(repo, "src/app.ts")).resolves.toBe(path.join(repo, "src", "app.ts"));
+
+    const out = await fsSearch.run({ query: "needle", path: "." }, { rootReal: repo, readOnly: true, signal: new AbortController().signal });
+    expect(out).toContain("src/app.ts:1");
+    expect(out).not.toContain("clockwork.db");
   });
 });

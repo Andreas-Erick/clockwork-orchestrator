@@ -8,11 +8,21 @@ import { buildBenchRoutes } from "./bench-routes.ts";
 import { createChatService } from "./chat.ts";
 import type { ServerConfig } from "./config.ts";
 import { buildDelegationRoutes } from "./delegation-routes.ts";
+import { buildDocumentRoutes } from "./document-routes.ts";
+import { createOcrService } from "./ocr.ts";
+import { createWritingBench } from "./writing-bench.ts";
+import { buildWritingRoutes } from "./writing-routes.ts";
 import { createDelegationService } from "./delegation.ts";
 import { buildDownloadRoutes } from "./download-routes.ts";
 import { createDownloadsService } from "./downloads.ts";
 import { detachedSpawner, findLaunchers, netstatProbe, type LaunchSpec, type ListenProbe, type Spawner } from "./engine-host.ts";
 import { createEnginesService, type EnginesService } from "./engines.ts";
+import { createGmailService, type GmailEndpoints } from "./gmail.ts";
+import { buildGmailRoutes } from "./gmail-routes.ts";
+import { defaultSecretStore, type SecretStore } from "./secret-store.ts";
+import { createWebClient, type WebEndpoints } from "./web-search.ts";
+import { createWebSettings } from "./web-settings.ts";
+import { buildWebRoutes } from "./web-routes.ts";
 import { createGpuProbe } from "./gpu.ts";
 import { createRequestHandler } from "./http.ts";
 import { createIntelRadarService, type IntelFeedEndpoints } from "./intel-radar.ts";
@@ -24,6 +34,7 @@ import { createGoldenService } from "./golden.ts";
 import { buildGoldenRoutes } from "./golden-routes.ts";
 import { createHorologist } from "./horologist.ts";
 import { parallelSlotsFor } from "./parallel-benches.ts";
+import { protectAppDataDir } from "./path-guard.ts";
 import { createRagService } from "./rag.ts";
 import { buildRoutes } from "./routes.ts";
 import { EngineScheduler } from "./scheduler.ts";
@@ -51,9 +62,18 @@ export interface HostDeps {
   readonly launchers?: Partial<Record<ProviderId, LaunchSpec>>;
   readonly spawner?: Spawner;
   readonly intelEndpoints?: Partial<IntelFeedEndpoints>;
+  /** Google OAuth and Gmail API origins; tests point them at a fake server. */
+  readonly gmailEndpoints?: Partial<GmailEndpoints>;
+  /** Encrypts saved connector sign-ins (DPAPI on Windows); tests inject a fake so they never call the OS keystore. */
+  readonly secretStore?: SecretStore;
+  /** Search API origins; tests point them at a fake server. */
+  readonly webEndpoints?: Partial<WebEndpoints>;
+  /** Tests only: lets web tools reach fake servers on 127.0.0.1 (private ranges stay blocked). */
+  readonly webAllowLoopback?: boolean;
 }
 
 export async function startApp(config: ServerConfig, log: Logger, env: Readonly<Record<string, string | undefined>>, host: HostDeps = {}): Promise<App> {
+  if (config.dataDir !== ":memory:") protectAppDataDir(config.dataDir);
   const store = openStore(config.dataDir === ":memory:" ? ":memory:" : path.join(config.dataDir, "clockwork.db"));
   const recovered = store.recoverInterrupted();
   if (recovered > 0) log.warn("interrupted_messages_recovered", { count: recovered });
@@ -82,13 +102,29 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
     log: log.child({ domain: "engines" }),
   });
   enginesRef = engines;
+  const ocr = createOcrService({ db: store.database, engines, scheduler, log: log.child({ domain: "ocr" }) });
   const rag = createRagService({
     db: store.database,
     engines,
     scheduler,
+    ocr,
     log: log.child({ domain: "rag" }),
   });
+  const secrets = host.secretStore ?? defaultSecretStore();
+  const webSettings = await createWebSettings({ db: store.database, secrets, log: log.child({ domain: "web" }) });
+  const web = createWebClient({
+    braveKey: webSettings.braveKey,
+    ...(host.webEndpoints ? { endpoints: host.webEndpoints } : {}),
+    ...(host.webAllowLoopback ? { allowLoopback: true } : {}),
+  });
+  const gmail = await createGmailService({
+    dataDir: config.dataDir,
+    log: log.child({ domain: "gmail" }),
+    ...(host.gmailEndpoints ? { endpoints: host.gmailEndpoints } : {}),
+    secrets,
+  });
   const delegation = createDelegationService({
+    web,
     tasks,
     engines,
     scheduler,
@@ -98,6 +134,8 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
     regulator,
     tracer: telemetry,
     parallelSlots: (ref) => parallelSlotsFor(ref, env, engines),
+    gmail,
+    ocr,
   });
   const chat = createChatService({
     store,
@@ -123,6 +161,7 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
   });
   const golden = createGoldenService({ db: store.database, engines, scheduler, profiles, regulator, log: log.child({ domain: "golden" }) });
   const horologist = createHorologist({ golden, engines, scheduler, profiles, log: log.child({ domain: "horologist" }) });
+  const writing = createWritingBench({ db: store.database, engines, scheduler, log: log.child({ domain: "writing" }) });
   const routes = [
     ...buildRoutes({ store, engines, chat, config, version: VERSION }),
     ...buildDelegationRoutes({ tasks, delegation, engines, rag }),
@@ -130,6 +169,10 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
     ...buildBenchRoutes(bench),
     ...buildGoldenRoutes({ golden, horologist, profiles, regulator, tasks }),
     ...buildIntelRoutes(intel),
+    ...buildGmailRoutes(gmail),
+    ...buildDocumentRoutes(ocr),
+    ...buildWritingRoutes(writing),
+    ...buildWebRoutes(webSettings, web),
   ];
 
   let boundPort = config.port;
@@ -154,6 +197,7 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
     telemetry,
     async close() {
       delegation.dispose();
+      gmail.dispose();
       downloads.dispose();
       engines.dispose();
       server.closeAllConnections();

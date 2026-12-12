@@ -197,6 +197,16 @@ export const IntelligenceReceipt = z.strictObject({
       notes: z.array(z.string()),
     })
     .optional(),
+  /** Academic mode: the reply's citations checked against the sources it was given. */
+  citationCheck: z
+    .strictObject({
+      sources: z.number().int().nonnegative(),
+      citations: z.number().int().nonnegative(),
+      /** Problems still in the final reply (errors and warnings), in plain words. */
+      problems: z.array(z.string()),
+      repaired: z.boolean(),
+    })
+    .optional(),
   rag: z
     .strictObject({
       mode: z.enum(["fts5", "hybrid"]),
@@ -230,6 +240,8 @@ export const ChatMessage = z.strictObject({
   toolCalls: z.array(ToolCall).optional(),
   toolCallId: z.string().optional(),
   toolName: z.string().optional(),
+  /** Base64 PNG or JPEG images for a vision model (OCR of scanned pages). */
+  images: z.array(z.string().min(1)).max(8).optional(),
 });
 export type ChatMessage = z.infer<typeof ChatMessage>;
 
@@ -345,6 +357,28 @@ export const ChatAttachment = z.strictObject({
 });
 export type ChatAttachment = z.infer<typeof ChatAttachment>;
 
+/** A document's text, extracted on the server (PDFs), ready to attach to a message. */
+export const ExtractedDocument = z.strictObject({
+  text: z.string(),
+  numPages: z.number().int().nonnegative(),
+  scannedPages: z.array(z.number().int().positive()),
+  truncated: z.boolean(),
+  title: z.string().nullable(),
+  /** Scanned pages whose text came from OCR (a vision model's reading: check numbers and names). */
+  ocrPages: z.array(z.number().int().positive()),
+  /** The installed vision model OCR would use, or null when none is installed. */
+  ocrModel: z.string().nullable(),
+});
+export type ExtractedDocument = z.infer<typeof ExtractedDocument>;
+
+/** Streamed while scanned pages are read: progress per page, then the finished document. */
+export const DocumentOcrEvent = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("progress"), done: z.number().int().nonnegative(), total: z.number().int().nonnegative(), model: z.string() }),
+  z.strictObject({ type: z.literal("done"), document: ExtractedDocument }),
+  z.strictObject({ type: z.literal("error"), message: z.string() }),
+]);
+export type DocumentOcrEvent = z.infer<typeof DocumentOcrEvent>;
+
 export const SendMessageBody = z.strictObject({
   content: z.string().trim().min(1, "Message is empty").max(200_000),
   provider: ProviderId,
@@ -356,6 +390,9 @@ export const SendMessageBody = z.strictObject({
   verifyCode: z.boolean().optional(),
   workspaceId: z.string().uuid().optional(),
   attachment: ChatAttachment.optional(),
+  /** academic_ieee: cite only the given sources in IEEE style, checked after the reply (ADR-0012). */
+  /** academic_ieee: cite only the given sources in IEEE style, checked after the reply (ADR-0012). */
+  writingMode: z.enum(["academic_ieee"]).optional(),
 });
 export type SendMessageBody = z.infer<typeof SendMessageBody>;
 

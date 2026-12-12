@@ -68,13 +68,19 @@ export interface OpenAiCompatSpec {
   readonly capabilities: Capabilities;
 }
 
+/** JPEG base64 starts with "/9j/" (FF D8 FF); everything else sent here is PNG. */
+const imageMime = (b64: string) => (b64.startsWith("/9j/") ? "image/jpeg" : "image/png");
+
 function toOpenAiMessage(message: ChatMessage): Record<string, unknown> {
   if (message.role === "tool") {
     return { role: "tool", content: message.content, tool_call_id: message.toolCallId ?? "" };
   }
   return {
     role: message.role,
-    content: message.content,
+    // OpenAI-style vision: the text and each image as typed content parts.
+    content: message.images?.length
+      ? [{ type: "text", text: message.content }, ...message.images.map((b64) => ({ type: "image_url", image_url: { url: `data:${imageMime(b64)};base64,${b64}` } }))]
+      : message.content,
     ...(message.toolCalls
       ? {
           tool_calls: message.toolCalls.map((c) => ({

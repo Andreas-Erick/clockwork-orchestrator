@@ -5,7 +5,12 @@ import { Worker } from "node:worker_threads";
 import { z } from "zod";
 import { AppError, type ToolPreview, type ToolSpec } from "@co/core";
 import { lineDiff } from "./diff.ts";
-import { isSecretFile, resolveInside } from "./path-guard.ts";
+import type { GmailClient } from "./gmail.ts";
+import { GMAIL_TOOL_NAMES, gmailDraft, gmailLabel, gmailRead, gmailSearch } from "./gmail-tools.ts";
+import type { WebClient } from "./web-search.ts";
+import { WEB_TOOL_NAMES, webRead, webSearch } from "./web-tools.ts";
+import { isInsideAppData, isSecretFile, resolveInside } from "./path-guard.ts";
+import { MAX_PDF_BYTES, extractPdfFile, formatPdfText, isPdfPath } from "./pdf.ts";
 
 const MAX_READ_BYTES = 64 * 1024;
 const MAX_OUTPUT_CHARS = 8_000;
@@ -129,6 +134,12 @@ export interface ToolContext {
   readonly rootReal: string;
   readonly readOnly: boolean;
   readonly signal: AbortSignal;
+  /** The connected mailbox, when Gmail is connected (ADR-0009). */
+  readonly gmail?: GmailClient | undefined;
+  /** OCR readings already made for a PDF (by SHA-256), so scanned pages read once show up here too. */
+  readonly ocrCache?: (sha256: string) => ReadonlyMap<number, string>;
+  /** Present only when the task was started with web research (ADR-0014). */
+  readonly web?: WebClient | undefined;
 }
 
 export interface ToolDefinition<S extends z.ZodType = z.ZodType> {
@@ -201,16 +212,27 @@ export const fsSearch = define({
     let visitedFiles = 0;
 
     async function walk(current: string): Promise<void> {
-      if (ctx.signal.aborted || Date.now() > deadline || visitedFiles >= MAX_SEARCH_FILES || hits.length >= MAX_SEARCH_MATCHES) return;
+      if (ctx.signal.aborted || Date.now() > deadline || visitedFiles >= MAX_SEARCH_FILES || hits.length >= MAX_SEARCH_MATCHES || isInsideAppData(current)) return;
       const info = await stat(current).catch(() => null);
       if (!info) return;
       if (info.isFile()) {
         visitedFiles++;
-        if (info.size > 512 * 1024 || isSecretFile(path.relative(ctx.rootReal, current))) return;
-        const buf = await readFile(current).catch(() => null);
-        if (!buf || buf.includes(0)) return;
+        if (isSecretFile(path.relative(ctx.rootReal, current))) return;
+        let text: string;
+        if (isPdfPath(current)) {
+          // A PDF is searched as the text fs_read shows, so a hit's line number works with fs_read startLine.
+          if (info.size > MAX_PDF_BYTES) return;
+          const budget = AbortSignal.any([ctx.signal, AbortSignal.timeout(Math.max(1, deadline - Date.now()))]);
+          const pdf = await extractPdfFile(current, budget).catch(() => null);
+          if (!pdf) return;
+          text = formatPdfText(pdf, ctx.ocrCache?.(pdf.sha256));
+        } else {
+          if (info.size > 512 * 1024) return;
+          const buf = await readFile(current).catch(() => null);
+          if (!buf || buf.includes(0)) return;
+          text = buf.toString("utf8");
+        }
         const rel = path.relative(ctx.rootReal, current).replace(/\\/g, "/");
-        const text = buf.toString("utf8");
         const lines = text.split(/\r?\n/);
         for (const i of await matcher.match(text, MAX_SEARCH_MATCHES - hits.length)) {
           hits.push(`${rel}:${i + 1}: ${lines[i]!.trim().slice(0, 180)}`);
@@ -236,9 +258,19 @@ export const fsSearch = define({
   },
 });
 
+/** Lines startLine..endLine (1-based) of a text, numbered, with the same 200-line default window fs_read uses. */
+function readLineRange(text: string, startLine: number | undefined, endLine: number | undefined): string {
+  const allLines = text.split(/\r?\n/);
+  const start = Math.max(1, startLine ?? 1);
+  const end = Math.min(allLines.length, Math.max(start, endLine ?? start + 199));
+  const numbered = allLines.slice(start - 1, end).map((l, idx) => `${start + idx}: ${l}`);
+  return truncate(`Lines ${start}-${end} of ${allLines.length}:\n${numbered.join("\n")}`);
+}
+
 export const fsRead = define({
   name: "fs_read",
-  description: "Read a UTF-8 text file inside the workspace. Optionally pass startLine and endLine (1-based) to read a specific slice with line numbers.",
+  description:
+    "Read a UTF-8 text file or a PDF inside the workspace (a PDF comes back as text with [page N] markers). Optionally pass startLine and endLine (1-based) to read a specific slice with line numbers.",
   input: z.strictObject({
     path: z.string().min(1),
     startLine: z.number().int().min(1).optional(),
@@ -255,14 +287,18 @@ export const fsRead = define({
     }
     const info = await stat(file).catch(() => null);
     if (!info?.isFile()) throw new AppError("not_found", `${args.path} is not a file.`);
-    const buf = await readFile(file);
-    if (args.startLine !== undefined || args.endLine !== undefined) {
-      const allLines = buf.toString("utf8").split(/\r?\n/);
-      const start = Math.max(1, args.startLine ?? 1);
-      const end = Math.min(allLines.length, Math.max(start, args.endLine ?? start + 199));
-      const numbered = allLines.slice(start - 1, end).map((l, idx) => `${start + idx}: ${l}`);
-      return truncate(`Lines ${start}-${end} of ${allLines.length}:\n${numbered.join("\n")}`);
+    if (isPdfPath(file)) {
+      const pdf = await extractPdfFile(file, ctx.signal);
+      const text = formatPdfText(pdf, ctx.ocrCache?.(pdf.sha256));
+      if (args.startLine === undefined && args.endLine === undefined) {
+        return text.length > MAX_READ_BYTES
+          ? `${text.slice(0, MAX_READ_BYTES)}\n… [the PDF's text is ${text.length} characters; only the first 64 KB shown. Pass startLine and endLine to read further.]`
+          : text;
+      }
+      return readLineRange(text, args.startLine, args.endLine);
     }
+    const buf = await readFile(file);
+    if (args.startLine !== undefined || args.endLine !== undefined) return readLineRange(buf.toString("utf8"), args.startLine, args.endLine);
     const text = buf.subarray(0, MAX_READ_BYTES).toString("utf8");
     return buf.length > MAX_READ_BYTES ? `${text}\n… [file is ${buf.length} bytes; only the first 64 KB shown]` : text;
   },
@@ -468,6 +504,12 @@ export const TOOLS = {
   fs_edit: fsEdit,
   fs_write: fsWrite,
   shell,
+  gmail_search: gmailSearch,
+  gmail_read: gmailRead,
+  gmail_label: gmailLabel,
+  gmail_draft: gmailDraft,
+  web_search: webSearch,
+  web_read: webRead,
 } as const satisfies Record<string, ToolDefinition>;
 export type ToolName = keyof typeof TOOLS;
 
@@ -482,11 +524,23 @@ export function toolSpec(name: ToolName): ToolSpec {
   return { name: t.name, description: t.description, parameters: schema };
 }
 
-export function toolCatalog(readOnly: boolean, sensitive = false): string {
-  return (Object.keys(TOOLS) as ToolName[])
-    .filter((n) => !readOnly || !TOOLS[n].mutating)
+/** Tools a run may be offered: the Gmail ones only while a mailbox is connected, the web ones only for web-research tasks. */
+export function offeredTools(readOnly: boolean, gmailConnected = false, webResearch = false): ToolName[] {
+  return (Object.keys(TOOLS) as ToolName[]).filter(
+    (n) => (!readOnly || !TOOLS[n].mutating) && (gmailConnected || !GMAIL_TOOL_NAMES.has(n)) && (webResearch || !WEB_TOOL_NAMES.has(n)),
+  );
+}
+
+export function toolCatalog(readOnly: boolean, sensitive = false, gmailConnected = false, webResearch = false): string {
+  return offeredTools(readOnly, gmailConnected, webResearch)
     .map((n) => {
-      const note = TOOLS[n].mutating ? " (changes things; needs user approval)" : sensitive ? " (sensitive workspace; needs user approval)" : "";
+      const note = TOOLS[n].mutating
+        ? " (changes things; needs user approval)"
+        : TOOLS[n].egress
+          ? " (goes online; needs user approval)"
+          : sensitive
+            ? " (sensitive workspace; needs user approval)"
+            : "";
       return `- ${n}${note}: ${TOOLS[n].description}`;
     })
     .join("\n");

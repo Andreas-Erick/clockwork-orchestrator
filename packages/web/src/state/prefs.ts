@@ -25,6 +25,10 @@ const Prefs = z.object({
   effort: CognitiveEffort.catch("auto"),
   groundInWorkspace: z.boolean().catch(false),
   verifyCode: z.boolean().catch(true),
+  /** academic_ieee: cite only the given sources, IEEE style, checked after each reply. */
+  writingMode: z.enum(["normal", "academic_ieee"]).catch("normal"),
+  /** New tasks may search the web (every search and page read is approved). Off by default. */
+  webResearch: z.boolean().catch(false),
   workspaceId: z.string().nullable().catch(null),
   /** Gear Train picks for new tasks: unset means the chat model does every step. */
   workerModel: ModelRef.nullable().catch(null),
@@ -45,6 +49,8 @@ const DEFAULTS: Prefs = {
   effort: "auto",
   groundInWorkspace: false,
   verifyCode: true,
+  writingMode: "normal",
+  webResearch: false,
   workspaceId: null,
   workerModel: null,
   escalationModel: null,

@@ -138,6 +138,22 @@ export async function readJsonBody<S extends z.ZodType>(req: IncomingMessage, sc
   return parseOrThrow(schema, raw);
 }
 
+/** A binary request body of one of `types`, at most `maxBytes` (checked while it streams, not only from the header). */
+export async function readRawBody(req: IncomingMessage, opts: { types: readonly string[]; maxBytes: number }): Promise<Buffer> {
+  const type = (req.headers["content-type"] ?? "").split(";")[0]!.trim().toLowerCase();
+  if (!opts.types.includes(type)) throw new AppError("validation_failed", `Send the file as ${opts.types.join(" or ")}.`);
+  const tooLarge = () => new AppError("payload_too_large", `The file is larger than ${Math.round(opts.maxBytes / 1024 / 1024)} MB.`);
+  if (Number(req.headers["content-length"] ?? 0) > opts.maxBytes) throw tooLarge();
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req as AsyncIterable<Buffer>) {
+    size += chunk.length;
+    if (size > opts.maxBytes) throw tooLarge();
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
 export function parseOrThrow<S extends z.ZodType>(schema: S, raw: unknown): z.output<S> {
   const parsed = schema.safeParse(raw);
   if (parsed.success) return parsed.data;

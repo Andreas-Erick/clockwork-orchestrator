@@ -113,6 +113,7 @@ function toOllamaMessage(message: ChatMessage): Record<string, unknown> {
       ? { tool_calls: message.toolCalls.map((c) => ({ function: { name: c.name, arguments: c.arguments } })) }
       : {}),
     ...(message.toolName ? { tool_name: message.toolName } : {}),
+    ...(message.images?.length ? { images: message.images } : {}),
   };
 }
 

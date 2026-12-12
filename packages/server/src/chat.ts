@@ -23,6 +23,7 @@ import {
 import type { EnginesService } from "./engines.ts";
 import type { Logger } from "./log.ts";
 import type { ProfileRegistry } from "./profiles.ts";
+import { academicDirective, checkIeeeCitations, citationErrors, citationRepairPrompt, numberSources } from "./academic.ts";
 import { PAL_TOOLS, executePalCall, verifyFencedCodeBlocks } from "./pal.ts";
 import {
   UNTRUSTED_CONTEXT_NOTE,
@@ -328,9 +329,19 @@ export function createChatService(deps: {
               }
             }
 
+            // Academic mode: number the sources the model is shown, so its citations can be checked afterwards.
+            const academic =
+              body.writingMode === "academic_ieee"
+                ? numberSources(
+                    ragResult?.passages ?? [],
+                    body.attachment ? { name: body.attachment.name, content: body.attachment.content, pagesKnown: dncChunkCount === undefined } : undefined,
+                  )
+                : null;
+
             // 4. Build active RULER window history & update episodic Conversation Ledger if turns rolled off.
             const palActive = caps.tools && (body.enablePal === true || (body.enablePal !== false && effortDecision.suggestPal));
             const sysParts = [SYSTEM_PROMPT];
+            if (academic) sysParts.push(academicDirective(academic.sources));
             if (effortDecision.applyConciseCot) sysParts.push(CONCISE_COT_DIRECTIVE);
             if (palActive) {
               sysParts.push(
@@ -352,7 +363,9 @@ export function createChatService(deps: {
             const workingMessages: ChatMessage[] = [...windowHistory.messages];
             const lastIdx = workingMessages.length - 1;
             if (lastIdx >= 1 && workingMessages[lastIdx]?.role === "user") {
-              const ragPrefix = ragResult ? `${ragResult.contextBlock}\n\n` : "";
+              // In academic mode the passages carry their exact citation labels instead of [file:L] spans.
+              const contextBlock = academic ? academic.passagesBlock : (ragResult?.contextBlock ?? "");
+              const ragPrefix = contextBlock ? `${contextBlock}\n\n` : "";
               workingMessages[lastIdx] = {
                 role: "user",
                 content: `${ragPrefix}${sanitized.text}${attachmentContext}`,
@@ -590,6 +603,41 @@ export function createChatService(deps: {
                 }
               }
 
+              // 6b. Academic mode: deterministic citation check against the numbered sources, and 1 repair pass.
+              let citationCheck: IntelligenceReceipt["citationCheck"];
+              if (academic) {
+                let check = checkIeeeCitations(content, academic.sources);
+                let repaired = false;
+                const errors = citationErrors(check);
+                if (errors.length > 0) {
+                  emit({ type: "verification", status: "checking", detail: `Fixing ${errors.length} citation problem${errors.length === 1 ? "" : "s"} (sources or pages it wasn't given)` });
+                  let fixed = "";
+                  for await (const ev of traced("repair")(
+                    {
+                      model: body.model,
+                      messages: [...workingMessages, { role: "assistant", content }, { role: "user", content: citationRepairPrompt(check, academic.sources) }],
+                      numCtx,
+                      keepAlive: KEEP_ALIVE,
+                      ...(caps.thinking ? { think: false } : {}),
+                    },
+                    signal,
+                  )) {
+                    if (ev.type === "text") fixed += ev.delta;
+                    else if (ev.type === "usage") usage = mergeUsage(usage, ev.usage);
+                  }
+                  const second = fixed.trim() ? checkIeeeCitations(fixed, academic.sources) : null;
+                  if (second && citationErrors(second).length < errors.length) {
+                    content = fixed.trim();
+                    check = second;
+                    repaired = true;
+                    emit({ type: "verification", status: "repaired", detail: "Fixed citations that didn't match the sources" });
+                  }
+                } else if (check.citationCount > 0) {
+                  emit({ type: "verification", status: "verified", detail: `${check.citationCount} citation${check.citationCount === 1 ? "" : "s"} match the sources` });
+                }
+                citationCheck = { sources: academic.sources.length, citations: check.citationCount, problems: check.problems.map((p) => p.detail), repaired };
+              }
+
               // 7. Record Glass-Box Intelligence Receipt.
               receipt = {
                 effortRequested: requestedEffort,
@@ -627,6 +675,7 @@ export function createChatService(deps: {
                 ...(dncChunkCount ? { divideAndConquerChunks: dncChunkCount } : {}),
                 ...(palCalls.length > 0 ? { palCalls } : {}),
                 ...(codeVerification ? { codeVerification } : {}),
+                ...(citationCheck ? { citationCheck } : {}),
                 ...(ragResult
                   ? {
                       rag: {

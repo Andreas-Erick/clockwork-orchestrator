@@ -87,3 +87,26 @@ describe("openai-compatible adapter", () => {
     await expect(provider.detect(new AbortController().signal)).resolves.toEqual({ reachable: true, warnings: [] });
   });
 });
+
+describe("images for vision models", () => {
+  it("sends the text and each image as typed content parts, with the right data-URL type", () => {
+    const body = buildOpenAiChatBody({
+      model: "qwen3-vl",
+      messages: [
+        { role: "user", content: "Transcribe this.", images: ["iVBORw0KGgoAAAA", "/9j/4AAQSkZJRg"] },
+        { role: "user", content: "No image here." },
+      ],
+    });
+    expect(body["messages"]).toEqual([
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "Transcribe this." },
+          { type: "image_url", image_url: { url: "data:image/png;base64,iVBORw0KGgoAAAA" } },
+          { type: "image_url", image_url: { url: "data:image/jpeg;base64,/9j/4AAQSkZJRg" } },
+        ],
+      },
+      { role: "user", content: "No image here." },
+    ]);
+  });
+});

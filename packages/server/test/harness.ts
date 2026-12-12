@@ -7,7 +7,18 @@ import type { TaskState, TaskView } from "@co/core";
 import { startApp, type App, type HostDeps } from "../src/app.ts";
 import { loadConfig } from "../src/config.ts";
 import { createLogger } from "../src/log.ts";
+import type { SecretStore } from "../src/secret-store.ts";
 import { refusingServer, startFakeServer } from "../../providers/test/fake-server.ts";
+
+/** A stand-in for DPAPI: reversible, and visibly not the plain text, so tests can tell sealed files from plain ones. */
+export const testSecretStore: SecretStore = {
+  kind: "dpapi",
+  seal: async (plain) => `sealed:${Buffer.from(plain, "utf8").toString("base64")}`,
+  open: async (sealed) => {
+    if (!sealed.startsWith("sealed:")) throw new Error("not sealed by testSecretStore");
+    return Buffer.from(sealed.slice(7), "base64").toString("utf8");
+  },
+};
 
 /**
  * Shared integration harness: a real app over HTTP, a scripted fake Ollama, and no host dependencies
@@ -64,7 +75,7 @@ export async function bootApp(opts: { ollama?: FakeRoute; env?: Record<string, s
     OLLAMA_MODELS: dataDir,
     ...opts.env,
   };
-  const host: HostDeps = { gpu: async () => null, listenProbe: async () => [], launchers: {}, spawner: () => undefined, ...opts.host };
+  const host: HostDeps = { gpu: async () => null, listenProbe: async () => [], launchers: {}, spawner: () => undefined, secretStore: testSecretStore, ...opts.host };
   const app = await startApp(loadConfig(env, process.cwd()), createLogger({ level: "error", domain: "test", write: () => undefined }), env, host);
   onCleanup(() => app.close());
   return { app, dataDir };

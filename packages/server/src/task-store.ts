@@ -113,6 +113,7 @@ const rowToTask = (r: Row): Task =>
     provider: r["provider"],
     model: r["model"],
     roles: parseJson(ModelRoles.nullable(), r["roles_json"], null),
+    webResearch: r["web_research"] === 1,
     state: r["state"],
     plan: parseJson(Plan.nullable(), r["plan_json"], null),
     summary: r["summary"] ?? null,
@@ -240,7 +241,7 @@ export interface TaskStore extends McpMarkRecorder {
    * undefined when the server doesn't exist.
    */
   acceptMcpMark(serverId: string, reviewed: { launchHash: string; toolsHash: string | null }): McpServerConfig | "stale" | undefined;
-  createTask(input: { goal: string; workspaceId: WorkspaceId; provider: Task["provider"]; model: string; roles?: ModelRoles | undefined }): Task;
+  createTask(input: { goal: string; workspaceId: WorkspaceId; provider: Task["provider"]; model: string; roles?: ModelRoles | undefined; webResearch?: boolean }): Task;
   getTask(id: TaskId): Task | undefined;
   listTasks(limit: number): TaskSummary[];
   updateTask(id: TaskId, patch: TaskPatch): Task;
@@ -392,9 +393,9 @@ export function openTaskStore(db: DatabaseSync, now: () => Date = () => new Date
     createTask(input) {
       const id = randomUUID();
       const t = ts();
-      db.prepare("INSERT INTO tasks (id, goal, workspace_id, provider, model, roles_json, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?)").run(
-        id, input.goal, input.workspaceId, input.provider, input.model, input.roles ? JSON.stringify(input.roles) : null, t, t,
-      );
+      db.prepare(
+        "INSERT INTO tasks (id, goal, workspace_id, provider, model, roles_json, web_research, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?)",
+      ).run(id, input.goal, input.workspaceId, input.provider, input.model, input.roles ? JSON.stringify(input.roles) : null, input.webResearch ? 1 : 0, t, t);
       return rowToTask(one("SELECT * FROM tasks WHERE id = ?", id)!);
     },
     getTask: (id) => {

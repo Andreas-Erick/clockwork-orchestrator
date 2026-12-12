@@ -195,7 +195,7 @@ export function buildDelegationRoutes(deps: {
         const workspace = tasks.getWorkspace(body.workspaceId);
         if (!workspace) throw new AppError("not_found", "That workspace doesn't exist.");
         if (!engines.provider(body.provider)) throw new AppError("validation_failed", `Unknown engine "${body.provider}".`);
-        sendJson(res, 201, { task: delegation.createTask({ goal: body.goal, workspace, provider: body.provider, model: body.model, roles: body.roles }) });
+        sendJson(res, 201, { task: delegation.createTask({ goal: body.goal, workspace, provider: body.provider, model: body.model, roles: body.roles, webResearch: body.webResearch }) });
       },
     },
     { method: "GET", pattern: new RegExp(`^/api/tasks/${ID}$`), handler: async ({ res, params }) => sendJson(res, 200, tasks.view(requireTask(params[0]))) },

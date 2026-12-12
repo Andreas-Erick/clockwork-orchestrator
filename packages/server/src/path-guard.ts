@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -8,8 +9,36 @@ const WINDOWS_DEVICE = /^(con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-
 
 /** Credential-bearing files that the model never reads or searches, even inside a workspace ([SEC-06]). */
 const SECRET_FILE =
-  /^(\.env(\.(?!example$|sample$|template$|defaults?$)[\w.-]+)?|\.npmrc|\.pypirc|\.netrc|_netrc|\.git-credentials|id_(rsa|dsa|ecdsa|ed25519)|.*\.(pem|key|p12|pfx|jks|keystore|kdbx|ppk))$/i;
+  /^(\.env(\.(?!example$|sample$|template$|defaults?$)[\w.-]+)?|\.npmrc|\.pypirc|\.netrc|_netrc|\.git-credentials|gmail-oauth\.json(\.tmp-\d+)?|local-token|id_(rsa|dsa|ecdsa|ed25519)|.*\.(pem|key|p12|pfx|jks|keystore|kdbx|ppk))$/i;
 const SECRET_DIR = /^(\.ssh|\.aws|\.azure|\.gnupg|\.kube|\.docker)$/i;
+
+/**
+ * Clockwork's own data folders (the database with tool outputs and email text, sealed sign-ins, the local token).
+ * The default one is <cwd>/data, which sits inside the repo, so a workspace on the Clockwork repo itself would
+ * otherwise put it in the model's reach. Registered once at startup; every model path check consults it.
+ */
+const appDataDirs = new Set<string>();
+const normCase = (p: string) => (process.platform === "win32" ? p.toLowerCase() : p);
+
+export function protectAppDataDir(dir: string): void {
+  let real = path.resolve(dir);
+  try {
+    real = realpathSync.native(real);
+  } catch {
+    // not created yet: the resolved path is what it will be
+  }
+  appDataDirs.add(normCase(real.replace(/[\\/]+$/, "")));
+}
+
+/** True for an absolute, already-resolved path inside a registered Clockwork data folder. */
+export function isInsideAppData(absPath: string): boolean {
+  const target = normCase(path.resolve(absPath));
+  for (const dir of appDataDirs) {
+    const rel = path.relative(dir, target);
+    if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))) return true;
+  }
+  return false;
+}
 
 export function isSecretFile(filePath: string): boolean {
   const parts = filePath.split(/[\\/]/).filter(Boolean);
@@ -78,5 +107,6 @@ export async function resolveInside(rootReal: string, requested: string): Promis
   }
   const real = path.join(await realpath(existing), ...tail);
   if (!within(real)) throw new AppError("forbidden", `${requested} resolves outside the workspace (through a link).`);
+  if (isInsideAppData(real)) throw new AppError("forbidden", `${requested} is inside Clockwork's own data folder, which stays out of the model's reach.`);
   return real;
 }
