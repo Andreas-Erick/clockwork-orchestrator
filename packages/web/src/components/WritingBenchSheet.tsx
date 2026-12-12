@@ -473,7 +473,7 @@ function ComparePanel({ onError, onChose, onGoRun }: { readonly onError: (m: str
 function CasesPanel({ cases, onError, onChanged }: { readonly cases: readonly WritingCase[]; readonly onError: (m: string | null) => void; readonly onChanged: () => void }) {
   const [editing, setEditing] = useState<{ id: string | null; draft: CaseDraft } | null>(null);
   const [saving, setSaving] = useState(false);
-  const { armed, arm, disarm } = useArmed();
+  const { armed, arm, disarm, confirmable } = useArmed();
   // Shown beside Save, where the click was, not in the banner at the top of the sheet.
   const [problem, setProblem] = useState<string | null>(null);
   const samples = cases.filter((c) => c.source === "sample").length;
@@ -499,7 +499,7 @@ function CasesPanel({ cases, onError, onChanged }: { readonly cases: readonly Wr
   };
 
   const remove = async (id: string) => {
-    if (armed !== id) return arm(id);
+    if (!confirmable(id)) return arm(id);
     disarm();
     try {
       await api.deleteWritingCase(id);

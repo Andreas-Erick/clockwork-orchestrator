@@ -24,3 +24,10 @@ describe("composer readiness line", () => {
     expect(readiness({ ...base, mode: "delegate", webResearch: true, draft: "email" })?.message).toBe("Research tasks keep their notes and results in a folder.");
   });
 });
+
+describe("readiness while a file is being read (code-breaker CB-B2)", () => {
+  it("offers no second attach while a document is still being read", () => {
+    expect(readiness({ ...base, writingMode: "academic_ieee", reading: true })).toBeNull();
+    expect(readiness({ ...base, writingMode: "academic_ieee", reading: false })?.actions).toEqual(["attach"]);
+  });
+});

@@ -86,10 +86,12 @@ interface FakeGoogle {
   signInAccess: string;
   /** While set, refresh-token requests wait for it (to race a refresh against a new sign-in). */
   refreshGate: Promise<void> | null;
+  /** While set, sign-in code exchanges wait for it (to race Google's callback against a cancel). */
+  signInGate: Promise<void> | null;
 }
 
 async function fakeGoogle(): Promise<FakeGoogle> {
-  const state: Omit<FakeGoogle, "url"> = { calls: [], failNext: [], refresh: "ok", challenge: null, email: "me@example.com", signInAccess: "at-1", refreshGate: null };
+  const state: Omit<FakeGoogle, "url"> = { calls: [], failNext: [], refresh: "ok", challenge: null, email: "me@example.com", signInAccess: "at-1", refreshGate: null, signInGate: null };
   const json = (res: ServerResponse, status: number, body: unknown) => {
     res.writeHead(status, { "content-type": "application/json" });
     res.end(JSON.stringify(body));
@@ -100,6 +102,7 @@ async function fakeGoogle(): Promise<FakeGoogle> {
     if (url.pathname === "/token") {
       const form = new URLSearchParams(body);
       if (form.get("grant_type") === "authorization_code") {
+        if (state.signInGate) await state.signInGate;
         const verifier = form.get("code_verifier") ?? "";
         const pkceOk = createHash("sha256").update(verifier).digest("base64url") === state.challenge;
         if (form.get("code") !== "good-code" || !pkceOk || form.get("client_secret") !== CLIENT.clientSecret) return json(res, 400, { error: "invalid_grant" });
@@ -465,6 +468,27 @@ describe("Gmail security regressions (2026-12-12 audit)", () => {
     expect(gmail.status().state).toBe("disconnected");
     expect(readdirSync(dataDir)).toEqual([CREDENTIALS_FILE]);
     expect(isSecretFile(`data/${CREDENTIALS_FILE}.tmp-1234`)).toBe(true);
+  });
+
+  it("a cancel while Google's callback is being handled leaves Gmail disconnected, in memory and on disk", async () => {
+    const g = await fakeGoogle();
+    const dataDir = tempDir("co-gmail-");
+    const gmail = await createGmailService({ dataDir, log: silent, endpoints: endpointsFor(g), secrets: testSecretStore });
+    onCleanup(() => gmail.dispose());
+    let release!: () => void;
+    g.signInGate = new Promise<void>((r) => (release = r));
+    const page = finishSignIn(g, (await gmail.beginConnect(CLIENT)).authUrl);
+    await expect.poll(() => g.calls.some((c) => c.url === "/token" && c.body.includes("grant_type=authorization_code"))).toBe(true);
+
+    await gmail.disconnect(); // the user clicks Cancel sign-in while the code exchange is in flight
+    release();
+    expect(await (await page).text()).toContain("cancelled in Clockwork");
+
+    expect(gmail.status().state).toBe("disconnected");
+    expect(() => gmail.client()).toThrow(/isn't connected/);
+    expect(existsSync(path.join(dataDir, CREDENTIALS_FILE))).toBe(false);
+    const restarted = await createGmailService({ dataDir, log: silent, endpoints: endpointsFor(g), secrets: testSecretStore });
+    expect(restarted.status().state).toBe("disconnected");
   });
 
   it("SEC-08: two overlapping connects leave exactly one live callback listener", async () => {

@@ -72,6 +72,19 @@ describe("HTTP API", () => {
     expect(events.at(-1)).toMatchObject({ type: "error", code: "engine_unreachable" });
   });
 
+  it("sends a message with the longest attachment the composer allows, in a script that takes several bytes per character", async () => {
+    const { app } = await boot();
+    const id = await newConversation(app);
+    // 750,000 characters of Cyrillic is about 1.3 MB of JSON: over the 1 MB default, inside the message route's limit.
+    const content = "Привет мир. ".repeat(62_500).slice(0, 750_000);
+    const res = await postJson(app, `/api/conversations/${id}/messages`, { content: "Summarise this", provider: "ollama", model: "m", attachment: { name: "ru.pdf", content } });
+    expect(res.status).toBe(200);
+    expect((await readSse<ChatStreamEvent>(res)).at(-1)).toMatchObject({ type: "done" });
+    // The route still has a ceiling.
+    const huge = await postJson(app, `/api/conversations/${id}/messages`, { content: "x", provider: "ollama", model: "m", attachment: { name: "a.txt", content: "\u{1F600}".repeat(1_400_000) } }); // ~5.6 MB
+    expect(huge.status).toBe(413);
+  });
+
   it("rejects oversized bodies, foreign origins, rebinding hosts and non-JSON posts", async () => {
     const { app } = await boot();
     const port = new URL(app.url).port;

@@ -58,3 +58,15 @@ describe("writing bench view logic", () => {
     expect(judgeTrust(summary(3, 10))).toMatch(/rely on your own comparisons, not its scores\.$/);
   });
 });
+
+describe("caseBodyFromDraft limits (code-breaker CB-A2)", () => {
+  const ok = { title: "Reply", task: "email_reply" as const, instructions: "Reply politely.", material: "", checklist: "States the deadline", bannedPhrases: "" };
+  it("names the limit in plain words before anything is sent", () => {
+    expect(caseBodyFromDraft({ ...ok, material: "x".repeat(60_001) })).toEqual({ problem: "The material is longer than 60,000 characters. Keep the part the answer needs." });
+    expect(caseBodyFromDraft({ ...ok, checklist: `States the deadline\n${"y".repeat(301)}` })).toEqual({ problem: "Checklist item 2 is longer than 300 characters. Split it into shorter checks." });
+    expect(caseBodyFromDraft({ ...ok, bannedPhrases: `delve, ${"z".repeat(81)}` })).toEqual({ problem: "A phrase to avoid is longer than 80 characters. Shorten it." });
+    expect(caseBodyFromDraft({ ...ok, title: "t".repeat(201) })).toEqual({ problem: "Keep the title under 200 characters." });
+    expect(caseBodyFromDraft({ ...ok, instructions: "i".repeat(4_001) })).toEqual({ problem: "Keep what the model should do under 4,000 characters." });
+    expect(caseBodyFromDraft(ok)).toHaveProperty("body");
+  });
+});

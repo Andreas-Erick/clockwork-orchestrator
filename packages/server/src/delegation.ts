@@ -691,7 +691,9 @@ export function createDelegationService(deps: {
         if (!reparsed.success) {
           tasks.updateToolCall(record.id, { status: "failed", output: "Edited arguments failed validation.", decidedAt });
           emit(task.id);
-          return { text: "Error: the user's edited arguments were invalid.", sub, task };
+          // Say what was wrong, so the model can propose something the user can approve instead of repeating itself.
+          const why = reparsed.error.issues.map((i) => `${i.path.join(".") || "arguments"}: ${i.message}`).join("; ");
+          return { text: `Error: the user's edited arguments were invalid (${why}).`, sub, task };
         }
         effectiveData = reparsed.data;
         editedByUser = true;

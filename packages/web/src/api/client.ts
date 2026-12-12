@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { errorMessageOf } from "../lib/api-error.ts";
 import {
   BenchCaseInfo,
   BenchStreamEvent,
@@ -72,7 +73,7 @@ const OFFLINE_MESSAGE = "Can't reach the Clockwork server. Check that it's runni
 async function toApiError(res: Response): Promise<ApiError> {
   const body: unknown = await res.json().catch(() => null);
   const env = ErrorEnvelope.safeParse(body);
-  if (env.success) return new ApiError(env.data.code, env.data.message, res.status);
+  if (env.success) return new ApiError(env.data.code, errorMessageOf(env.data), res.status);
   return new ApiError("internal", `The server answered with an unexpected error (${res.status}).`, res.status);
 }
 

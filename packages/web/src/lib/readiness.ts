@@ -11,6 +11,8 @@ export interface ComposerState {
   readonly groundInFolder: boolean;
   readonly folders: number;
   readonly webResearch: boolean;
+  /** A document is being read right now (the reading bar already shows it, and a second pick must wait). */
+  readonly reading?: boolean;
   /** What the user has typed so far; a task about email gets email wording. */
   readonly draft: string;
 }
@@ -23,6 +25,7 @@ export interface Readiness {
 const MENTIONS_EMAIL = /\b(e-?mails?|inbox|gmail|mail|replies|reply)\b/i;
 
 export function readiness(s: ComposerState): Readiness | null {
+  if (s.reading) return null;
   if (s.mode === "chat" && s.writingMode === "academic_ieee" && !s.hasAttachment && !(s.groundInFolder && s.folders > 0)) {
     return { message: "Academic style cites only sources you give it.", actions: s.folders > 0 ? ["attach", "use-folder"] : ["attach"] };
   }

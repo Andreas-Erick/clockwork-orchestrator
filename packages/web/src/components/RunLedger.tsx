@@ -15,8 +15,9 @@ import {
   type ToolCallRecord,
 } from "@co/core";
 import { ApiError, api, subscribeTask } from "../api/client.ts";
-import { useNow } from "../lib/hooks.ts";
+import { useArmed, useNow } from "../lib/hooks.ts";
 import { modKey } from "../lib/format.ts";
+import { draftEditProblem, labelEditProblem, recipientsOf, splitList, webEditProblem } from "../lib/gate-edit.ts";
 import { gateShortcut } from "../lib/gate-keys.ts";
 import { STEP_VIEW, confidenceLabel, dependencyNote, rolesSummary } from "../lib/gear-train.ts";
 
@@ -250,7 +251,6 @@ const describeRemovedLabel = (name: string) => (name === "INBOX" ? "INBOX (archi
 const COMMAND_PARSE_ERROR = 'That edit couldn\'t be read. Keep each part in quotes, e.g. ["npm", "test"]. Your text is still here.';
 const EDIT_PARSE_ERROR = "That change couldn't be used. Your text is still here; press Back to start over.";
 const listOf = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
-const splitList = (text: string): string[] => text.split(",").map((x) => x.trim()).filter(Boolean);
 const RULE_PLACEHOLDER = "Optional: remember this as a rule for future tasks";
 
 export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError: (m: string) => void }) {
@@ -280,7 +280,7 @@ export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError:
   const [removeText, setRemoveText] = useState(listOf(call.args["remove"]).join(", "));
   const canEdit = p.kind !== "email_read";
   const dropRecipient = (address: string) => {
-    const keep = (text: string) => splitList(text).filter((x) => x.toLowerCase() !== address.toLowerCase()).join(", ");
+    const keep = (text: string) => recipientsOf(text).filter((x) => x.toLowerCase() !== address.toLowerCase()).join(", ");
     setToText(keep);
     setCcText(keep);
   };
@@ -312,19 +312,21 @@ export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError:
         }
         nextArgs = { argv: parsedArgv };
       } else if (p.kind === "email_draft") {
-        if (splitList(toText).length === 0) {
-          onError("Keep at least one recipient, or choose Deny.");
-          return;
-        }
-        nextArgs = { ...call.args, body: editedText, to: splitList(toText), cc: splitList(ccText) };
+        const to = recipientsOf(toText);
+        const cc = recipientsOf(ccText);
+        const problem = draftEditProblem(to, cc);
+        if (problem) return onError(problem);
+        nextArgs = { ...call.args, body: editedText, to, cc };
       } else if (p.kind === "web") {
+        const problem = webEditProblem(p.action, editedText);
+        if (problem) return onError(problem);
         nextArgs = p.action === "search" ? { ...call.args, query: editedText.trim() } : { url: editedText.trim() };
       } else if (p.kind === "email_labels") {
-        if (keepIds.size === 0) {
-          onError("Keep at least one email, or choose Deny.");
-          return;
-        }
-        nextArgs = { ids: [...keepIds], add: splitList(addText), remove: splitList(removeText) };
+        const add = splitList(addText);
+        const remove = splitList(removeText);
+        const problem = labelEditProblem(keepIds.size, add, remove);
+        if (problem) return onError(problem);
+        nextArgs = { ids: [...keepIds], add, remove };
       } else {
         nextArgs = JSON.parse(editedText) as Record<string, unknown>;
       }
@@ -698,7 +700,8 @@ export function RunLedger({
   const [error, setError] = useState<string | null>(null);
   const [revertNotice, setRevertNotice] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState(false);
-  const [revertArmed, setRevertArmed] = useState(false);
+  const revert = useArmed();
+  const revertArmed = revert.armed !== null;
   const [cancelArmed, setCancelArmed] = useState(false);
   const [pinning, setPinning] = useState(false);
   const [pinnedTaskId, setPinnedTaskId] = useState<string | null>(null);
@@ -940,12 +943,8 @@ export function RunLedger({
               }
               disabled={busyAction}
               onClick={() => {
-                if (!revertArmed) {
-                  setRevertArmed(true);
-                  window.setTimeout(() => setRevertArmed(false), 4_000);
-                  return;
-                }
-                setRevertArmed(false);
+                if (!revert.confirmable("revert")) return revert.arm("revert");
+                revert.disarm();
                 void handleRevert();
               }}
             >

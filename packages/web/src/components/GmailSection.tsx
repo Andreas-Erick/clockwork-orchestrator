@@ -33,7 +33,7 @@ export function GmailSection({
   const [clientSecret, setClientSecret] = useState("");
   const [authUrl, setAuthUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const { armed, arm, disarm } = useArmed();
+  const { armed, arm, disarm, confirmable } = useArmed();
   const disconnectArmed = armed !== null;
   const [loadFailed, setLoadFailed] = useState(false);
 
@@ -98,7 +98,7 @@ export function GmailSection({
   };
 
   const disconnect = async () => {
-    if (!disconnectArmed) return arm("disconnect");
+    if (!confirmable("disconnect")) return arm("disconnect");
     disarm();
     try {
       await api.disconnectGmail();

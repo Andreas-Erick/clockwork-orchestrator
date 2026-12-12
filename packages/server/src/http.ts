@@ -9,6 +9,11 @@ import type { ServerConfig } from "./config.ts";
 import type { Logger } from "./log.ts";
 
 export const MAX_BODY_BYTES = 1_000_000;
+/**
+ * Sending a chat message may carry an attachment of up to 800,000 characters (SendMessageBody). Counted in bytes that
+ * is up to 4 bytes per character in UTF-8, plus JSON escaping, so this one route reads up to 5 MB (code-breaker CB-A1).
+ */
+export const MAX_MESSAGE_BODY_BYTES = 5_000_000;
 export const SESSION_COOKIE = "co_session";
 
 export interface RequestContext {
@@ -115,18 +120,19 @@ export function sendError(res: ServerResponse, err: AppError, correlationId: str
   sendJson(res, HTTP_STATUS_BY_CODE[err.code], err.toEnvelope(correlationId));
 }
 
-export async function readJsonBody<S extends z.ZodType>(req: IncomingMessage, schema: S): Promise<z.output<S>> {
+export async function readJsonBody<S extends z.ZodType>(req: IncomingMessage, schema: S, maxBytes = MAX_BODY_BYTES): Promise<z.output<S>> {
   const type = req.headers["content-type"] ?? "";
   if (!type.startsWith("application/json")) {
     throw new AppError("validation_failed", "Send the request body as application/json.");
   }
+  const tooLarge = () => new AppError("payload_too_large", `The request body is larger than ${maxBytes / 1_000_000} MB.`);
   const declared = Number(req.headers["content-length"] ?? 0);
-  if (declared > MAX_BODY_BYTES) throw new AppError("payload_too_large", "The request body is larger than 1 MB.");
+  if (declared > maxBytes) throw tooLarge();
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req as AsyncIterable<Buffer>) {
     size += chunk.length;
-    if (size > MAX_BODY_BYTES) throw new AppError("payload_too_large", "The request body is larger than 1 MB.");
+    if (size > maxBytes) throw tooLarge();
     chunks.push(chunk);
   }
   let raw: unknown;

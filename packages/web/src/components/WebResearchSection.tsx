@@ -20,7 +20,7 @@ export function WebResearchSection({
   const [status, setStatus] = useState<WebStatus | null>(null);
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
-  const { armed, arm, disarm } = useArmed();
+  const { armed, arm, disarm, confirmable } = useArmed();
   const removeArmed = armed !== null;
   const [loadFailed, setLoadFailed] = useState(false);
 
@@ -51,7 +51,7 @@ export function WebResearchSection({
   };
 
   const remove = async () => {
-    if (!removeArmed) return arm("remove");
+    if (!confirmable("remove")) return arm("remove");
     disarm();
     try {
       await api.clearBraveKey();

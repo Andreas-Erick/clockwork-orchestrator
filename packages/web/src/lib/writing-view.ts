@@ -42,7 +42,15 @@ export function caseBodyFromDraft(d: CaseDraft): { body: WritingCaseBody } | { p
   if (!d.title.trim()) return { problem: "Give the case a title." };
   if (!d.instructions.trim()) return { problem: "Write what the model should do." };
   if (checklist.length === 0) return { problem: "Add at least one checklist item: something a good answer does." };
-  return { body: { title: d.title.trim(), task: d.task, instructions: d.instructions.trim(), material: d.material, checklist, bannedPhrases: parsePhrases(d.bannedPhrases) } };
+  // The server's limits (core WritingCaseBody), said here so the problem shows beside Save instead of after a request.
+  if (d.title.trim().length > 200) return { problem: "Keep the title under 200 characters." };
+  if (d.instructions.trim().length > 4_000) return { problem: "Keep what the model should do under 4,000 characters." };
+  if (d.material.length > 60_000) return { problem: "The material is longer than 60,000 characters. Keep the part the answer needs." };
+  const longItem = checklist.findIndex((c) => c.length > 300);
+  if (longItem >= 0) return { problem: `Checklist item ${longItem + 1} is longer than 300 characters. Split it into shorter checks.` };
+  const bannedPhrases = parsePhrases(d.bannedPhrases);
+  if (bannedPhrases.some((p) => p.length > 80)) return { problem: "A phrase to avoid is longer than 80 characters. Shorten it." };
+  return { body: { title: d.title.trim(), task: d.task, instructions: d.instructions.trim(), material: d.material, checklist, bannedPhrases } };
 }
 
 export const percent = (x: number | null): string => (x === null ? "–" : `${Math.round(x * 100)}%`);

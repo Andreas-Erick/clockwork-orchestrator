@@ -484,6 +484,9 @@ export async function createGmailService(opts: {
   }
 
   async function completeSignIn(p: PendingConnect, code: string): Promise<string> {
+    // The user can cancel (or disconnect, or start another sign-in) while Google answers; that must win.
+    const startedAt = generation;
+    const cancelled = () => new AppError("conflict", "The Gmail sign-in was cancelled in Clockwork before it finished.");
     const res = await postForm(endpoints.token, {
       code,
       client_id: p.clientId,
@@ -503,7 +506,13 @@ export async function createGmailService(opts: {
     const profile = Profile.safeParse(await profileRes.json().catch(() => null));
     if (!profile.success) throw new AppError("engine_error", "Gmail sent a reply Clockwork couldn't read.");
     const next = { clientId: p.clientId, clientSecret: p.clientSecret, refreshToken: tokens.data.refresh_token, email: profile.data.emailAddress };
+    if (pending !== p || generation !== startedAt) throw cancelled();
     await save(next);
+    if (generation !== startedAt) {
+      // Cancelled while the file was being written: take it back off disk.
+      if (file) await rm(file, { force: true });
+      throw cancelled();
+    }
     bumpGeneration();
     creds = next;
     expired = false;

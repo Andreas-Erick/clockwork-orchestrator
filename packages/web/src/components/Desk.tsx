@@ -701,6 +701,7 @@ export function Desk() {
             onDelegate={onDelegate}
             gmailConnected={gmailConnected}
             seed={composerSeed}
+            onSeedUsed={() => setComposerSeed(null)}
             onUseNotesFolder={() => void useNotesFolder()}
             onGetImageModel={() => void getImageModel()}
             renderHome={(fill, actions) => (

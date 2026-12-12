@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { canConfirm } from "./two-step.ts";
 
 /**
  * The armed step of a two-step button: `arm(key)` shows the confirm state for `ms`, then it lapses. One timer per caller,
  * restarted on every arm and cleared on disarm and unmount, so an old timer never cancels a fresh confirm step.
+ * `confirmable(key)` is true only for a deliberate second click, never the second half of a double-click.
  */
 export function useArmed(ms = 4_000) {
   const [armed, setArmed] = useState<string | null>(null);
   const timer = useRef<number | undefined>(undefined);
+  const armedAt = useRef(0);
   const disarm = useCallback(() => {
     window.clearTimeout(timer.current);
     setArmed(null);
@@ -14,13 +17,15 @@ export function useArmed(ms = 4_000) {
   const arm = useCallback(
     (key: string) => {
       window.clearTimeout(timer.current);
+      armedAt.current = performance.now();
       setArmed(key);
       timer.current = window.setTimeout(() => setArmed(null), ms);
     },
     [ms],
   );
   useEffect(() => () => window.clearTimeout(timer.current), []);
-  return { armed, arm, disarm } as const;
+  const confirmable = useCallback((key: string) => armed === key && canConfirm(armedAt.current, performance.now()), [armed]);
+  return { armed, arm, disarm, confirmable } as const;
 }
 
 /** Re-renders every `intervalMs` while `active`, returning the current time. One timer per caller, cleaned up. */

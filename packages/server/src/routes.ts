@@ -13,7 +13,7 @@ import {
 import type { ChatService } from "./chat.ts";
 import type { ServerConfig } from "./config.ts";
 import type { EnginesService } from "./engines.ts";
-import { SECURITY_HEADERS, SESSION_COOKIE, isAuthenticated, openSse, parseOrThrow, readJsonBody, sendJson, tokenMatches, type Route } from "./http.ts";
+import { MAX_MESSAGE_BODY_BYTES, SECURITY_HEADERS, SESSION_COOKIE, isAuthenticated, openSse, parseOrThrow, readJsonBody, sendJson, tokenMatches, type Route } from "./http.ts";
 import type { Store } from "./store.ts";
 
 const ID = "([0-9a-fA-F-]{36})";
@@ -150,7 +150,7 @@ export function buildRoutes(deps: { store: Store; engines: EnginesService; chat:
       pattern: new RegExp(`^/api/conversations/${ID}/messages$`),
       handler: async ({ req, res, params, signal, log }) => {
         const conv = requireConversation(params[0]);
-        const body = await readJsonBody(req, SendMessageBody);
+        const body = await readJsonBody(req, SendMessageBody, MAX_MESSAGE_BODY_BYTES);
         const sse = openSse<ChatStreamEvent>(res);
         try {
           await chat.send(conv.id, body, sse.send, signal);

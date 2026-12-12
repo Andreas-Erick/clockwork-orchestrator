@@ -57,6 +57,8 @@ interface Props {
   readonly gmailConnected: boolean;
   /** Text put into the composer from elsewhere (a new nonce each time). */
   readonly seed: { readonly text: string; readonly nonce: number } | null;
+  /** Called once the seed has filled the composer, so a remount doesn't fill it again. */
+  readonly onSeedUsed: () => void;
   readonly onUseNotesFolder: () => void;
   readonly onGetImageModel: () => void;
 }
@@ -410,6 +412,10 @@ export function Thread(props: Props) {
   const [attachAction, setAttachAction] = useState<AttachAction | null>(null);
   // Reading scanned pages can take minutes on a local vision model, so it can be stopped.
   const [ocrStop, setOcrStop] = useState<AbortController | null>(null);
+  // One document read at a time, whichever button started it (CB-B2); a running page read stops with the composer (CB-B3).
+  const readingRef = useRef(false);
+  const ocrRef = useRef<AbortController | null>(null);
+  useEffect(() => () => ocrRef.current?.abort(), []);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const streaming = thread.draft !== null;
@@ -456,11 +462,15 @@ export function Thread(props: Props) {
     inputRef.current?.focus();
     requestAnimationFrame(autosize);
   };
-  const pickFile = () => fileInputRef.current?.click();
+  const pickFile = () => {
+    if (!readingRef.current) fileInputRef.current?.click();
+  };
 
   const seedNonce = props.seed?.nonce;
   useEffect(() => {
-    if (props.seed) fillComposer(props.seed.text);
+    if (!props.seed) return;
+    fillComposer(props.seed.text);
+    props.onSeedUsed();
     // only a new seed (new nonce) fills the composer
   }, [seedNonce]);
 
@@ -470,13 +480,16 @@ export function Thread(props: Props) {
     if (!file) return;
     setAttachNote(null);
     setAttachAction(null);
+    if (readingRef.current) return;
     if (/\.pdf$/i.test(file.name) || file.type === "application/pdf") {
+      readingRef.current = true;
       setReadingFile(`Reading ${file.name}…`);
       try {
         let doc = await api.extractDocument(file);
         let stopped = false;
         if (doc.scannedPages.length > 0 && doc.ocrModel) {
           const stop = new AbortController();
+          ocrRef.current = stop;
           setOcrStop(stop);
           setReadingFile(`Reading scanned pages of ${file.name} with ${doc.ocrModel}…`);
           const read = await ocrDocument(file, (done, total, model) => setReadingFile(`Reading scanned pages of ${file.name} with ${model}: ${done} of ${total}`), stop.signal);
@@ -488,20 +501,26 @@ export function Thread(props: Props) {
         setAttachAction(stopped ? null : note.action);
         if (note.attach) {
           setAttachment({ name: file.name, content: doc.text });
-          // A first prompt for the most common job, only when the user hasn't started typing.
-          if (!text.trim()) fillComposer("Summarise this PDF in 5 bullet points, with page numbers.");
+          // A first prompt for the most common job, only when the user hasn't started typing (read live: OCR can take minutes).
+          if (!inputRef.current?.value.trim()) fillComposer("Summarise this PDF in 5 bullet points, with page numbers.");
         }
       } catch (err) {
         setAttachNote(err instanceof ApiError ? err.message : "Couldn't read that PDF.");
       } finally {
+        readingRef.current = false;
+        ocrRef.current = null;
         setOcrStop(null);
         setReadingFile(null);
       }
       return;
     }
-    const content = (await file.text()).slice(0, 750_000);
-    if (content.trim()) {
-      setAttachment({ name: file.name, content });
+    // Only the start of the file is kept, so only the start is read: a multi-GB log must not freeze the app (CB-A4).
+    try {
+      const content = (await file.slice(0, 3_000_000).text()).slice(0, 750_000);
+      if (content.trim()) setAttachment({ name: file.name, content });
+      else setAttachNote(`${file.name} is empty, so there's nothing to attach.`);
+    } catch {
+      setAttachNote(`Couldn't read ${file.name}.`);
     }
   };
 
@@ -535,6 +554,7 @@ export function Thread(props: Props) {
     groundInFolder: props.groundInWorkspace,
     folders: props.workspaces.length,
     webResearch: props.webResearch,
+    reading: readingFile !== null,
     draft: text,
   });
   const onReadinessAction = (a: ReadinessAction) => {
@@ -808,7 +828,7 @@ export function Thread(props: Props) {
                   <button
                     type="button"
                     className="btn btn--quiet"
-                    onClick={() => fileInputRef.current?.click()}
+                    onClick={pickFile}
                     title="Attach a PDF, text, code, log or CSV file (large files are read in parts)"
                     disabled={readingFile !== null}
                   >
