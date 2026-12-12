@@ -21,7 +21,6 @@ interface Props {
 const keyOf = (m: ModelRef) => `${m.provider}|${m.model}`;
 const errorText = (err: unknown, fallback: string) => (err instanceof ApiError ? err.message : fallback);
 const TASKS = Object.keys(WRITING_TASK_LABELS) as WritingTask[];
-const inputStyle = { background: "var(--bg-well)", border: "1px solid var(--hairline-strong)", borderRadius: "var(--r-sm)", padding: "6px 10px" } as const;
 const hint = { margin: 0, color: "var(--ink-2)", fontSize: "var(--fs-small)" } as const;
 
 export function WritingBenchSheet({ open, models, selection, onClose, onGetModels }: Props) {
@@ -30,8 +29,11 @@ export function WritingBenchSheet({ open, models, selection, onClose, onGetModel
   const [error, setError] = useState<string | null>(null);
   const [cases, setCases] = useState<WritingCase[]>([]);
   const [summary, setSummary] = useState<WritingSummary | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const errRef = useRef<HTMLDivElement>(null);
 
   const reload = useCallback(() => {
+    setLoadFailed(false);
     void api
       .writingCases()
       .then((r) => setCases(r.cases))
@@ -39,20 +41,27 @@ export function WritingBenchSheet({ open, models, selection, onClose, onGetModel
     void api
       .writingSummary()
       .then(setSummary)
-      .catch((err: unknown) => setError(errorText(err, "Couldn't load the results.")));
+      .catch((err: unknown) => (setLoadFailed(true), setError(errorText(err, "Couldn't load the results."))));
   }, []);
 
   useEffect(() => {
     if (open) reload();
   }, [open, reload]);
 
+  // Errors come from controls further down; bring the banner into view.
+  useEffect(() => {
+    if (error) errRef.current?.scrollIntoView({ block: "nearest" });
+  }, [error]);
+
   return (
-    <dialog ref={ref} className="sheet" aria-labelledby="writing-title" style={{ inlineSize: "min(980px, calc(100vw - 32px))" }}>
+    <dialog ref={ref} className="sheet sheet--wide" aria-labelledby="writing-title" style={{ inlineSize: "min(980px, calc(100vw - 32px))" }}>
       {open ? (
-        <div className="panel">
-          <div className="panel__head">
+        <>
+          <div className="sheet__head">
             <div>
-              <h2 id="writing-title">Which model writes best?</h2>
+              <h2 id="writing-title" className="sheet__title">
+                Which model writes best?
+              </h2>
               <p style={{ ...hint, marginBlockStart: "var(--s-1)" }}>
                 Test your models on writing like yours. A grading model checks each answer against what a good answer must do; when you pick the
                 better of two answers (models hidden), your picks count most.
@@ -63,42 +72,67 @@ export function WritingBenchSheet({ open, models, selection, onClose, onGetModel
             </button>
           </div>
 
-          <div className="mode-switch" role="group" aria-label="Writing Bench section">
-            {(
-              [
-                ["results", "Results"],
-                ["run", "Test a model"],
-                ["compare", "Pick the better answer"],
-                ["cases", `Writing tests (${cases.length})`],
-              ] as const
-            ).map(([id, label]) => (
-              <button key={id} type="button" aria-pressed={view === id} onClick={() => (setView(id), setError(null))}>
-                {label}
-              </button>
-            ))}
-          </div>
-
-          {error ? (
-            <div className="turn__error" role="alert">
-              <p>{error}</p>
-              <button type="button" className="btn btn--quiet" onClick={() => setError(null)}>
-                Dismiss
-              </button>
+          <div className="sheet__body" style={{ display: "grid", gap: "var(--s-3)", alignContent: "start" }}>
+            <div className="mode-switch" role="group" aria-label="Writing Bench section" style={{ justifySelf: "start", maxInlineSize: "100%", flexWrap: "wrap" }}>
+              {(
+                [
+                  ["results", "Results"],
+                  ["run", "Test a model"],
+                  ["compare", "Pick the better answer"],
+                  ["cases", `Writing tests (${cases.length})`],
+                ] as const
+              ).map(([id, label]) => (
+                <button key={id} type="button" aria-pressed={view === id} onClick={() => (setView(id), setError(null))}>
+                  {label}
+                </button>
+              ))}
             </div>
-          ) : null}
 
-          {view === "results" ? <Results summary={summary} onRun={() => setView("run")} /> : null}
-          {view === "run" ? <RunPanel cases={cases} models={models} selection={selection} onError={setError} onFinished={reload} onGetModels={onGetModels} /> : null}
-          {view === "compare" ? <ComparePanel onError={setError} onChose={reload} onGoRun={() => setView("run")} /> : null}
-          {view === "cases" ? <CasesPanel cases={cases} onError={setError} onChanged={reload} /> : null}
-        </div>
+            {error ? (
+              <div ref={errRef} className="turn__error" role="alert">
+                <p>{error}</p>
+                <button type="button" className="btn btn--quiet" onClick={() => setError(null)}>
+                  Dismiss
+                </button>
+              </div>
+            ) : null}
+
+            {view === "results" ? <Results summary={summary} loadFailed={loadFailed} onRetry={reload} onRun={() => setView("run")} /> : null}
+            {view === "run" ? <RunPanel cases={cases} models={models} selection={selection} onError={setError} onFinished={reload} onGetModels={onGetModels} /> : null}
+            {view === "compare" ? <ComparePanel onError={setError} onChose={reload} onGoRun={() => setView("run")} /> : null}
+            {view === "cases" ? <CasesPanel cases={cases} onError={setError} onChanged={reload} /> : null}
+          </div>
+        </>
       ) : null}
     </dialog>
   );
 }
 
-function Results({ summary, onRun }: { readonly summary: WritingSummary | null; readonly onRun: () => void }) {
-  if (!summary) return <p style={hint}>Loading results…</p>;
+function Results({
+  summary,
+  loadFailed,
+  onRetry,
+  onRun,
+}: {
+  readonly summary: WritingSummary | null;
+  readonly loadFailed: boolean;
+  readonly onRetry: () => void;
+  readonly onRun: () => void;
+}) {
+  if (!summary) {
+    return loadFailed ? (
+      <p style={hint}>
+        Couldn't load the results.{" "}
+        <button type="button" className="btn btn--quiet" onClick={onRetry}>
+          Try again
+        </button>
+      </p>
+    ) : (
+      <p style={hint} role="status">
+        Loading results…
+      </p>
+    );
+  }
   const groups = statsByTask(summary.stats);
   if (groups.length === 0) {
     return (
@@ -123,32 +157,38 @@ function Results({ summary, onRun }: { readonly summary: WritingSummary | null; 
           <h3 id={`wb-${g.task}`} style={{ margin: "var(--s-3) 0 var(--s-1)", fontSize: "var(--fs-body)" }}>
             {g.label}
           </h3>
-          <table className="num" style={{ inlineSize: "100%", borderCollapse: "collapse", fontSize: "var(--fs-small)" }}>
-            <thead>
-              <tr style={{ textAlign: "left", color: "var(--ink-2)" }}>
-                <th scope="col">Model</th>
-                <th scope="col" title="Share of what a good answer must do that this model's answers did, as graded">
-                  Meets the checklist
-                </th>
-                <th scope="col" title="When you picked the better of two answers (models hidden)">
-                  Your picks
-                </th>
-                <th scope="col">Avg. time</th>
-                <th scope="col">Tests</th>
-              </tr>
-            </thead>
-            <tbody>
-              {g.rows.map((r) => (
-                <tr key={`${r.provider}|${r.model}`} style={{ borderBlockStart: "1px solid var(--hairline)" }}>
-                  <td style={{ overflowWrap: "anywhere" }}>{r.model}</td>
-                  <td>{percent(r.meanScore)}</td>
-                  <td>{record(r)}</td>
-                  <td>{r.meanSeconds === null ? "–" : formatDuration(r.meanSeconds * 1000)}</td>
-                  <td>{r.answered}</td>
+          <div className="table-wrap">
+            <table className="models num">
+              <thead>
+                <tr>
+                  <th scope="col">Model</th>
+                  <th scope="col" className="num" title="Share of what a good answer must do that this model's answers did, as graded">
+                    Meets the checklist
+                  </th>
+                  <th scope="col" title="When you picked the better of two answers (models hidden)">
+                    Your picks
+                  </th>
+                  <th scope="col" className="num">
+                    Avg. time
+                  </th>
+                  <th scope="col" className="num">
+                    Tests
+                  </th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {g.rows.map((r) => (
+                  <tr key={`${r.provider}|${r.model}`}>
+                    <td style={{ overflowWrap: "anywhere", minInlineSize: "16ch" }}>{r.model}</td>
+                    <td className="num">{percent(r.meanScore)}</td>
+                    <td style={{ whiteSpace: "nowrap" }}>{record(r)}</td>
+                    <td className="num">{r.meanSeconds === null ? "–" : formatDuration(r.meanSeconds * 1000)}</td>
+                    <td className="num">{r.answered}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </section>
       ))}
     </>
@@ -212,7 +252,16 @@ function RunPanel({
     }
   };
 
-  if (models.length === 0) return <p style={hint}>Install a model first (Models & engines), then come back to measure it.</p>;
+  if (models.length === 0) {
+    return (
+      <div className="notice" style={{ flexDirection: "column", alignItems: "flex-start" }}>
+        <p>Download a model first, then come back to test it.</p>
+        <button type="button" className="btn btn--primary" onClick={onGetModels}>
+          Get a model
+        </button>
+      </div>
+    );
+  }
   return (
     <>
       <div style={{ display: "flex", gap: "var(--s-2)", flexWrap: "wrap", alignItems: "end" }}>
@@ -263,10 +312,17 @@ function RunPanel({
       ) : null}
 
       {info ? (
-        <p role="status" style={{ margin: 0 }}>
-          {running ? `Working: ${answers.length} of ${info.total} done.` : mean !== undefined ? `Done. Average checklist score: ${percent(mean)}.` : "Stopped."} Graded by{" "}
-          <strong>{info.judgeModel ?? "–"}</strong>
-          {info.selfJudged ? <span className="pill pill--warn"> grading its own answers: a second model gives a fairer grade</span> : null}
+        <p role="status" style={{ margin: 0, overflowWrap: "anywhere" }}>
+          <span className="num">
+            {running ? `Working: ${answers.length} of ${info.total} done.` : mean !== undefined ? `Done. Average checklist score: ${percent(mean)}.` : "Stopped."}
+          </span>{" "}
+          Graded by <strong>{info.judgeModel ?? "–"}</strong>
+          {info.selfJudged ? (
+            <>
+              {" "}
+              <span className="pill pill--warn pill--wrap">grading its own answers: a second model gives a fairer grade</span>
+            </>
+          ) : null}
         </p>
       ) : null}
 
@@ -282,13 +338,20 @@ function RunPanel({
                   </span>
                 </summary>
                 <div className="receipt__body">
-                  {a.error ? <p className="turn__error">{a.error}</p> : null}
+                  {a.error ? (
+                    <div className="turn__error">
+                      <p>{a.error}</p>
+                    </div>
+                  ) : null}
                   {a.judgeError ? <p style={hint}>{a.judgeError} The answer is kept for blind comparisons.</p> : null}
                   {a.verdicts.length ? (
                     <ul style={{ margin: 0, paddingInlineStart: "var(--s-5)" }} aria-label="Checklist">
                       {a.verdicts.map((v, i) => (
                         <li key={i} style={{ overflowWrap: "anywhere" }}>
-                          <span aria-label={v.met ? "met" : "not met"}>{v.met ? "✓" : "✗"}</span> {v.criterion}{" "}
+                          <span aria-hidden="true" style={{ color: v.met ? "var(--ok)" : "var(--danger)" }}>
+                            {v.met ? "✓" : "✗"}
+                          </span>
+                          <span className="sr-only">{v.met ? "Met:" : "Not met:"}</span> {v.criterion}{" "}
                           <span style={{ color: "var(--ink-2)" }}>
                             · {v.by === "rule" ? "checked automatically" : v.reason}
                           </span>
@@ -352,7 +415,7 @@ function ComparePanel({ onError, onChose, onGoRun }: { readonly onError: (m: str
   const c = pair.case;
   return (
     <>
-      <p style={{ margin: 0 }}>
+      <p style={{ margin: 0, overflowWrap: "anywhere" }}>
         <span className="pill">{WRITING_TASK_LABELS[c.task]}</span> <strong>{c.title}</strong>
       </p>
       <p style={{ margin: 0, overflowWrap: "anywhere" }}>{c.instructions}</p>
@@ -364,10 +427,10 @@ function ComparePanel({ onError, onChose, onGoRun }: { readonly onError: (m: str
           </div>
         </details>
       ) : null}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "var(--s-3)" }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 280px), 1fr))", gap: "var(--s-3)" }}>
         {(["a", "b"] as const).map((side) => (
-          <section key={side} aria-label={`Answer ${side.toUpperCase()}`}>
-            <h3 style={{ margin: "0 0 var(--s-1)", fontSize: "var(--fs-body)" }}>
+          <section key={side} aria-label={`Answer ${side.toUpperCase()}`} style={{ minInlineSize: 0 }}>
+            <h3 style={{ margin: "0 0 var(--s-1)", fontSize: "var(--fs-body)", overflowWrap: "anywhere" }}>
               Answer {side.toUpperCase()}
               {reveal ? (
                 <span style={{ fontWeight: "normal", color: "var(--ink-2)" }}>
@@ -416,13 +479,16 @@ function CasesPanel({ cases, onError, onChanged }: { readonly cases: readonly Wr
   const [editing, setEditing] = useState<{ id: string | null; draft: CaseDraft } | null>(null);
   const [saving, setSaving] = useState(false);
   const [armed, setArmed] = useState<string | null>(null);
+  // Shown beside Save, where the click was, not in the banner at the top of the sheet.
+  const [problem, setProblem] = useState<string | null>(null);
   const samples = cases.filter((c) => c.source === "sample").length;
 
   const save = async (e: FormEvent) => {
     e.preventDefault();
     if (!editing || saving) return;
     const built = caseBodyFromDraft(editing.draft);
-    if ("problem" in built) return onError(built.problem);
+    if ("problem" in built) return setProblem(built.problem);
+    setProblem(null);
     setSaving(true);
     onError(null);
     try {
@@ -452,7 +518,7 @@ function CasesPanel({ cases, onError, onChanged }: { readonly cases: readonly Wr
     }
   };
 
-  const set = (patch: Partial<CaseDraft>) => setEditing((cur) => (cur ? { ...cur, draft: { ...cur.draft, ...patch } } : cur));
+  const set = (patch: Partial<CaseDraft>) => (setProblem(null), setEditing((cur) => (cur ? { ...cur, draft: { ...cur.draft, ...patch } } : cur)));
 
   if (editing) {
     const d = editing.draft;
@@ -461,7 +527,7 @@ function CasesPanel({ cases, onError, onChanged }: { readonly cases: readonly Wr
         <div style={{ display: "flex", gap: "var(--s-2)", flexWrap: "wrap" }}>
           <label className="field" style={{ flex: 2, minInlineSize: "220px" }}>
             <span>Title</span>
-            <input value={d.title} onChange={(e) => set({ title: e.target.value })} style={inputStyle} />
+            <input value={d.title} onChange={(e) => set({ title: e.target.value })} />
           </label>
           <label className="field" style={{ flex: 1, minInlineSize: "160px" }}>
             <span>Task</span>
@@ -476,27 +542,32 @@ function CasesPanel({ cases, onError, onChanged }: { readonly cases: readonly Wr
         </div>
         <label className="field">
           <span>What the model should do</span>
-          <textarea rows={3} value={d.instructions} onChange={(e) => set({ instructions: e.target.value })} style={inputStyle} />
+          <textarea rows={3} value={d.instructions} onChange={(e) => set({ instructions: e.target.value })} />
         </label>
         <label className="field">
           <span>Material (an email, a paper excerpt with [page N] markers, numbered sources, a draft)</span>
-          <textarea rows={8} value={d.material} onChange={(e) => set({ material: e.target.value })} style={inputStyle} />
+          <textarea rows={8} value={d.material} onChange={(e) => set({ material: e.target.value })} />
         </label>
         <label className="field">
           <span title="The judge answers each one yes or no. Specific, checkable items work best, like 'States the deadline as 20 March'.">
             Checklist: one thing a good answer does per line (up to 12)
           </span>
-          <textarea rows={6} value={d.checklist} onChange={(e) => set({ checklist: e.target.value })} style={inputStyle} />
+          <textarea rows={6} value={d.checklist} onChange={(e) => set({ checklist: e.target.value })} />
         </label>
         <label className="field">
           <span>Words or phrases to avoid (separate with commas, checked automatically)</span>
-          <input value={d.bannedPhrases} onChange={(e) => set({ bannedPhrases: e.target.value })} style={inputStyle} />
+          <input value={d.bannedPhrases} onChange={(e) => set({ bannedPhrases: e.target.value })} />
         </label>
+        {problem ? (
+          <p className="field__error" role="alert" style={{ margin: 0 }}>
+            {problem}
+          </p>
+        ) : null}
         <div style={{ display: "flex", gap: "var(--s-2)" }}>
           <button type="submit" className="btn btn--primary" disabled={saving}>
             {saving ? "Saving…" : "Save case"}
           </button>
-          <button type="button" className="btn btn--quiet" onClick={() => setEditing(null)}>
+          <button type="button" className="btn btn--quiet" onClick={() => (setEditing(null), setProblem(null))}>
             Cancel
           </button>
         </div>

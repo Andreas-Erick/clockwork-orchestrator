@@ -96,9 +96,10 @@ export function Home(p: Props) {
       {ready ? (
         <section className="home__starters" aria-label="Try one of these">
           {STARTERS.map((s) => (
-            <button key={s.text} type="button" className="starter" onClick={() => p.onStarter(s.mode, s.text, s.prepare)} title={s.hint}>
+            <button key={s.text} type="button" className="starter" onClick={() => p.onStarter(s.mode, s.text, s.prepare)}>
               <span className="starter__mode">{s.label}</span>
               <span className="starter__text">{s.text}</span>
+              {s.hint ? <span className="starter__hint">{s.hint}</span> : null}
             </button>
           ))}
         </section>

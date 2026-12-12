@@ -20,21 +20,31 @@ export function ConnectionsSheet({ open, focus, onClose, onTryInbox }: Props) {
   const [error, setError] = useState<string | null>(null);
   const gmailRef = useRef<HTMLDivElement>(null);
   const webRef = useRef<HTMLDivElement>(null);
+  const errRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open) return;
     setError(null);
     const target = focus === "gmail" ? gmailRef.current : focus === "web" ? webRef.current : null;
     target?.scrollIntoView({ block: "nearest" });
+    // Keyboard users land on the section they asked for, not on Close.
+    target?.querySelector<HTMLElement>("summary")?.focus();
   }, [open, focus]);
 
+  // An error from a control further down would otherwise appear above the part of the sheet in view.
+  useEffect(() => {
+    if (error) errRef.current?.scrollIntoView({ block: "nearest" });
+  }, [error]);
+
   return (
-    <dialog ref={ref} className="sheet" aria-labelledby="connections-title" style={{ inlineSize: "min(760px, calc(100vw - 32px))" }}>
+    <dialog ref={ref} className="sheet sheet--wide" aria-labelledby="connections-title" style={{ inlineSize: "min(760px, calc(100vw - 32px))" }}>
       {open ? (
-        <div className="panel">
-          <div className="panel__head">
+        <>
+          <div className="sheet__head">
             <div>
-              <h2 id="connections-title">Connections</h2>
+              <h2 id="connections-title" className="sheet__title">
+                Connections
+              </h2>
               <p style={{ margin: "var(--s-1) 0 0", fontSize: "var(--fs-small)", color: "var(--ink-2)" }}>
                 Accounts and online sources the AI can use. Your chats and files stay on this PC; anything that goes online asks you first.
               </p>
@@ -43,22 +53,24 @@ export function ConnectionsSheet({ open, focus, onClose, onTryInbox }: Props) {
               Close
             </button>
           </div>
-          {error ? (
-            <div className="turn__error" role="alert">
-              <p>{error}</p>
-              <button type="button" className="btn btn--quiet" onClick={() => setError(null)}>
-                Dismiss
-              </button>
+          <div className="sheet__body" style={{ display: "grid", gap: "var(--s-3)", alignContent: "start" }}>
+            {error ? (
+              <div ref={errRef} className="turn__error" role="alert">
+                <p>{error}</p>
+                <button type="button" className="btn btn--quiet" onClick={() => setError(null)}>
+                  Dismiss
+                </button>
+              </div>
+            ) : null}
+            <div ref={gmailRef}>
+              {/* Remounted per focus, so "Connect Gmail…" always opens this section expanded. */}
+              <GmailSection key={`gmail-${focus ?? "none"}`} open={open} onError={setError} defaultOpen={focus === "gmail"} onTryInbox={onTryInbox} />
             </div>
-          ) : null}
-          <div ref={gmailRef}>
-            {/* Remounted per focus, so "Connect Gmail…" always opens this section expanded. */}
-            <GmailSection key={`gmail-${focus ?? "none"}`} open={open} onError={setError} defaultOpen={focus === "gmail"} onTryInbox={onTryInbox} />
+            <div ref={webRef}>
+              <WebResearchSection key={`web-${focus ?? "none"}`} open={open} onError={setError} defaultOpen={focus === "web"} />
+            </div>
           </div>
-          <div ref={webRef}>
-            <WebResearchSection key={`web-${focus ?? "none"}`} open={open} onError={setError} defaultOpen={focus === "web"} />
-          </div>
-        </div>
+        </>
       ) : null}
     </dialog>
   );

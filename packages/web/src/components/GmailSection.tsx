@@ -3,14 +3,13 @@ import type { GmailStatus } from "@co/core";
 import { ApiError, api } from "../api/client.ts";
 
 const POLL_MS = 2_000;
-const inputStyle = { background: "var(--bg-well)", border: "1px solid var(--hairline-strong)", borderRadius: "var(--r-sm)", padding: "6px 10px" } as const;
 const hint = { margin: 0, color: "var(--ink-2)", fontSize: "var(--fs-small)" } as const;
 
 /** Google's own setup pages for a personal Gmail key (Google Auth Platform). */
 const GOOGLE_STEPS = [
   { href: "https://console.cloud.google.com/apis/library/gmail.googleapis.com", label: "Turn on Gmail access", detail: "Sign in to Google, create a project if asked, then choose Enable." },
   { href: "https://console.cloud.google.com/auth/audience", label: "Add yourself as a tester", detail: "Choose External, then add your own Gmail address under test users." },
-  { href: "https://console.cloud.google.com/auth/clients/create", label: "Create your key", detail: "Pick the type Desktop app, then copy its two values into the boxes below." },
+  { href: "https://console.cloud.google.com/auth/clients/create", label: "Create your key", detail: "Pick the type Desktop app, then copy its two values (the ID ends in apps.googleusercontent.com) into the boxes below." },
 ] as const;
 
 /** Connects a Gmail mailbox for tasks (ADR-0009): read and search freely, labels and drafts behind approval. */
@@ -33,13 +32,17 @@ export function GmailSection({
   const [authUrl, setAuthUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [disconnectArmed, setDisconnectArmed] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
 
-  useEffect(() => {
-    if (!open) return;
+  const load = () => {
+    setLoadFailed(false);
     void api
       .gmailStatus()
       .then(setStatus)
-      .catch(() => undefined);
+      .catch(() => setLoadFailed(true));
+  };
+  useEffect(() => {
+    if (open) load();
   }, [open]);
 
   // While the browser sign-in is open, the server is the one that hears back from Google: watch it for the result.
@@ -80,6 +83,17 @@ export function GmailSection({
     });
   };
 
+  // Leaves a sign-in that is waiting for Google (a mistyped key would otherwise wait out the server's 5 minutes).
+  const cancelSignIn = async () => {
+    try {
+      await api.disconnectGmail();
+      setStatus({ state: "disconnected", email: null, error: null });
+      setAuthUrl(null);
+    } catch (err) {
+      onError(err instanceof ApiError ? err.message : "Couldn't cancel the sign-in.");
+    }
+  };
+
   const disconnect = async () => {
     if (!disconnectArmed) {
       setDisconnectArmed(true);
@@ -96,9 +110,13 @@ export function GmailSection({
     }
   };
 
-  const state = status?.state ?? "disconnected";
+  const state = status?.state ?? null;
   const summary =
-    state === "connected" ? `connected as ${status?.email}` : state === "expired" ? "sign in again" : state === "pending" ? "waiting for sign-in" : "not connected";
+    state === null
+      ? loadFailed
+        ? "couldn't check"
+        : "checking…"
+      : state === "connected" ? `connected as ${status?.email}` : state === "expired" ? "sign in again" : state === "pending" ? "waiting for sign-in" : "not connected";
   const disconnectButton = (
     <button
       type="button"
@@ -111,7 +129,7 @@ export function GmailSection({
   );
 
   return (
-    <details className="receipt" open={defaultOpen || undefined}>
+    <details className="receipt receipt--section" open={defaultOpen || undefined}>
       <summary>
         <span>Gmail · {summary}</span>
         <span style={{ color: "var(--ink-2)", fontSize: "var(--fs-small)", marginInlineStart: "var(--s-2)" }}>
@@ -123,6 +141,21 @@ export function GmailSection({
           The AI can search and read your mail. Adding labels, archiving and saving reply drafts each wait for your OK. Clockwork never sends or deletes
           email: you send drafts yourself from Gmail.
         </p>
+
+        {state === null ? (
+          loadFailed ? (
+            <p style={hint}>
+              Couldn't check whether Gmail is connected.{" "}
+              <button type="button" className="btn btn--quiet" onClick={load}>
+                Try again
+              </button>
+            </p>
+          ) : (
+            <p style={hint} role="status">
+              Checking Gmail…
+            </p>
+          )
+        ) : null}
 
         {status?.error ? (
           <div className="notice" role="status">
@@ -149,23 +182,37 @@ export function GmailSection({
             <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void startSignIn(api.reconnectGmail)}>
               {busy ? "Opening…" : "Reconnect"}
             </button>
-            {disconnectButton}
+            <span style={{ marginInlineStart: "auto" }}>{disconnectButton}</span>
           </div>
         ) : null}
 
         {state === "pending" ? (
-          <p role="status" style={{ margin: 0 }}>
-            Finish signing in to Google in your browser. This updates by itself when you're done. If Google says it hasn't verified the app, that's
-            expected: it's your own key, so choose Continue.
-            {authUrl ? (
-              <>
-                {" "}
-                <a href={authUrl} target="_blank" rel="noopener noreferrer">
-                  Open the sign-in page again
-                </a>
-              </>
-            ) : null}
-          </p>
+          <div style={{ display: "flex", gap: "var(--s-2)", alignItems: "center", flexWrap: "wrap" }}>
+            <p role="status" style={{ margin: 0, flex: "1 1 32ch" }}>
+              Finish signing in to Google in your browser. This updates by itself when you're done. If Google says it hasn't verified the app, that's
+              expected: it's your own key, so choose Continue.
+              {authUrl ? (
+                <>
+                  {" "}
+                  <a href={authUrl} target="_blank" rel="noopener noreferrer">
+                    Open the sign-in page again
+                  </a>
+                </>
+              ) : null}
+            </p>
+            <button
+              type="button"
+              className="btn btn--quiet"
+              onClick={() => void cancelSignIn()}
+              title={
+                status?.email
+                  ? "Stops waiting for Google. Clockwork forgets this Gmail sign-in, so you'll paste your key again."
+                  : "Stops waiting for Google, so you can fix the key and try again."
+              }
+            >
+              Cancel sign-in
+            </button>
+          </div>
         ) : null}
 
         {state === "disconnected" ? (
@@ -182,13 +229,13 @@ export function GmailSection({
               ))}
               <li>Connect below. Google will say it hasn't verified this app: that's expected, because the key is yours. Choose Continue.</li>
             </ol>
-            <form onSubmit={connect} style={{ display: "flex", gap: "var(--s-2)", flexWrap: "wrap" }}>
+            <form onSubmit={connect} className="inline-form">
               <input
                 aria-label="Key ID from Google"
-                placeholder="Key ID (ends in apps.googleusercontent.com)"
+                placeholder="Key ID"
                 value={clientId}
                 onChange={(e) => setClientId(e.target.value)}
-                style={{ flex: 2, minInlineSize: "220px", ...inputStyle }}
+                style={{ flex: 2, minInlineSize: "180px" }}
               />
               <input
                 aria-label="Key password from Google"
@@ -197,7 +244,7 @@ export function GmailSection({
                 autoComplete="off"
                 value={clientSecret}
                 onChange={(e) => setClientSecret(e.target.value)}
-                style={{ flex: 1, minInlineSize: "160px", ...inputStyle }}
+                style={{ flex: 1, minInlineSize: "140px" }}
               />
               <button type="submit" className="btn btn--primary" disabled={busy || !clientId.trim() || !clientSecret.trim()}>
                 {busy ? "Opening…" : "Connect Gmail"}

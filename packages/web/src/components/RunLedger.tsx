@@ -203,7 +203,7 @@ export function PlanReview({ view, onError }: { view: TaskView; onError: (m: str
         ))}
       </ol>
       {usesSearch && searchBlocker === null ? (
-        <label className="toggle" style={{ paddingInline: 0 }} title="Every search still appears in this run as it happens. Opening a web page still asks each time.">
+        <label className="toggle toggle--block" title="Every search still appears in this run as it happens. Opening a web page still asks each time.">
           <input type="checkbox" checked={batchSearches} onChange={(e) => setBatchSearches(e.target.checked)} />
           Approve this plan's web searches together (opening pages still asks)
         </label>
@@ -232,7 +232,12 @@ function RecipientList({ addresses, flagged, replying }: { addresses: readonly s
         <span key={a}>
           {i > 0 ? ", " : null}
           <code>{a}</code>
-          {replying && isNew.has(a.toLowerCase()) ? <span className="pill pill--warn"> not in this conversation</span> : null}
+          {replying && isNew.has(a.toLowerCase()) ? (
+            <>
+              {" "}
+              <span className="pill pill--warn">not in this conversation</span>
+            </>
+          ) : null}
         </span>
       ))}
     </>
@@ -456,7 +461,7 @@ export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError:
         )
       ) : p.kind === "email_draft" ? (
         <>
-          <p className="gate__path" style={{ overflowWrap: "anywhere" }}>
+          <p className="gate__path">
             To <RecipientList addresses={p.to} flagged={p.newRecipients} replying={p.inReplyTo !== null} />
             {p.cc.length ? (
               <>
@@ -471,7 +476,7 @@ export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError:
               this answers. Text inside an email can try to steer a reply to someone else.
             </p>
           ) : null}
-          <p className="gate__path" style={{ overflowWrap: "anywhere" }}>
+          <p className="gate__path">
             Subject <strong>{p.subject}</strong>
             {p.inReplyTo ? <> · answers “{p.inReplyTo}”</> : null}
           </p>
@@ -482,9 +487,9 @@ export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError:
               <label htmlFor={`edit-cc-${call.id}`}>Cc</label>
               <input id={`edit-cc-${call.id}`} value={ccText} onChange={(e) => setCcText(e.target.value)} />
               {p.inReplyTo !== null && p.newRecipients.length > 0 ? (
-                <div style={{ display: "flex", gap: "var(--s-2)", flexWrap: "wrap" }}>
+                <div className="gate__chips">
                   {p.newRecipients.map((a) => (
-                    <button key={a} type="button" className="btn btn--quiet" onClick={() => dropRecipient(a)}>
+                    <button key={a} type="button" className="btn btn--quiet gate__remove" onClick={() => dropRecipient(a)}>
                       Remove {a}
                     </button>
                   ))}
@@ -500,7 +505,7 @@ export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError:
                 {draftLines(p.body)} line{draftLines(p.body) === 1 ? "" : "s"}
                 {draftLines(p.body) > 14 ? " · scroll to read all of it before approving" : ""}
               </p>
-              <pre className="gate__diff" style={{ whiteSpace: "pre-wrap" }}>{p.body}</pre>
+              <pre className="gate__diff gate__diff--prose">{p.body}</pre>
             </>
           )}
           <p className="gate__path">
@@ -510,10 +515,10 @@ export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError:
       ) : p.kind === "email_labels" ? (
         mode === "edit" ? (
           <div className="field">
-            <fieldset style={{ border: 0, margin: 0, padding: 0 }}>
+            <fieldset className="gate__checks">
               <legend>Emails to change</legend>
               {p.messages.map((m) => (
-                <label key={m.id} className="toggle" style={{ paddingInline: 0, overflowWrap: "anywhere" }}>
+                <label key={m.id} className="toggle toggle--block" style={{ overflowWrap: "anywhere" }}>
                   <input
                     type="checkbox"
                     checked={keepIds.has(m.id)}
@@ -537,7 +542,7 @@ export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError:
           </div>
         ) : (
           <>
-            <p className="gate__path" style={{ overflowWrap: "anywhere" }}>
+            <p className="gate__path">
               {p.add.length ? (
                 <>
                   Add <strong>{p.add.join(", ")}</strong>
@@ -551,10 +556,10 @@ export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError:
                 </>
               ) : null}
             </p>
-            <ul style={{ margin: 0, paddingInlineStart: "var(--s-5)", overflowWrap: "anywhere" }} aria-label="Emails">
+            <ul className="gate__list" aria-label="Emails">
               {p.messages.map((m) => (
                 <li key={m.id}>
-                  {m.subject || "(no subject)"} <span style={{ color: "var(--ink-2)" }}>· {m.from}</span>
+                  {m.subject || "(no subject)"} <span className="muted">· {m.from}</span>
                 </li>
               ))}
             </ul>
@@ -571,11 +576,11 @@ export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError:
       ) : p.kind === "web" ? (
         <>
           {p.action === "search" ? (
-            <p className="gate__path" style={{ overflowWrap: "anywhere" }}>
+            <p className="gate__path">
               Search <code>{p.query}</code> on {p.source}
             </p>
           ) : (
-            <p className="gate__path" style={{ overflowWrap: "anywhere" }}>
+            <p className="gate__path">
               Open <code>{p.url}</code>
             </p>
           )}
@@ -584,15 +589,15 @@ export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError:
       ) : p.kind === "email_read" && mode !== "edit" ? (
         <>
           {p.query !== null ? (
-            <p className="gate__path" style={{ overflowWrap: "anywhere" }}>
+            <p className="gate__path">
               Search <code>{p.query}</code>
             </p>
           ) : null}
           {p.messages.length ? (
-            <ul style={{ margin: 0, paddingInlineStart: "var(--s-5)", overflowWrap: "anywhere" }} aria-label="Email to read">
+            <ul className="gate__list" aria-label="Email to read">
               {p.messages.map((m) => (
                 <li key={m.id}>
-                  {m.subject || "(no subject)"} <span style={{ color: "var(--ink-2)" }}>· {m.from}</span>
+                  {m.subject || "(no subject)"} <span className="muted">· {m.from}</span>
                 </li>
               ))}
             </ul>
@@ -622,7 +627,7 @@ export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError:
             }}
           />
           {reason.trim().length >= 3 ? (
-            <label className="toggle" style={{ paddingInline: 0 }}>
+            <label className="toggle toggle--block">
               <input type="checkbox" checked={rememberRule} onChange={(e) => setRememberRule(e.target.checked)} />
               Remember this as a rule for future tasks
             </label>

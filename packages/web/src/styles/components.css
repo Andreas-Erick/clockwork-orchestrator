@@ -109,7 +109,7 @@
   line-height: var(--lh-body);
 }
 .composer__row { display: flex; align-items: center; gap: var(--s-2); flex-wrap: wrap; }
-.composer__hint { font-size: var(--fs-meta); color: var(--ink-2); margin-inline-end: auto; padding-inline-start: var(--s-2); }
+.composer__hint { font-size: var(--fs-meta); color: var(--ink-2); padding-inline-start: var(--s-2); }
 .toggle { display: inline-flex; align-items: center; gap: var(--s-2); font-size: var(--fs-meta); color: var(--ink-2); cursor: pointer; padding: var(--s-1) var(--s-2); border-radius: var(--r-sm); }
 .toggle:hover { color: var(--ink-1); }
 .toggle input { accent-color: var(--accent); margin: 0; }
@@ -234,7 +234,11 @@ dialog.drawer[open] { animation: slide-in var(--t-space) var(--ease-out); }
 .gate-card h1 { margin: 0; font: 600 var(--fs-title) / var(--lh-tight) var(--font-display); }
 .gate-card p { margin: 0; color: var(--ink-2); font-size: var(--fs-small); overflow-wrap: anywhere; }
 .field { display: grid; gap: var(--s-1); font-size: var(--fs-small); }
-.field input { background: var(--bg-well); border: 1px solid var(--hairline-strong); border-radius: var(--r-sm); padding: var(--s-2) var(--s-3); min-block-size: 36px; }
+.field input:not([type="checkbox"]), .field select, .field textarea { background: var(--bg-well); border: 1px solid var(--hairline-strong); border-radius: var(--r-sm); padding: var(--s-2) var(--s-3); min-block-size: 36px; min-inline-size: 0; }
+.field select { inline-size: 100%; }
+.field textarea { resize: vertical; font: inherit; }
+/* A label that follows another control starts a new group, so it sits closer to its own input than to the one above. */
+.field > label:not(:first-child), .field > fieldset + label { margin-block-start: var(--s-2); }
 .field__error { color: var(--danger); font-size: var(--fs-meta); overflow-wrap: anywhere; }
 
 /* ---------- Run ledger ---------- */
@@ -325,7 +329,7 @@ dialog.drawer[open] { animation: slide-in var(--t-space) var(--ease-out); }
 .home__mark { inline-size: 44px; block-size: 44px; flex: none; color: var(--ink-1); padding: 8px; border-radius: var(--r-lg); background: var(--bg-surface); border: 1px solid var(--hairline-strong); box-shadow: var(--rim), var(--shadow-pop); }
 .home__hero h1 { margin: 0; font: 600 clamp(22px, 2.4vw, 28px) / var(--lh-tight) var(--font-display); letter-spacing: -0.025em; text-wrap: balance; }
 .home__hero p { margin: var(--s-2) 0 0; color: var(--ink-2); max-inline-size: 62ch; }
-.home__starters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: var(--s-3); }
+.home__starters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: var(--s-3); }
 .starter {
   display: grid; gap: var(--s-2); align-content: start; text-align: start;
   padding: var(--s-4); border-radius: var(--r-lg);
@@ -370,7 +374,7 @@ dialog.drawer[open] { animation: slide-in var(--t-space) var(--ease-out); }
   white-space: nowrap;
 }
 /* For sentence-length pills (warnings, verification notes) that must wrap instead of widening their pane. */
-.pill--wrap { white-space: normal; overflow-wrap: anywhere; min-inline-size: 0; line-height: 1.4; }
+.pill--wrap { white-space: normal; overflow-wrap: anywhere; min-inline-size: 0; line-height: 1.4; border-radius: var(--r-sm); padding: 3px 8px; }
 .pill--ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 35%, transparent); background: color-mix(in srgb, var(--ok) 9%, transparent); }
 .pill--warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 35%, transparent); background: color-mix(in srgb, var(--warn) 9%, transparent); }
 .pill--accent { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, transparent); background: color-mix(in srgb, var(--accent) 9%, transparent); }
@@ -405,10 +409,12 @@ dialog.drawer[open] { animation: slide-in var(--t-space) var(--ease-out); }
 .receipt__citations code { font: 11.5px var(--font-mono); color: var(--accent); }
 
 .attachment-bar {
-  display: flex; align-items: center; justify-content: space-between; gap: var(--s-2);
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2);
   padding: var(--s-1) var(--s-2); border-block-end: 1px solid var(--hairline);
 }
-.attachment-bar .pill { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }
+.attachment-bar__text { flex: 1 1 24ch; min-inline-size: 0; font-size: var(--fs-small); color: var(--ink-2); overflow-wrap: anywhere; }
+.attachment-bar .pill { min-inline-size: 0; max-inline-size: 100%; overflow: hidden; }
+.attachment-bar .pill + .btn { margin-inline-start: auto; }
 .attachment-bar .btn { flex: none; }
 
 .gate__editor {
@@ -1108,3 +1114,36 @@ dialog.drawer[open] { animation: slide-in var(--t-space) var(--ease-out); }
 
 .turn__actions { display: flex; gap: var(--s-2); margin-block-start: var(--s-1); }
 .turn__actions .btn { min-block-size: 28px; padding-inline: var(--s-2); font-size: var(--fs-meta); }
+
+/* ---------- UI polish pass 2026-12-12: new screens ---------- */
+/* Long names (PDFs, model ids) inside a pill or button end in "…" instead of being cut. */
+.pill__name, .btn__label { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer__row .btn { max-inline-size: 100%; }
+/* Related composer controls wrap together; Send/Stop stays at the end of the row. */
+.composer__group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); min-inline-size: 0; max-inline-size: 100%; }
+.composer__style { max-inline-size: 34ch; }
+.composer__send { display: flex; align-items: center; gap: var(--s-2); margin-inline-start: auto; }
+/* Approval-card forms */
+.gate__checks { border: 0; margin: 0; padding: 0; display: grid; gap: var(--s-1); min-inline-size: 0; }
+.gate__chips { display: flex; flex-wrap: wrap; gap: var(--s-2); }
+.gate__remove { white-space: normal; overflow-wrap: anywhere; text-align: start; max-inline-size: 100%; }
+.gate__remove:hover:not(:disabled) { color: var(--danger); }
+.gate__diff--prose { white-space: pre-wrap; overflow-wrap: anywhere; }
+.gate__list { margin: 0; padding-inline-start: var(--s-5); overflow-wrap: anywhere; }
+.muted { color: var(--ink-2); }
+/* A checkbox beside a label that may wrap to several lines sits on the first line. */
+.toggle--block { padding-inline: 0; align-items: flex-start; }
+.toggle--block input { margin-block-start: 2px; flex: none; }
+/* Settings-style details (Connections) */
+.receipt--section { font-size: var(--fs-small); }
+.receipt--section > summary > :first-child { color: var(--ink-1); }
+.receipt summary > span { min-inline-size: 0; overflow-wrap: anywhere; }
+.receipt__body a { color: var(--accent); }
+/* One-line forms in sheets (keys, samples): the app's input style without a per-file copy. */
+.inline-form { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); }
+.inline-form input:not([type="checkbox"]), .inline-form textarea, .inline-form select {
+  background: var(--bg-well); border: 1px solid var(--hairline-strong); border-radius: var(--r-sm);
+  padding: var(--s-1) var(--s-2); min-block-size: 32px; min-inline-size: 0; font-size: var(--fs-small);
+}
+.inline-form textarea { resize: vertical; inline-size: 100%; }
+.starter__hint { font-size: var(--fs-meta); color: var(--ink-2); line-height: 1.4; }

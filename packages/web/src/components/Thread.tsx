@@ -630,7 +630,9 @@ export function Thread(props: Props) {
         <div className="composer__box">
           {readingFile ? (
             <div className="attachment-bar" role="status">
-              <span className="pill" style={{ overflowWrap: "anywhere" }}>{readingFile}</span>
+              <span className="pill" title={readingFile}>
+                <span className="pill__name">{readingFile}</span>
+              </span>
               {ocrStop ? (
                 <button type="button" className="btn btn--quiet" onClick={() => ocrStop.abort()}>
                   Stop
@@ -640,7 +642,7 @@ export function Thread(props: Props) {
           ) : null}
           {attachNote ? (
             <div className="attachment-bar" role="status">
-              <span style={{ fontSize: "var(--fs-small)", color: "var(--ink-2)", overflowWrap: "anywhere" }}>{attachNote}</span>
+              <span className="attachment-bar__text">{attachNote}</span>
               {attachAction ? (
                 <button
                   type="button"
@@ -661,8 +663,8 @@ export function Thread(props: Props) {
           ) : null}
           {attachment ? (
             <div className="attachment-bar">
-              <span className="pill pill--accent">
-                📄 {attachment.name} · {(attachment.content.length / 1024).toFixed(1)} KB
+              <span className="pill pill--accent" title={attachment.name}>
+                📄 <span className="pill__name">{attachment.name}</span> · {(attachment.content.length / 1024).toFixed(1)} KB
                 {attachment.content.length > 18_000 ? " (large file, read in parts)" : ""}
               </span>
               <button type="button" className="btn btn--quiet" onClick={() => setAttachment(null)} aria-label="Remove attached file">
@@ -672,17 +674,13 @@ export function Thread(props: Props) {
           ) : null}
           {ready ? (
             <div className="attachment-bar" role="note">
-              <span style={{ fontSize: "var(--fs-small)", color: "var(--ink-2)", overflowWrap: "anywhere" }}>{ready.message}</span>
+              <span className="attachment-bar__text">{ready.message}</span>
+              {/* "Choose a folder…" is already in the row below, so the line offers only the one-click folder. */}
               {ready.actions.map((a) => (
                 <button key={a} type="button" className="btn" onClick={() => onReadinessAction(a)}>
                   {READINESS_LABELS[a]}
                 </button>
               ))}
-              {props.mode === "delegate" ? (
-                <button type="button" className="btn btn--quiet" onClick={props.onOpenWorkspaces}>
-                  Choose another folder…
-                </button>
-              ) : null}
             </div>
           ) : null}
           <label className="sr-only" htmlFor="composer-input">
@@ -718,7 +716,7 @@ export function Thread(props: Props) {
 
             {props.mode === "delegate" ? (
               props.workspaces.length ? (
-                <>
+                <span className="composer__group">
                   <label className="sr-only" htmlFor="ws-select">
                     Workspace
                   </label>
@@ -737,11 +735,11 @@ export function Thread(props: Props) {
                     type="button"
                     className="btn btn--quiet"
                     onClick={props.onOpenWorkspaces}
-                    title="Choose a faster model for task steps, and a bigger one for steps that fail"
+                    title={props.stepModel ? `Steps run on ${props.stepModel}. Choose a faster model for task steps, and a bigger one for steps that fail.` : "Choose a faster model for task steps, and a bigger one for steps that fail"}
                   >
-                    {props.stepModel ? `Steps on ${props.stepModel}` : "Step models…"}
+                    <span className="btn__label">{props.stepModel ? `Steps on ${props.stepModel}` : "Step models…"}</span>
                   </button>
-                </>
+                </span>
               ) : (
                 <button type="button" className="btn btn--quiet" onClick={props.onOpenWorkspaces}>
                   Choose a folder…
@@ -772,46 +770,51 @@ export function Thread(props: Props) {
                   ))}
                 </div>
                 {props.workspaces.length > 0 ? (
-                  <label className="toggle" title="Answer using your files in the chosen folder, and point to where each fact came from.">
-                    <input
-                      type="checkbox"
-                      checked={props.groundInWorkspace}
-                      onChange={(e) => props.onGroundInWorkspaceChange(e.target.checked)}
-                    />
-                    Use my folder
-                  </label>
+                  <span className="composer__group">
+                    <label className="toggle" title="Answer using your files in the chosen folder, and point to where each fact came from.">
+                      <input
+                        type="checkbox"
+                        checked={props.groundInWorkspace}
+                        onChange={(e) => props.onGroundInWorkspaceChange(e.target.checked)}
+                      />
+                      Use my folder
+                    </label>
+                    {props.groundInWorkspace ? (
+                      <select
+                        aria-label="Grounded workspace"
+                        value={props.workspaceId ?? ""}
+                        onChange={(e) => props.onWorkspaceChange(e.target.value)}
+                      >
+                        {props.workspaces.map((w) => (
+                          <option key={w.id} value={w.id}>
+                            {w.name}
+                          </option>
+                        ))}
+                      </select>
+                    ) : null}
+                  </span>
                 ) : null}
-                {props.groundInWorkspace && props.workspaces.length > 0 ? (
+                <span className="composer__group">
                   <select
-                    aria-label="Grounded workspace"
-                    value={props.workspaceId ?? ""}
-                    onChange={(e) => props.onWorkspaceChange(e.target.value)}
+                    aria-label="Writing style"
+                    className="composer__style"
+                    title="Academic: cites only your own sources (a PDF you attach, or your folder with Use my folder) as numbered references [1], IEEE style, and checks every citation after the reply."
+                    value={props.writingMode}
+                    onChange={(e) => props.onWritingModeChange(e.target.value === "academic_ieee" ? "academic_ieee" : "normal")}
                   >
-                    {props.workspaces.map((w) => (
-                      <option key={w.id} value={w.id}>
-                        {w.name}
-                      </option>
-                    ))}
+                    <option value="normal">Normal style</option>
+                    <option value="academic_ieee">Academic, numbered citations [1]</option>
                   </select>
-                ) : null}
-                <select
-                  aria-label="Writing style"
-                  title="Academic: cites only your own sources (a PDF you attach, or your folder with Use my folder) as numbered references [1], IEEE style, and checks every citation after the reply."
-                  value={props.writingMode}
-                  onChange={(e) => props.onWritingModeChange(e.target.value === "academic_ieee" ? "academic_ieee" : "normal")}
-                >
-                  <option value="normal">Normal style</option>
-                  <option value="academic_ieee">Academic, numbered citations [1]</option>
-                </select>
-                <button
-                  type="button"
-                  className="btn btn--quiet"
-                  onClick={() => fileInputRef.current?.click()}
-                  title="Attach a PDF, text, code, log or CSV file (large files are read in parts)"
-                  disabled={readingFile !== null}
-                >
-                  📎 Attach file
-                </button>
+                  <button
+                    type="button"
+                    className="btn btn--quiet"
+                    onClick={() => fileInputRef.current?.click()}
+                    title="Attach a PDF, text, code, log or CSV file (large files are read in parts)"
+                    disabled={readingFile !== null}
+                  >
+                    📎 Attach file
+                  </button>
+                </span>
               </>
             )}
 
@@ -824,18 +827,20 @@ export function Thread(props: Props) {
               accept=".pdf,.txt,.md,.json,.csv,.ts,.tsx,.js,.py,.sql,.log,.yaml,.yml,.xml,.html"
               onChange={(e) => void onPickFile(e)}
             />
-            <span className="composer__hint">
-              <kbd>Enter</kbd> to {props.mode === "delegate" ? "plan" : "send"}
+            <span className="composer__send">
+              <span className="composer__hint">
+                <kbd>Enter</kbd> to {props.mode === "delegate" ? "plan" : "send"}
+              </span>
+              {streaming ? (
+                <button type="button" className="btn" onClick={props.onStop} aria-keyshortcuts="Escape">
+                  Stop <kbd>Esc</kbd>
+                </button>
+              ) : (
+                <button type="button" className="btn btn--primary" disabled={!text.trim() || blockedReason !== null} onClick={() => void submit(text)}>
+                  {props.mode === "delegate" ? "Plan task" : "Send"}
+                </button>
+              )}
             </span>
-            {streaming ? (
-              <button type="button" className="btn" onClick={props.onStop} aria-keyshortcuts="Escape">
-                Stop <kbd>Esc</kbd>
-              </button>
-            ) : (
-              <button type="button" className="btn btn--primary" disabled={!text.trim() || blockedReason !== null} onClick={() => void submit(text)}>
-                {props.mode === "delegate" ? "Plan task" : "Send"}
-              </button>
-            )}
           </div>
         </div>
         <span className="sr-only" aria-live="polite">

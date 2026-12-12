@@ -1,7 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { ApiError, api, type WebStatus } from "../api/client.ts";
 
-const inputStyle = { background: "var(--bg-well)", border: "1px solid var(--hairline-strong)", borderRadius: "var(--r-sm)", padding: "6px 10px" } as const;
 const hint = { margin: 0, color: "var(--ink-2)", fontSize: "var(--fs-small)" } as const;
 const BRAVE_KEY_PAGE = "https://brave.com/search/api/";
 
@@ -20,13 +19,17 @@ export function WebResearchSection({
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [removeArmed, setRemoveArmed] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
 
-  useEffect(() => {
-    if (!open) return;
+  const load = () => {
+    setLoadFailed(false);
     void api
       .webStatus()
       .then(setStatus)
-      .catch(() => undefined);
+      .catch(() => setLoadFailed(true));
+  };
+  useEffect(() => {
+    if (open) load();
   }, [open]);
 
   const save = async (e: FormEvent) => {
@@ -62,9 +65,9 @@ export function WebResearchSection({
   const ready = status?.sources.filter((s) => s.available).length ?? 0;
   const total = status?.sources.length ?? 0;
   return (
-    <details className="receipt" open={defaultOpen || undefined}>
+    <details className="receipt receipt--section" open={defaultOpen || undefined}>
       <summary>
-        <span>Web research · {status ? `${ready} of ${total} places to search ready` : "…"}</span>
+        <span>Web research · {status ? `${ready} of ${total} places to search ready` : loadFailed ? "couldn't check" : "checking…"}</span>
         <span style={{ color: "var(--ink-2)", fontSize: "var(--fs-small)", marginInlineStart: "var(--s-2)" }}>Academic papers work without any setup</span>
       </summary>
       <div className="receipt__body">
@@ -81,7 +84,20 @@ export function WebResearchSection({
             ))}
           </ul>
         ) : null}
-        {status?.braveConfigured ? (
+        {!status ? (
+          loadFailed ? (
+            <p style={hint}>
+              Couldn't check the search settings.{" "}
+              <button type="button" className="btn btn--quiet" onClick={load}>
+                Try again
+              </button>
+            </p>
+          ) : (
+            <p style={hint} role="status">
+              Checking…
+            </p>
+          )
+        ) : status.braveConfigured ? (
           <div style={{ display: "flex", gap: "var(--s-2)", alignItems: "center", flexWrap: "wrap" }}>
             <span style={hint}>Your Brave key is saved, encrypted on this PC.</span>
             <button
@@ -101,7 +117,7 @@ export function WebResearchSection({
                 Get a free key ↗
               </a>
             </p>
-            <form onSubmit={(e) => void save(e)} style={{ display: "flex", gap: "var(--s-2)", flexWrap: "wrap" }}>
+            <form onSubmit={(e) => void save(e)} className="inline-form">
               <input
                 aria-label="Brave Search key"
                 type="password"
@@ -109,7 +125,7 @@ export function WebResearchSection({
                 placeholder="Paste your Brave Search key"
                 value={key}
                 onChange={(e) => setKey(e.target.value)}
-                style={{ flex: 1, minInlineSize: "220px", ...inputStyle }}
+                style={{ flex: 1, minInlineSize: "200px" }}
               />
               <button type="submit" className="btn" disabled={busy || !key.trim()}>
                 {busy ? "Saving…" : "Save key"}
