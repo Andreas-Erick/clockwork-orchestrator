@@ -205,7 +205,7 @@ function GlassBoxReceipt({ message }: { message: StoredMessage }) {
           <div>
             <strong>Citation check:</strong> {citationSummary(r.citationCheck)}
             {r.citationCheck.problems.length ? (
-              <ul style={{ margin: 0, paddingInlineStart: "var(--s-5)" }}>
+              <ul className="gate__list">
                 {r.citationCheck.problems.map((p, i) => (
                   <li key={i}>{p}</li>
                 ))}
