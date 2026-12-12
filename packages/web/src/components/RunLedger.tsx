@@ -5,6 +5,7 @@ import {
   SUBTASK_TOKEN_BUDGET,
   assertNever,
   assessPlanRisk,
+  searchesWithoutAskingBlocker,
   isTerminalTask,
   type AcceptanceCheck,
   type DecideToolCallBody,
@@ -69,6 +70,12 @@ const TOOL_PLAIN: Readonly<Record<string, string>> = {
   fs_write: "write files",
   fs_edit: "edit files",
   shell: "run commands",
+  gmail_search: "search your mail",
+  gmail_read: "read emails",
+  gmail_label: "label or archive emails",
+  gmail_draft: "save reply drafts",
+  web_search: "search online",
+  web_read: "open web pages",
 };
 
 function plainToolList(tools: readonly string[]): string {
@@ -87,11 +94,14 @@ export function PlanReview({ view, onError }: { view: TaskView; onError: (m: str
   const [plan, setPlan] = useState<Plan | null>(initial);
   const [dirty, setDirty] = useState(false);
   const [pending, setPending] = useState(false);
+  const [batchSearches, setBatchSearches] = useState(false);
   useEffect(() => {
     if (!dirty) setPlan(view.task.plan);
   }, [view.task.plan, dirty]);
   if (!plan) return null;
   const risk = assessPlanRisk(plan);
+  const usesSearch = plan.subtasks.some((s) => s.tools.includes("web_search"));
+  const searchBlocker = view.task.webResearch && usesSearch ? searchesWithoutAskingBlocker(plan, { webResearch: true, sensitive: false }) : "n/a";
 
   const update = (next: Plan) => {
     setPlan(next);
@@ -109,7 +119,7 @@ export function PlanReview({ view, onError }: { view: TaskView; onError: (m: str
     setPending(true);
     try {
       if (dirty) await api.editPlan(view.task.id, plan);
-      await api.approvePlan(view.task.id);
+      await api.approvePlan(view.task.id, batchSearches && searchBlocker === null ? { searchesWithoutAsking: true } : undefined);
       setDirty(false);
     } catch (err) {
       onError(err instanceof ApiError ? err.message : "Couldn't start the run.");
@@ -143,9 +153,9 @@ export function PlanReview({ view, onError }: { view: TaskView; onError: (m: str
         <div className="receipt-badges" role="note">
           <span
             className="pill pill--warn pill--wrap"
-            title={`Reads untrusted content (${risk.ingestTools.join(", ")}) and can send data out (${risk.egressTools.join(", ")}). Text in a file or tool result could try to steer a later step. Check each outbound call at the gate.`}
+            title={`Reads: ${risk.ingestTools.map((t) => TOOL_PLAIN[t] ?? t).join(", ")}. Can send out: ${risk.egressTools.map((t) => TOOL_PLAIN[t] ?? t).join(", ")}. Text inside a file, email or web page could try to steer a later step.`}
           >
-            ⚠ Untrusted input + outbound tools: review each gated call carefully
+            ⚠ This task reads outside text and can send things out. Look at each request before you approve it.
           </span>
         </div>
       ) : null}
@@ -192,8 +202,16 @@ export function PlanReview({ view, onError }: { view: TaskView; onError: (m: str
           </li>
         ))}
       </ol>
+      {usesSearch && searchBlocker === null ? (
+        <label className="toggle" style={{ paddingInline: 0 }} title="Every search still appears in this run as it happens. Opening a web page still asks each time.">
+          <input type="checkbox" checked={batchSearches} onChange={(e) => setBatchSearches(e.target.checked)} />
+          Approve this plan's web searches together (opening pages still asks)
+        </label>
+      ) : usesSearch && searchBlocker !== "n/a" ? (
+        <p className="ledger__hint">Each web search will ask you: {searchBlocker}</p>
+      ) : null}
       <p className="ledger__hint">
-        Edit steps before running. Every file change and command still asks for your approval. Up to {MAX_SUBTASKS} steps.
+        Edit steps before running. Every file change, email change and online request still asks for your approval. Up to {MAX_SUBTASKS} steps.
       </p>
       <button type="button" className="btn btn--primary" disabled={pending || plan.subtasks.some((s) => s.goal.trim().length < 3)} onClick={() => void run()}>
         {pending ? "Starting…" : "Run plan"} <kbd>{modKey}</kbd>
@@ -224,7 +242,10 @@ function RecipientList({ addresses, flagged, replying }: { addresses: readonly s
 /** Plain words for the system labels whose removal has a familiar meaning in Gmail. */
 const describeRemovedLabel = (name: string) => (name === "INBOX" ? "INBOX (archive)" : name === "UNREAD" ? "UNREAD (mark as read)" : name);
 
-const EDIT_PARSE_ERROR = 'That edit couldn\'t be read. Keep each part in quotes, e.g. ["npm", "test"]. Your text is still here.';
+const COMMAND_PARSE_ERROR = 'That edit couldn\'t be read. Keep each part in quotes, e.g. ["npm", "test"]. Your text is still here.';
+const EDIT_PARSE_ERROR = "That change couldn't be used. Your text is still here; press Back to start over.";
+const listOf = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+const splitList = (text: string): string[] => text.split(",").map((x) => x.trim()).filter(Boolean);
 const RULE_PLACEHOLDER = "Optional: remember this as a rule for future tasks";
 
 export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError: (m: string) => void }) {
@@ -242,8 +263,22 @@ export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError:
           ? p.argsJson
           : p.kind === "email_draft"
             ? p.body
-            : JSON.stringify(call.args, null, 2);
+            : p.kind === "web"
+              ? (p.action === "search" ? p.query : p.url) ?? ""
+              : JSON.stringify(call.args, null, 2);
   const [editedText, setEditedText] = useState(initialEditText);
+  // Plain forms for the email and web cards, instead of raw arguments.
+  const [toText, setToText] = useState(listOf(call.args["to"]).join(", "));
+  const [ccText, setCcText] = useState(listOf(call.args["cc"]).join(", "));
+  const [keepIds, setKeepIds] = useState<ReadonlySet<string>>(() => new Set(listOf(call.args["ids"])));
+  const [addText, setAddText] = useState(listOf(call.args["add"]).join(", "));
+  const [removeText, setRemoveText] = useState(listOf(call.args["remove"]).join(", "));
+  const canEdit = p.kind !== "email_read";
+  const dropRecipient = (address: string) => {
+    const keep = (text: string) => splitList(text).filter((x) => x.toLowerCase() !== address.toLowerCase()).join(", ");
+    setToText(keep);
+    setCcText(keep);
+  };
   const [instinctText, setInstinctText] = useState("");
   // Deliberately NOT auto-focused: a gate appearing mid-typing must not let a stray "A" approve a write.
   // The A/E/D shortcuts work once the user clicks into the card or tabs to one of its buttons.
@@ -267,12 +302,24 @@ export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError:
       } else if (p.kind === "command") {
         const parsedArgv = JSON.parse(editedText) as unknown;
         if (!Array.isArray(parsedArgv) || !parsedArgv.every((x) => typeof x === "string")) {
-          onError(EDIT_PARSE_ERROR);
+          onError(COMMAND_PARSE_ERROR);
           return;
         }
         nextArgs = { argv: parsedArgv };
       } else if (p.kind === "email_draft") {
-        nextArgs = { ...call.args, body: editedText };
+        if (splitList(toText).length === 0) {
+          onError("Keep at least one recipient, or choose Deny.");
+          return;
+        }
+        nextArgs = { ...call.args, body: editedText, to: splitList(toText), cc: splitList(ccText) };
+      } else if (p.kind === "web") {
+        nextArgs = p.action === "search" ? { ...call.args, query: editedText.trim() } : { url: editedText.trim() };
+      } else if (p.kind === "email_labels") {
+        if (keepIds.size === 0) {
+          onError("Keep at least one email, or choose Deny.");
+          return;
+        }
+        nextArgs = { ids: [...keepIds], add: splitList(addText), remove: splitList(removeText) };
       } else {
         nextArgs = JSON.parse(editedText) as Record<string, unknown>;
       }
@@ -284,7 +331,7 @@ export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError:
       });
     } catch {
       // editedText is untouched and mode stays "edit", so the user's text remains in the box.
-      onError(EDIT_PARSE_ERROR);
+      onError(p.kind === "command" ? COMMAND_PARSE_ERROR : EDIT_PARSE_ERROR);
     }
   };
 
@@ -308,7 +355,7 @@ export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError:
       targetEditable: target?.isContentEditable ?? false,
     });
     if (action === "approve") (e.preventDefault(), void decide({ decision: "approve" }));
-    if (action === "edit") (e.preventDefault(), setMode("edit"));
+    if (action === "edit" && canEdit) (e.preventDefault(), setMode("edit"));
     if (action === "deny") (e.preventDefault(), setMode("deny"));
   };
   const title =
@@ -430,6 +477,19 @@ export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError:
           </p>
           {mode === "edit" ? (
             <div className="field">
+              <label htmlFor={`edit-to-${call.id}`}>To (separate addresses with commas)</label>
+              <input id={`edit-to-${call.id}`} value={toText} onChange={(e) => setToText(e.target.value)} />
+              <label htmlFor={`edit-cc-${call.id}`}>Cc</label>
+              <input id={`edit-cc-${call.id}`} value={ccText} onChange={(e) => setCcText(e.target.value)} />
+              {p.inReplyTo !== null && p.newRecipients.length > 0 ? (
+                <div style={{ display: "flex", gap: "var(--s-2)", flexWrap: "wrap" }}>
+                  {p.newRecipients.map((a) => (
+                    <button key={a} type="button" className="btn btn--quiet" onClick={() => dropRecipient(a)}>
+                      Remove {a}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
               <label htmlFor={`edit-draft-${call.id}`}>Edit the draft text</label>
               <textarea id={`edit-draft-${call.id}`} className="gate__editor" rows={10} value={editedText} onChange={(e) => setEditedText(e.target.value)} />
               <input placeholder={RULE_PLACEHOLDER} aria-label={RULE_PLACEHOLDER} value={instinctText} onChange={(e) => setInstinctText(e.target.value)} />
@@ -449,7 +509,32 @@ export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError:
         </>
       ) : p.kind === "email_labels" ? (
         mode === "edit" ? (
-          <textarea className="gate__editor" rows={6} aria-label="Edit the label change" value={editedText} onChange={(e) => setEditedText(e.target.value)} />
+          <div className="field">
+            <fieldset style={{ border: 0, margin: 0, padding: 0 }}>
+              <legend>Emails to change</legend>
+              {p.messages.map((m) => (
+                <label key={m.id} className="toggle" style={{ paddingInline: 0, overflowWrap: "anywhere" }}>
+                  <input
+                    type="checkbox"
+                    checked={keepIds.has(m.id)}
+                    onChange={(e) =>
+                      setKeepIds((cur) => {
+                        const next = new Set(cur);
+                        if (e.target.checked) next.add(m.id);
+                        else next.delete(m.id);
+                        return next;
+                      })
+                    }
+                  />
+                  {m.subject || "(no subject)"} · {m.from}
+                </label>
+              ))}
+            </fieldset>
+            <label htmlFor={`edit-add-${call.id}`}>Add labels (separate with commas)</label>
+            <input id={`edit-add-${call.id}`} value={addText} onChange={(e) => setAddText(e.target.value)} placeholder="e.g. Needs reply" />
+            <label htmlFor={`edit-remove-${call.id}`}>Remove labels (INBOX archives, UNREAD marks as read)</label>
+            <input id={`edit-remove-${call.id}`} value={removeText} onChange={(e) => setRemoveText(e.target.value)} />
+          </div>
         ) : (
           <>
             <p className="gate__path" style={{ overflowWrap: "anywhere" }}>
@@ -478,7 +563,12 @@ export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError:
             </p>
           </>
         )
-      ) : p.kind === "web" && mode !== "edit" ? (
+      ) : p.kind === "web" && mode === "edit" ? (
+        <div className="field">
+          <label htmlFor={`edit-web-${call.id}`}>{p.action === "search" ? "Search for" : "Address"}</label>
+          <input id={`edit-web-${call.id}`} value={editedText} onChange={(e) => setEditedText(e.target.value)} />
+        </div>
+      ) : p.kind === "web" ? (
         <>
           {p.action === "search" ? (
             <p className="gate__path" style={{ overflowWrap: "anywhere" }}>
@@ -555,9 +645,11 @@ export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError:
             <button type="button" className="btn btn--primary" disabled={pending} onClick={() => void decide({ decision: "approve" })} aria-keyshortcuts="A">
               Approve <kbd>A</kbd>
             </button>
-            <button type="button" className="btn" disabled={pending} onClick={() => setMode("edit")} aria-keyshortcuts="E">
-              Edit <kbd>E</kbd>
-            </button>
+            {canEdit ? (
+              <button type="button" className="btn" disabled={pending} onClick={() => setMode("edit")} aria-keyshortcuts="E">
+                Edit <kbd>E</kbd>
+              </button>
+            ) : null}
             {mode === "deny" ? (
               <button type="button" className="btn btn--danger" disabled={pending} onClick={submitDeny}>
                 Confirm Deny

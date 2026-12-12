@@ -29,11 +29,16 @@ const TASK_STATE_LABEL: Record<TaskState, string> = {
   cancelled: "stopped",
 };
 
-const STARTERS: readonly { mode: "chat" | "delegate"; label: string; text: string; hint?: string }[] = [
-  { mode: "chat", label: "Chat · Everyday", text: "Help me write a polite email asking my landlord to fix the heating this week." },
+/** What a starter sets up before its prompt is usable: a file to attach, the academic style, or a Gmail connection. */
+export type StarterPrep = "pick-file" | "academic" | "gmail";
+
+export const INBOX_TASK = "Go through my unread email from the last 3 days, label what needs a reply, and draft short replies to those.";
+
+const STARTERS: readonly { mode: "chat" | "delegate"; label: string; text: string; hint?: string; prepare?: StarterPrep }[] = [
+  { mode: "chat", label: "Chat · Summarise a PDF", text: "Summarise this PDF in 5 bullet points, with page numbers.", hint: "Opens your files so you can pick a PDF", prepare: "pick-file" },
+  { mode: "delegate", label: "Task · Sort my inbox", text: INBOX_TASK, hint: "Drafts only: you send them yourself from Gmail. Connect Gmail first if you haven't.", prepare: "gmail" },
+  { mode: "chat", label: "Chat · Citations from my PDFs", text: "Write a short related-work paragraph about my topic, citing the attached papers.", hint: "Cites only the PDFs you attach, as [1], [2]", prepare: "academic" },
   { mode: "chat", label: "Chat · Exact math", text: "Split a €187.40 dinner bill between 5 people, adding a 12% tip. How much does each person pay?", hint: "Calculated with real math, not guessed" },
-  { mode: "chat", label: "Chat · Explain", text: "Explain how a heat pump works, in simple terms, in five short bullet points." },
-  { mode: "delegate", label: "Task · Work in a folder", text: "Look through this folder and write a short summary of what's in it to summary.md.", hint: "You pick the folder and approve every change" },
 ];
 
 interface Props {
@@ -55,7 +60,7 @@ interface Props {
   readonly onStartEngine: (id: ProviderStatus["id"]) => void;
   readonly onDownloadRecommended: () => void;
   readonly onSayHello: () => void;
-  readonly onStarter: (mode: "chat" | "delegate", text: string) => void;
+  readonly onStarter: (mode: "chat" | "delegate", text: string, prepare?: StarterPrep) => void;
   readonly onOpenConversation: (id: Conversation["id"]) => void;
   readonly onOpenRun: (id: string) => void;
   readonly onChooseModel: () => void;
@@ -80,8 +85,8 @@ export function Home(p: Props) {
         <div>
           <h1>A private AI assistant that runs on your own PC.</h1>
           <p>
-            Ask questions, write, check math, or hand it a task in a folder. Nothing you type leaves this computer, and your chats are saved here
-            automatically.
+            Ask questions, summarise PDFs, write with citations, or hand it a task. Your chats stay on this PC and are saved automatically; only
+            tasks you allow (Gmail, web research) go online, and each one asks first.
           </p>
         </div>
       </header>
@@ -91,7 +96,7 @@ export function Home(p: Props) {
       {ready ? (
         <section className="home__starters" aria-label="Try one of these">
           {STARTERS.map((s) => (
-            <button key={s.text} type="button" className="starter" onClick={() => p.onStarter(s.mode, s.text)} title={s.hint}>
+            <button key={s.text} type="button" className="starter" onClick={() => p.onStarter(s.mode, s.text, s.prepare)} title={s.hint}>
               <span className="starter__mode">{s.label}</span>
               <span className="starter__text">{s.text}</span>
             </button>

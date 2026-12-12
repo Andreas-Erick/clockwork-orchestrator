@@ -2,8 +2,6 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 import type { McpServerConfig, Workspace, WorkspaceInstinct } from "@co/core";
 import { ApiError, api } from "../api/client.ts";
 import { desktop } from "../desktop-bridge.ts";
-import { GmailSection } from "./GmailSection.tsx";
-import { WebResearchSection } from "./WebResearchSection.tsx";
 import { useModalDialog } from "../lib/hooks.ts";
 
 /** What the add-server form will save, shown exactly (every argument) before the user confirms. */
@@ -301,7 +299,7 @@ export function WorkspacesSheet({ open, workspaces, onClose, onChanged, taskMode
             <div className="field">
               <label htmlFor="ws-path">Add folder path</label>
               <div style={{ display: "flex", gap: "var(--s-2)" }}>
-                <input id="ws-path" style={{ flex: 1 }} placeholder="C:\dev\my-project" value={path} onChange={(e) => (setPath(e.target.value), setError(null))} />
+                <input id="ws-path" style={{ flex: 1 }} placeholder="e.g. C:\Users\you\Documents\Thesis" value={path} onChange={(e) => (setPath(e.target.value), setError(null))} />
                 {desktop ? (
                   <button
                     type="button"
@@ -323,7 +321,7 @@ export function WorkspacesSheet({ open, workspaces, onClose, onChanged, taskMode
             </div>
             <label className="toggle" style={{ paddingInline: 0 }}>
               <input type="checkbox" checked={readOnly} onChange={(e) => setReadOnly(e.target.checked)} />
-              Read-only (the AI can look and answer questions, but never change anything)
+              Read-only (the AI can look and answer questions, but can't change files, save Gmail drafts or add labels)
             </label>
             <label className="toggle" style={{ paddingInline: 0 }}>
               <input type="checkbox" checked={sensitive} onChange={(e) => setSensitive(e.target.checked)} />
@@ -383,10 +381,6 @@ export function WorkspacesSheet({ open, workspaces, onClose, onChanged, taskMode
               </div>
             </details>
           ) : null}
-
-          <GmailSection open={open} onError={setError} />
-
-          <WebResearchSection open={open} onError={setError} />
 
           <details className="receipt">
             <summary>

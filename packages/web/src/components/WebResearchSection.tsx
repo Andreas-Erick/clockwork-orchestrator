@@ -3,12 +3,23 @@ import { ApiError, api, type WebStatus } from "../api/client.ts";
 
 const inputStyle = { background: "var(--bg-well)", border: "1px solid var(--hairline-strong)", borderRadius: "var(--r-sm)", padding: "6px 10px" } as const;
 const hint = { margin: 0, color: "var(--ink-2)", fontSize: "var(--fs-small)" } as const;
+const BRAVE_KEY_PAGE = "https://brave.com/search/api/";
 
-/** Which sources web-research tasks can use, and the optional Brave Search key for general web search (ADR-0014). */
-export function WebResearchSection({ open, onError }: { readonly open: boolean; readonly onError: (message: string | null) => void }) {
+/** Where web-research tasks can search, and the optional Brave key for searching the whole web (ADR-0014). */
+export function WebResearchSection({
+  open,
+  onError,
+  defaultOpen,
+}: {
+  readonly open: boolean;
+  readonly onError: (message: string | null) => void;
+  /** Expanded when the sheet was opened to set up web research. */
+  readonly defaultOpen?: boolean;
+}) {
   const [status, setStatus] = useState<WebStatus | null>(null);
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
+  const [removeArmed, setRemoveArmed] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -34,6 +45,12 @@ export function WebResearchSection({ open, onError }: { readonly open: boolean; 
   };
 
   const remove = async () => {
+    if (!removeArmed) {
+      setRemoveArmed(true);
+      window.setTimeout(() => setRemoveArmed(false), 4_000);
+      return;
+    }
+    setRemoveArmed(false);
     try {
       await api.clearBraveKey();
       setStatus(await api.webStatus());
@@ -42,40 +59,63 @@ export function WebResearchSection({ open, onError }: { readonly open: boolean; 
     }
   };
 
-  const available = status?.sources.filter((s) => s.available).length ?? 0;
+  const ready = status?.sources.filter((s) => s.available).length ?? 0;
+  const total = status?.sources.length ?? 0;
   return (
-    <details className="receipt">
+    <details className="receipt" open={defaultOpen || undefined}>
       <summary>
-        <span>Web research · {status ? `${available} source${available === 1 ? "" : "s"}` : "…"}</span>
-        <span style={{ color: "var(--ink-2)", fontSize: "var(--fs-small)", marginInlineStart: "var(--s-2)" }}>For tasks you start with "Web research"</span>
+        <span>Web research · {status ? `${ready} of ${total} places to search ready` : "…"}</span>
+        <span style={{ color: "var(--ink-2)", fontSize: "var(--fs-small)", marginInlineStart: "var(--s-2)" }}>Academic papers work without any setup</span>
       </summary>
       <div className="receipt__body">
         <p style={hint}>
-          Tasks only go online when you tick "Web research" for that task, and every search and page read asks you first. Scholarly sources need no
-          account. General web search uses your own Brave Search API key (free tier at brave.com/search/api), kept encrypted on this PC.
+          A task goes online only when you tick "Allow web research" for it, and each search and page it opens asks you first. Academic papers,
+          preprints and Wikipedia need no account.
         </p>
         {status ? (
           <ul style={{ margin: 0, paddingInlineStart: "var(--s-5)" }}>
             {status.sources.map((s) => (
               <li key={s.id}>
-                {s.label} <span className={s.available ? "pill pill--ok" : "pill"}>{s.available ? "ready" : "needs a key"}</span>
+                {s.label} <span className={s.available ? "pill pill--ok" : "pill"}>{s.available ? "ready" : "needs a free key"}</span>
               </li>
             ))}
           </ul>
         ) : null}
         {status?.braveConfigured ? (
-          <div>
-            <button type="button" className="btn btn--quiet" onClick={() => void remove()}>
-              Remove Brave key
+          <div style={{ display: "flex", gap: "var(--s-2)", alignItems: "center", flexWrap: "wrap" }}>
+            <span style={hint}>Your Brave key is saved, encrypted on this PC.</span>
+            <button
+              type="button"
+              className={removeArmed ? "btn btn--danger" : "btn btn--quiet"}
+              title="You'd need to paste the key again to search the whole web."
+              onClick={() => void remove()}
+            >
+              {removeArmed ? "Confirm remove" : "Remove key"}
             </button>
           </div>
         ) : (
-          <form onSubmit={(e) => void save(e)} style={{ display: "flex", gap: "var(--s-2)", flexWrap: "wrap" }}>
-            <input aria-label="Brave Search API key" type="password" autoComplete="off" placeholder="Brave Search API key (optional)" value={key} onChange={(e) => setKey(e.target.value)} style={{ flex: 1, minInlineSize: "220px", ...inputStyle }} />
-            <button type="submit" className="btn" disabled={busy || !key.trim()}>
-              {busy ? "Saving…" : "Save key"}
-            </button>
-          </form>
+          <>
+            <p style={hint}>
+              Optional: to search the whole web, not just academic sources, add a free Brave Search key.{" "}
+              <a href={BRAVE_KEY_PAGE} target="_blank" rel="noopener noreferrer">
+                Get a free key ↗
+              </a>
+            </p>
+            <form onSubmit={(e) => void save(e)} style={{ display: "flex", gap: "var(--s-2)", flexWrap: "wrap" }}>
+              <input
+                aria-label="Brave Search key"
+                type="password"
+                autoComplete="off"
+                placeholder="Paste your Brave Search key"
+                value={key}
+                onChange={(e) => setKey(e.target.value)}
+                style={{ flex: 1, minInlineSize: "220px", ...inputStyle }}
+              />
+              <button type="submit" className="btn" disabled={busy || !key.trim()}>
+                {busy ? "Saving…" : "Save key"}
+              </button>
+            </form>
+          </>
         )}
       </div>
     </details>

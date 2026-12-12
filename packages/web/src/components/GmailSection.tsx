@@ -6,8 +6,27 @@ const POLL_MS = 2_000;
 const inputStyle = { background: "var(--bg-well)", border: "1px solid var(--hairline-strong)", borderRadius: "var(--r-sm)", padding: "6px 10px" } as const;
 const hint = { margin: 0, color: "var(--ink-2)", fontSize: "var(--fs-small)" } as const;
 
-/** Connects a Gmail mailbox for delegated tasks (ADR-0009): read and search freely, labels and drafts behind approval. */
-export function GmailSection({ open, onError }: { readonly open: boolean; readonly onError: (message: string | null) => void }) {
+/** Google's own setup pages for a personal Gmail key (Google Auth Platform). */
+const GOOGLE_STEPS = [
+  { href: "https://console.cloud.google.com/apis/library/gmail.googleapis.com", label: "Turn on Gmail access", detail: "Sign in to Google, create a project if asked, then choose Enable." },
+  { href: "https://console.cloud.google.com/auth/audience", label: "Add yourself as a tester", detail: "Choose External, then add your own Gmail address under test users." },
+  { href: "https://console.cloud.google.com/auth/clients/create", label: "Create your key", detail: "Pick the type Desktop app, then copy its two values into the boxes below." },
+] as const;
+
+/** Connects a Gmail mailbox for tasks (ADR-0009): read and search freely, labels and drafts behind approval. */
+export function GmailSection({
+  open,
+  onError,
+  defaultOpen,
+  onTryInbox,
+}: {
+  readonly open: boolean;
+  readonly onError: (message: string | null) => void;
+  /** Expanded when the sheet was opened to connect Gmail. */
+  readonly defaultOpen?: boolean;
+  /** "Try it": closes the sheet and starts an inbox task. */
+  readonly onTryInbox?: () => void;
+}) {
   const [status, setStatus] = useState<GmailStatus | null>(null);
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
@@ -79,18 +98,30 @@ export function GmailSection({ open, onError }: { readonly open: boolean; readon
 
   const state = status?.state ?? "disconnected";
   const summary =
-    state === "connected" ? `connected as ${status?.email}` : state === "expired" ? "sign-in expired" : state === "pending" ? "waiting for sign-in" : "not connected";
+    state === "connected" ? `connected as ${status?.email}` : state === "expired" ? "sign in again" : state === "pending" ? "waiting for sign-in" : "not connected";
+  const disconnectButton = (
+    <button
+      type="button"
+      className={disconnectArmed ? "btn btn--danger" : "btn btn--quiet"}
+      onClick={() => void disconnect()}
+      title="Clockwork forgets this Gmail sign-in. To connect again you'll paste your key again."
+    >
+      {disconnectArmed ? "Confirm disconnect" : "Disconnect"}
+    </button>
+  );
 
   return (
-    <details className="receipt">
+    <details className="receipt" open={defaultOpen || undefined}>
       <summary>
         <span>Gmail · {summary}</span>
-        <span style={{ color: "var(--ink-2)", fontSize: "var(--fs-small)", marginInlineStart: "var(--s-2)" }}>Let tasks work in your inbox</span>
+        <span style={{ color: "var(--ink-2)", fontSize: "var(--fs-small)", marginInlineStart: "var(--s-2)" }}>
+          {state === "disconnected" ? "Let the AI sort your inbox and draft replies · one-time setup, about 10 minutes" : "Let the AI sort your inbox and draft replies"}
+        </span>
       </summary>
       <div className="receipt__body">
         <p style={hint}>
-          Tasks can search and read your mail. Adding labels, archiving and saving reply drafts each wait for your approval. Clockwork never sends or
-          deletes email: you send drafts yourself from Gmail.
+          The AI can search and read your mail. Adding labels, archiving and saving reply drafts each wait for your OK. Clockwork never sends or deletes
+          email: you send drafts yourself from Gmail.
         </p>
 
         {status?.error ? (
@@ -103,14 +134,12 @@ export function GmailSection({ open, onError }: { readonly open: boolean; readon
           <div style={{ display: "flex", gap: "var(--s-2)", alignItems: "center", flexWrap: "wrap" }}>
             <span className="pill pill--ok">Connected</span>
             <span style={{ overflowWrap: "anywhere" }}>{status?.email}</span>
-            <button
-              type="button"
-              className={disconnectArmed ? "btn btn--danger" : "btn btn--quiet"}
-              style={{ marginInlineStart: "auto" }}
-              onClick={() => void disconnect()}
-            >
-              {disconnectArmed ? "Confirm disconnect" : "Disconnect"}
-            </button>
+            {onTryInbox ? (
+              <button type="button" className="btn btn--primary" onClick={onTryInbox} title="Starts a task that goes through your unread mail. You approve the plan and every change.">
+                Try it: sort my unread mail
+              </button>
+            ) : null}
+            <span style={{ marginInlineStart: "auto" }}>{disconnectButton}</span>
           </div>
         ) : null}
 
@@ -120,15 +149,14 @@ export function GmailSection({ open, onError }: { readonly open: boolean; readon
             <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void startSignIn(api.reconnectGmail)}>
               {busy ? "Opening…" : "Reconnect"}
             </button>
-            <button type="button" className="btn btn--quiet" onClick={() => void disconnect()}>
-              {disconnectArmed ? "Confirm disconnect" : "Disconnect"}
-            </button>
+            {disconnectButton}
           </div>
         ) : null}
 
         {state === "pending" ? (
           <p role="status" style={{ margin: 0 }}>
-            Finish signing in to Google in your browser. This updates by itself when you're done.
+            Finish signing in to Google in your browser. This updates by itself when you're done. If Google says it hasn't verified the app, that's
+            expected: it's your own key, so choose Continue.
             {authUrl ? (
               <>
                 {" "}
@@ -142,22 +170,29 @@ export function GmailSection({ open, onError }: { readonly open: boolean; readon
 
         {state === "disconnected" ? (
           <>
+            <p style={hint}>Google asks you to make your own private key, so no company sits between you and your mail. Each step opens in your browser:</p>
             <ol style={{ ...hint, paddingInlineStart: "var(--s-5)" }}>
-              <li>In Google Cloud Console, create a project and turn on the Gmail API.</li>
-              <li>Under OAuth consent screen (Google Auth Platform), choose External and add your own address as a test user.</li>
-              <li>Under Credentials, create an OAuth client ID of type Desktop app, then paste its ID and secret here.</li>
+              {GOOGLE_STEPS.map((s) => (
+                <li key={s.href} style={{ marginBlockEnd: "var(--s-1)" }}>
+                  <a href={s.href} target="_blank" rel="noopener noreferrer">
+                    {s.label} ↗
+                  </a>
+                  : {s.detail}
+                </li>
+              ))}
+              <li>Connect below. Google will say it hasn't verified this app: that's expected, because the key is yours. Choose Continue.</li>
             </ol>
             <form onSubmit={connect} style={{ display: "flex", gap: "var(--s-2)", flexWrap: "wrap" }}>
               <input
-                aria-label="OAuth client ID"
-                placeholder="Client ID (…apps.googleusercontent.com)"
+                aria-label="Key ID from Google"
+                placeholder="Key ID (ends in apps.googleusercontent.com)"
                 value={clientId}
                 onChange={(e) => setClientId(e.target.value)}
                 style={{ flex: 2, minInlineSize: "220px", ...inputStyle }}
               />
               <input
-                aria-label="OAuth client secret"
-                placeholder="Client secret"
+                aria-label="Key password from Google"
+                placeholder="Key password"
                 type="password"
                 autoComplete="off"
                 value={clientSecret}
@@ -168,9 +203,7 @@ export function GmailSection({ open, onError }: { readonly open: boolean; readon
                 {busy ? "Opening…" : "Connect Gmail"}
               </button>
             </form>
-            <p style={hint}>
-              While your Google app is in Testing mode, Google signs it out after 7 days. Then choose Reconnect here.
-            </p>
+            <p style={hint}>Google asks you to sign in again every 7 days for a personal key. When it does, choose Reconnect here.</p>
           </>
         ) : null}
       </div>

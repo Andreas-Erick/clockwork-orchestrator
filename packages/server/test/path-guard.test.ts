@@ -144,3 +144,18 @@ describe("Clockwork's own data folder inside a workspace", () => {
     expect(out).not.toContain("clockwork.db");
   });
 });
+
+describe("one-click notes folder", () => {
+  it("makes the Clockwork notes folder once and reuses it", async () => {
+    const { bootApp, postJson, getJson } = await import("./harness.ts");
+    const { app, dataDir } = await bootApp();
+    const first = await postJson(app, "/api/workspaces/notes-folder");
+    expect(first.status).toBe(201);
+    const { workspace } = (await first.json()) as { workspace: { name: string; path: string; readOnly: boolean; sensitive: boolean } };
+    expect(workspace).toMatchObject({ name: "Clockwork notes", readOnly: false, sensitive: false });
+    expect(workspace.path.toLowerCase()).toBe(realpathSync.native(path.join(dataDir, "Clockwork notes")).toLowerCase());
+    const again = await postJson(app, "/api/workspaces/notes-folder");
+    expect(again.status).toBe(200);
+    expect((await getJson<{ workspaces: unknown[] }>(app, "/api/workspaces")).workspaces).toHaveLength(1);
+  });
+});

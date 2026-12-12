@@ -1,8 +1,9 @@
-import { realpath, stat } from "node:fs/promises";
+import { mkdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import {
   AcceptMcpMarkBody,
+  ApprovePlanBody,
   AppError,
   CreateInstinctBody,
   CreateMcpServerBody,
@@ -32,6 +33,8 @@ export function buildDelegationRoutes(deps: {
   delegation: DelegationService;
   engines: EnginesService;
   rag: RagService;
+  /** Where the one-click "Clockwork notes" folder lives (Documents by default; tests use a temp folder). */
+  notesDir: string;
 }): Route[] {
   const { tasks, delegation, engines, rag } = deps;
   const requireTask = (raw: string | undefined) => {
@@ -58,7 +61,7 @@ export function buildDelegationRoutes(deps: {
       handler: async ({ req, res }) => {
         const body = await readJsonBody(req, CreateWorkspaceBody);
         if (!path.isAbsolute(body.path) || body.path.startsWith("\\\\") || body.path.startsWith("//")) {
-          throw new AppError("validation_failed", "Give the full path of a folder on this computer, like C:\\dev\\project.");
+          throw new AppError("validation_failed", "Give the full path of a folder on this computer, like C:\\Users\\you\\Documents\\Thesis.");
         }
         const info = await stat(body.path).catch(() => null);
         if (!info?.isDirectory()) throw new AppError("validation_failed", "That folder doesn't exist.");
@@ -66,6 +69,19 @@ export function buildDelegationRoutes(deps: {
         assertWorkspaceRootAllowed(real);
         if (tasks.listWorkspaces().some((w) => w.path.toLowerCase() === real.toLowerCase())) throw new AppError("conflict", "That folder is already a workspace.");
         sendJson(res, 201, { workspace: tasks.createWorkspace({ name: body.name || path.basename(real) || real, path: real, readOnly: body.readOnly ?? false, sensitive: body.sensitive ?? false }) });
+      },
+    },
+    {
+      // Email and research tasks need somewhere to keep notes; this makes (or reuses) one folder in one click.
+      method: "POST",
+      pattern: /^\/api\/workspaces\/notes-folder$/,
+      handler: async ({ res }) => {
+        await mkdir(deps.notesDir, { recursive: true });
+        const real = await realpath(deps.notesDir);
+        assertWorkspaceRootAllowed(real);
+        const existing = tasks.listWorkspaces().find((w) => w.path.toLowerCase() === real.toLowerCase());
+        if (existing) return sendJson(res, 200, { workspace: existing });
+        sendJson(res, 201, { workspace: tasks.createWorkspace({ name: "Clockwork notes", path: real, readOnly: false, sensitive: false }) });
       },
     },
     {
@@ -223,8 +239,11 @@ export function buildDelegationRoutes(deps: {
     {
       method: "POST",
       pattern: new RegExp(`^/api/tasks/${ID}/approve$`),
-      handler: async ({ res, params }) => {
-        delegation.approvePlan(requireTask(params[0]));
+      handler: async ({ req, res, params }) => {
+        const id = requireTask(params[0]);
+        const hasBody = Number(req.headers["content-length"] ?? 0) > 0 || req.headers["transfer-encoding"] !== undefined;
+        const body = hasBody ? await readJsonBody(req, ApprovePlanBody) : {};
+        delegation.approvePlan(id, body);
         noContent(res);
       },
     },

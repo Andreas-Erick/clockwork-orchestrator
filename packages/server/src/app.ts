@@ -1,5 +1,6 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { WorkspaceId, type GpuStatus, type ProviderId } from "@co/core";
 import { createProviders } from "@co/providers";
@@ -70,6 +71,8 @@ export interface HostDeps {
   readonly webEndpoints?: Partial<WebEndpoints>;
   /** Tests only: lets web tools reach fake servers on 127.0.0.1 (private ranges stay blocked). */
   readonly webAllowLoopback?: boolean;
+  /** Folder for the one-click "Clockwork notes" workspace; tests use a temp folder. */
+  readonly notesDir?: string;
 }
 
 export async function startApp(config: ServerConfig, log: Logger, env: Readonly<Record<string, string | undefined>>, host: HostDeps = {}): Promise<App> {
@@ -164,7 +167,7 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
   const writing = createWritingBench({ db: store.database, engines, scheduler, log: log.child({ domain: "writing" }) });
   const routes = [
     ...buildRoutes({ store, engines, chat, config, version: VERSION }),
-    ...buildDelegationRoutes({ tasks, delegation, engines, rag }),
+    ...buildDelegationRoutes({ tasks, delegation, engines, rag, notesDir: host.notesDir ?? path.join(os.homedir(), "Documents", "Clockwork notes") }),
     ...buildDownloadRoutes(downloads),
     ...buildBenchRoutes(bench),
     ...buildGoldenRoutes({ golden, horologist, profiles, regulator, tasks }),

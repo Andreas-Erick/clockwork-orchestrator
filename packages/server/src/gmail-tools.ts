@@ -17,7 +17,7 @@ export const UNTRUSTED_EMAIL_NOTE =
 const define = <S extends z.ZodType>(def: ToolDefinition<S>): ToolDefinition<S> => def;
 
 function gmailOf(ctx: ToolContext): GmailClient {
-  if (!ctx.gmail) throw new AppError("forbidden", "Gmail isn't connected. The user can connect it under Project folders, Gmail.");
+  if (!ctx.gmail) throw new AppError("forbidden", "Gmail isn't connected. Open Connections, Gmail, to connect it.");
   return ctx.gmail;
 }
 

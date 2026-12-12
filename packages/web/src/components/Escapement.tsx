@@ -29,6 +29,7 @@ interface Props {
   readonly onOpenBench: () => void;
   readonly onOpenWriting: () => void;
   readonly onOpenWorkspaces: () => void;
+  readonly onOpenConnections: () => void;
   /** Opens the latest task (or Delegate mode when there is none). */
   readonly onOpenTasks: () => void;
   /** Tasks still running or waiting on the user. */
@@ -57,6 +58,7 @@ export function Escapement({
   onOpenBench,
   onOpenWriting,
   onOpenWorkspaces,
+  onOpenConnections,
   onOpenTasks,
   liveTaskCount,
   downloads,
@@ -189,6 +191,10 @@ export function Escapement({
         <span aria-hidden="true">▢</span>
         <span className="escapement__hide-narrow">Folders</span>
       </button>
+      <button type="button" className="btn btn--quiet" onClick={onOpenConnections} title="Gmail and web research: accounts and online sources the AI can use" aria-label="Connections">
+        <span aria-hidden="true">🔗</span>
+        <span className="escapement__hide-narrow">Connections</span>
+      </button>
       <button type="button" className="btn btn--quiet" onClick={onOpenTasks} title={`Tasks you've handed to the AI (${modKey}+\\)`} aria-label={liveTaskCount > 0 ? `Tasks, ${liveTaskCount} in progress` : "Tasks"}>
         <span aria-hidden="true">✓</span>
         <span className="escapement__hide-narrow">Tasks</span>
@@ -255,11 +261,11 @@ export function Escapement({
         type="button"
         className="btn btn--quiet"
         onClick={onOpenWriting}
-        title="Writing Bench: which model writes best for your emails, summaries, research and papers"
-        aria-label="Writing Bench"
+        title="Find which of your models writes your emails, summaries and papers best"
+        aria-label="Best writer: which model writes best"
       >
         <span aria-hidden="true">✎</span>
-        <span className="escapement__hide-narrow">Writing</span>
+        <span className="escapement__hide-narrow">Best writer</span>
       </button>
       <button type="button" className="btn btn--quiet" onClick={onOpenDeck} aria-keyshortcuts="Control+K" title="Search every action, model and conversation">
         <span className="escapement__hide-narrow">Commands</span>

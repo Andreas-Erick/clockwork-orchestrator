@@ -6,9 +6,10 @@ import { formatDuration, promptTokensNote, timingSegments } from "../lib/receipt
 import { useDelayedFlag, useNow } from "../lib/hooks.ts";
 import type { ThreadState } from "../state/useThread.ts";
 import { PinCaseDialog, type PinTarget } from "./PinCaseDialog.tsx";
-import { citationPill, citationSummary } from "../lib/citation-view.ts";
+import { citationLabel, citationPill, citationSummary } from "../lib/citation-view.ts";
+import { READINESS_LABELS, readiness, type ReadinessAction } from "../lib/readiness.ts";
 import { ApiError, api, ocrDocument } from "../api/client.ts";
-import { pdfAttachNote } from "../lib/attach-note.ts";
+import { ATTACH_ACTION_LABELS, pdfAttachNote, type AttachAction } from "../lib/attach-note.ts";
 
 const PIN_THRESHOLD_PX = 48;
 
@@ -51,7 +52,13 @@ interface Props {
   readonly onOpenWorkspaces: () => void;
   readonly onDelegate: (goal: string) => Promise<boolean>;
   /** The start screen, given a way to put text into the message box. */
-  readonly renderHome: (fill: (text: string) => void) => ReactNode;
+  readonly renderHome: (fill: (text: string) => void, actions: { readonly pickFile: () => void }) => ReactNode;
+  /** Gmail is connected: tasks may be about the inbox, so the placeholder suggests one. */
+  readonly gmailConnected: boolean;
+  /** Text put into the composer from elsewhere (a new nonce each time). */
+  readonly seed: { readonly text: string; readonly nonce: number } | null;
+  readonly onUseNotesFolder: () => void;
+  readonly onGetImageModel: () => void;
 }
 
 function usageLine(m: StoredMessage): string[] {
@@ -212,10 +219,7 @@ function GlassBoxReceipt({ message }: { message: StoredMessage }) {
             <ul className="receipt__citations">
               {r.rag.citations.map((c, idx) => (
                 <li key={idx}>
-                  <code>
-                    {c.source}
-                    {c.startLine ? `:L${c.startLine}-L${c.endLine ?? c.startLine}` : ""}
-                  </code>{" "}
+                  <code>{citationLabel(c)}</code>{" "}
                   <span>— {c.snippet.slice(0, 120)}</span>
                 </li>
               ))}
@@ -403,6 +407,7 @@ export function Thread(props: Props) {
   // A PDF is read on the server first; while that runs the composer shows which file, then any caveat about it.
   const [readingFile, setReadingFile] = useState<string | null>(null);
   const [attachNote, setAttachNote] = useState<string | null>(null);
+  const [attachAction, setAttachAction] = useState<AttachAction | null>(null);
   // Reading scanned pages can take minutes on a local vision model, so it can be stopped.
   const [ocrStop, setOcrStop] = useState<AbortController | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -451,12 +456,20 @@ export function Thread(props: Props) {
     inputRef.current?.focus();
     requestAnimationFrame(autosize);
   };
+  const pickFile = () => fileInputRef.current?.click();
+
+  const seedNonce = props.seed?.nonce;
+  useEffect(() => {
+    if (props.seed) fillComposer(props.seed.text);
+    // only a new seed (new nonce) fills the composer
+  }, [seedNonce]);
 
   const onPickFile = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
     setAttachNote(null);
+    setAttachAction(null);
     if (/\.pdf$/i.test(file.name) || file.type === "application/pdf") {
       setReadingFile(`Reading ${file.name}…`);
       try {
@@ -471,8 +484,13 @@ export function Thread(props: Props) {
           else stopped = true;
         }
         const note = pdfAttachNote(file.name, doc);
-        setAttachNote(stopped ? `You stopped reading the scans, so scanned pages are left out. ${note.attach ? "" : note.message ?? ""}`.trim() : note.message);
-        if (note.attach) setAttachment({ name: file.name, content: doc.text });
+        setAttachNote(stopped ? `You stopped reading the page pictures, so they're left out. ${note.attach ? "" : note.message ?? ""}`.trim() : note.message);
+        setAttachAction(stopped ? null : note.action);
+        if (note.attach) {
+          setAttachment({ name: file.name, content: doc.text });
+          // A first prompt for the most common job, only when the user hasn't started typing.
+          if (!text.trim()) fillComposer("Summarise this PDF in 5 bullet points, with page numbers.");
+        }
       } catch (err) {
         setAttachNote(err instanceof ApiError ? err.message : "Couldn't read that PDF.");
       } finally {
@@ -510,6 +528,21 @@ export function Thread(props: Props) {
     }
   };
 
+  const ready = readiness({
+    mode: props.mode,
+    writingMode: props.writingMode,
+    hasAttachment: attachment !== null,
+    groundInFolder: props.groundInWorkspace,
+    folders: props.workspaces.length,
+    webResearch: props.webResearch,
+    draft: text,
+  });
+  const onReadinessAction = (a: ReadinessAction) => {
+    if (a === "attach") pickFile();
+    else if (a === "use-folder") props.onGroundInWorkspaceChange(true);
+    else props.onUseNotesFolder();
+  };
+
   const lastUserContent = [...messages].reverse().find((m) => m.role === "user")?.content ?? null;
   const isEmpty = messages.length === 0 && !streaming && thread.load.status !== "loading";
   const ledger = thread.conversation?.ledger ?? null;
@@ -517,7 +550,7 @@ export function Thread(props: Props) {
   return (
     <section className="thread" aria-label="Conversation">
       <div className={`thread__scroll${isEmpty ? " thread__scroll--home" : ""}`} ref={scrollRef} onScroll={onScroll}>
-        {isEmpty && thread.load.status !== "error" ? props.renderHome(fillComposer) : null}
+        {isEmpty && thread.load.status !== "error" ? props.renderHome(fillComposer, { pickFile }) : null}
         <div className="thread__inner">
           {thread.load.status === "error" ? (
             <div className="turn__error" role="alert">
@@ -608,7 +641,20 @@ export function Thread(props: Props) {
           {attachNote ? (
             <div className="attachment-bar" role="status">
               <span style={{ fontSize: "var(--fs-small)", color: "var(--ink-2)", overflowWrap: "anywhere" }}>{attachNote}</span>
-              <button type="button" className="btn btn--quiet" onClick={() => setAttachNote(null)} aria-label="Dismiss note">
+              {attachAction ? (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    if (attachAction === "get-image-model") props.onGetImageModel();
+                    else props.onOpenWorkspaces();
+                    setAttachAction(null);
+                  }}
+                >
+                  {ATTACH_ACTION_LABELS[attachAction]}
+                </button>
+              ) : null}
+              <button type="button" className="btn btn--quiet" onClick={() => (setAttachNote(null), setAttachAction(null))} aria-label="Dismiss note">
                 ✕
               </button>
             </div>
@@ -624,6 +670,21 @@ export function Thread(props: Props) {
               </button>
             </div>
           ) : null}
+          {ready ? (
+            <div className="attachment-bar" role="note">
+              <span style={{ fontSize: "var(--fs-small)", color: "var(--ink-2)", overflowWrap: "anywhere" }}>{ready.message}</span>
+              {ready.actions.map((a) => (
+                <button key={a} type="button" className="btn" onClick={() => onReadinessAction(a)}>
+                  {READINESS_LABELS[a]}
+                </button>
+              ))}
+              {props.mode === "delegate" ? (
+                <button type="button" className="btn btn--quiet" onClick={props.onOpenWorkspaces}>
+                  Choose another folder…
+                </button>
+              ) : null}
+            </div>
+          ) : null}
           <label className="sr-only" htmlFor="composer-input">
             Message
           </label>
@@ -632,7 +693,13 @@ export function Thread(props: Props) {
             ref={inputRef}
             rows={1}
             value={text}
-            placeholder={props.mode === "delegate" ? "Describe a task for the model to plan and carry out in the workspace" : "Ask anything — math is double-checked on your PC"}
+            placeholder={
+              props.mode === "delegate"
+                ? props.gmailConnected
+                  ? "Describe a task, e.g. 'Sort today's unread mail and draft replies to anything urgent'"
+                  : "Describe a task for the AI to plan and carry out in your folder"
+                : "Ask anything, or attach a PDF to summarise"
+            }
             onChange={(e) => {
               setText(e.target.value);
               autosize();
@@ -666,13 +733,6 @@ export function Thread(props: Props) {
                   <button type="button" className="btn btn--quiet" onClick={props.onOpenWorkspaces}>
                     Manage folders…
                   </button>
-                  <label
-                    className="toggle"
-                    title="The task may search scholarly sources (OpenAlex, arXiv, Wikipedia) and read web pages. Each search and page read asks you first, showing exactly what goes out."
-                  >
-                    <input type="checkbox" checked={props.webResearch} onChange={(e) => props.onWebResearchChange(e.target.checked)} />
-                    Web research (asks each time)
-                  </label>
                   <button
                     type="button"
                     className="btn btn--quiet"
@@ -687,6 +747,15 @@ export function Thread(props: Props) {
                   Choose a folder…
                 </button>
               )
+            ) : null}
+            {props.mode === "delegate" ? (
+              <label
+                className="toggle"
+                title="New tasks may search academic papers, preprints and Wikipedia, and open web pages. Each search and page asks you first, showing exactly what goes out. Expect one OK per search or page, unless you approve the plan's searches together."
+              >
+                <input type="checkbox" checked={props.webResearch} onChange={(e) => props.onWebResearchChange(e.target.checked)} />
+                Allow web research (asks before each search)
+              </label>
             ) : (
               <>
                 <div className="mode-switch" role="group" aria-label="Thinking">
@@ -703,7 +772,7 @@ export function Thread(props: Props) {
                   ))}
                 </div>
                 {props.workspaces.length > 0 ? (
-                  <label className="toggle" title="Answer using files from the selected project folder (RAG: FTS5 BM25 + vector RRF)">
+                  <label className="toggle" title="Answer using your files in the chosen folder, and point to where each fact came from.">
                     <input
                       type="checkbox"
                       checked={props.groundInWorkspace}
@@ -727,20 +796,13 @@ export function Thread(props: Props) {
                 ) : null}
                 <select
                   aria-label="Writing style"
-                  title="Academic (IEEE): cites only your sources (files you use or attach) in IEEE style, and checks every citation after the reply."
+                  title="Academic: cites only your own sources (a PDF you attach, or your folder with Use my folder) as numbered references [1], IEEE style, and checks every citation after the reply."
                   value={props.writingMode}
                   onChange={(e) => props.onWritingModeChange(e.target.value === "academic_ieee" ? "academic_ieee" : "normal")}
                 >
                   <option value="normal">Normal style</option>
-                  <option value="academic_ieee">Academic (IEEE)</option>
+                  <option value="academic_ieee">Academic, numbered citations [1]</option>
                 </select>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  className="sr-only"
-                  accept=".pdf,.txt,.md,.json,.csv,.ts,.tsx,.js,.py,.sql,.log,.yaml,.yml,.xml,.html"
-                  onChange={(e) => void onPickFile(e)}
-                />
                 <button
                   type="button"
                   className="btn btn--quiet"
@@ -748,11 +810,20 @@ export function Thread(props: Props) {
                   title="Attach a PDF, text, code, log or CSV file (large files are read in parts)"
                   disabled={readingFile !== null}
                 >
-                  Attach
+                  📎 Attach file
                 </button>
               </>
             )}
 
+            <input
+              ref={fileInputRef}
+              type="file"
+              className="sr-only"
+              tabIndex={-1}
+              aria-hidden="true"
+              accept=".pdf,.txt,.md,.json,.csv,.ts,.tsx,.js,.py,.sql,.log,.yaml,.yml,.xml,.html"
+              onChange={(e) => void onPickFile(e)}
+            />
             <span className="composer__hint">
               <kbd>Enter</kbd> to {props.mode === "delegate" ? "plan" : "send"}
             </span>

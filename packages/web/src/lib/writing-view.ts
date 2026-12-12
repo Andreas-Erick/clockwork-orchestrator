@@ -60,17 +60,21 @@ export function statsByTask(stats: readonly ModelTaskStats[]): { task: WritingTa
 }
 
 /** "3–1–0" wins, losses, ties, or a dash before any comparison. */
-export const record = (s: ModelTaskStats): string => (s.wins + s.losses + s.ties === 0 ? "–" : `${s.wins}–${s.losses}–${s.ties}`);
+const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-/** How far the judge can be trusted, from the user's own choices. */
+/** "3 wins · 1 loss · 0 ties", or a dash before any comparison. */
+export const record = (s: ModelTaskStats): string =>
+  s.wins + s.losses + s.ties === 0 ? "–" : [count(s.wins, "win", "wins"), count(s.losses, "loss", "losses"), count(s.ties, "tie", "ties")].join(" · ");
+
+/** How far the grading model can be trusted, from the user's own choices. */
 export function judgeTrust(summary: WritingSummary): string {
   const { agreed, compared } = summary.judgeAgreement;
   if (compared === 0) {
     return summary.comparisons === 0
-      ? "Compare a few answers blind: your choices show how far the judge's scores can be trusted."
-      : "None of your comparisons so far separated the judge's scores, so its agreement with you isn't known yet.";
+      ? "Pick the better answer a few times (models hidden): your choices show how far the grading model's scores can be trusted."
+      : "None of your picks so far separated the grading model's scores, so how well it agrees with you isn't known yet.";
   }
   const share = agreed / compared;
   const verdict = compared < 5 ? "too few comparisons to tell yet" : share >= 0.8 ? "its scores are a good guide" : share >= 0.6 ? "use its scores with care" : "rely on your own comparisons, not its scores";
-  return `The judge agreed with your choice in ${agreed} of ${compared} comparisons (${percent(share)}): ${verdict}.`;
+  return `The grading model agreed with your pick in ${agreed} of ${compared} comparisons (${percent(share)}): ${verdict}.`;
 }

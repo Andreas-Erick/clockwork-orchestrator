@@ -166,7 +166,7 @@ async function runPdfWorker<R extends WorkerReply>(source: string, bytes: Uint8A
       };
       worker.once("message", (m: R) => (done(), resolve(m)));
       worker.once("error", (err) => (done(), reject(new AppError("validation_failed", `Couldn't read that PDF: ${err.message}`, { cause: err }))));
-      worker.once("exit", (code) => (done(), reject(new AppError("validation_failed", `Couldn't read that PDF (the reader stopped, code ${code}). It may be too large or damaged.`))));
+      worker.once("exit", (code) => (done(), reject(new AppError("validation_failed", "Couldn't read that PDF. It may be too large or damaged; try saving it again from the program that made it."))));
     });
     if (!reply.ok) {
       if (reply.name === "PasswordException") throw new AppError("validation_failed", "That PDF is password-protected. Remove the password, then try again.");

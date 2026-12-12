@@ -14,6 +14,8 @@ interface Props {
   readonly models: readonly ModelRef[];
   readonly selection: ModelRef | null;
   readonly onClose: () => void;
+  /** Opens the model downloads (a second model makes a fairer grader). */
+  readonly onGetModels: () => void;
 }
 
 const keyOf = (m: ModelRef) => `${m.provider}|${m.model}`;
@@ -22,7 +24,7 @@ const TASKS = Object.keys(WRITING_TASK_LABELS) as WritingTask[];
 const inputStyle = { background: "var(--bg-well)", border: "1px solid var(--hairline-strong)", borderRadius: "var(--r-sm)", padding: "6px 10px" } as const;
 const hint = { margin: 0, color: "var(--ink-2)", fontSize: "var(--fs-small)" } as const;
 
-export function WritingBenchSheet({ open, models, selection, onClose }: Props) {
+export function WritingBenchSheet({ open, models, selection, onClose, onGetModels }: Props) {
   const ref = useModalDialog(open, onClose);
   const [view, setView] = useState<View>("results");
   const [error, setError] = useState<string | null>(null);
@@ -50,10 +52,10 @@ export function WritingBenchSheet({ open, models, selection, onClose }: Props) {
         <div className="panel">
           <div className="panel__head">
             <div>
-              <h2 id="writing-title">Writing Bench</h2>
+              <h2 id="writing-title">Which model writes best?</h2>
               <p style={{ ...hint, marginBlockStart: "var(--s-1)" }}>
-                How well each model does your writing tasks. A judge model checks every answer against your checklist; your blind choices have the final
-                word.
+                Test your models on writing like yours. A grading model checks each answer against what a good answer must do; when you pick the
+                better of two answers (models hidden), your picks count most.
               </p>
             </div>
             <button type="button" className="btn btn--quiet" onClick={onClose}>
@@ -65,9 +67,9 @@ export function WritingBenchSheet({ open, models, selection, onClose }: Props) {
             {(
               [
                 ["results", "Results"],
-                ["run", "Run a model"],
-                ["compare", "Compare blind"],
-                ["cases", `Cases (${cases.length})`],
+                ["run", "Test a model"],
+                ["compare", "Pick the better answer"],
+                ["cases", `Writing tests (${cases.length})`],
               ] as const
             ).map(([id, label]) => (
               <button key={id} type="button" aria-pressed={view === id} onClick={() => (setView(id), setError(null))}>
@@ -86,8 +88,8 @@ export function WritingBenchSheet({ open, models, selection, onClose }: Props) {
           ) : null}
 
           {view === "results" ? <Results summary={summary} onRun={() => setView("run")} /> : null}
-          {view === "run" ? <RunPanel cases={cases} models={models} selection={selection} onError={setError} onFinished={reload} /> : null}
-          {view === "compare" ? <ComparePanel onError={setError} onChose={reload} /> : null}
+          {view === "run" ? <RunPanel cases={cases} models={models} selection={selection} onError={setError} onFinished={reload} onGetModels={onGetModels} /> : null}
+          {view === "compare" ? <ComparePanel onError={setError} onChose={reload} onGoRun={() => setView("run")} /> : null}
           {view === "cases" ? <CasesPanel cases={cases} onError={setError} onChanged={reload} /> : null}
         </div>
       ) : null}
@@ -101,9 +103,12 @@ function Results({ summary, onRun }: { readonly summary: WritingSummary | null; 
   if (groups.length === 0) {
     return (
       <div className="notice" style={{ flexDirection: "column", alignItems: "flex-start" }}>
-        <p>No results yet. Run each model you want to compare on the cases, then compare their answers blind.</p>
+        <p>
+          No results yet. Test each model you want to compare (start with one test: it takes a minute or two), then pick the better answers. It starts
+          with 6 sample tests; add your own real emails and papers under Writing tests for results that fit your work.
+        </p>
         <button type="button" className="btn btn--primary" onClick={onRun}>
-          Run a model
+          Test a model
         </button>
       </div>
     );
@@ -122,14 +127,14 @@ function Results({ summary, onRun }: { readonly summary: WritingSummary | null; 
             <thead>
               <tr style={{ textAlign: "left", color: "var(--ink-2)" }}>
                 <th scope="col">Model</th>
-                <th scope="col" title="Share of checklist items met, by the judge and the banned-phrase check">
-                  Checklist
+                <th scope="col" title="Share of what a good answer must do that this model's answers did, as graded">
+                  Meets the checklist
                 </th>
-                <th scope="col" title="Your blind choices: wins, losses, ties">
+                <th scope="col" title="When you picked the better of two answers (models hidden)">
                   Your picks
                 </th>
                 <th scope="col">Avg. time</th>
-                <th scope="col">Cases</th>
+                <th scope="col">Tests</th>
               </tr>
             </thead>
             <tbody>
@@ -156,12 +161,14 @@ function RunPanel({
   selection,
   onError,
   onFinished,
+  onGetModels,
 }: {
   readonly cases: readonly WritingCase[];
   readonly models: readonly ModelRef[];
   readonly selection: ModelRef | null;
   readonly onError: (m: string | null) => void;
   readonly onFinished: () => void;
+  readonly onGetModels: () => void;
 }) {
   const [candidate, setCandidate] = useState(selection ? keyOf(selection) : models[0] ? keyOf(models[0]) : "");
   const [judge, setJudge] = useState("auto");
@@ -174,7 +181,7 @@ function RunPanel({
   const byKey = new Map(models.map((m) => [keyOf(m), m]));
   const titles = new Map(cases.map((c) => [c.id, c.title]));
 
-  const start = async () => {
+  const start = async (onlyFirst = false) => {
     const cand = byKey.get(candidate);
     if (!cand || running) return;
     const stop = new AbortController();
@@ -187,7 +194,7 @@ function RunPanel({
     try {
       const judgeRef = judge === "auto" ? undefined : byKey.get(judge);
       await streamWritingRun(
-        { candidate: cand, ...(judgeRef ? { judge: judgeRef } : {}) },
+        { candidate: cand, ...(judgeRef ? { judge: judgeRef } : {}), ...(onlyFirst && cases[0] ? { caseIds: [cases[0].id] } : {}) },
         (e) => {
           if (e.type === "started") setInfo({ judgeModel: e.judgeModel, selfJudged: e.selfJudged, total: e.total });
           else if (e.type === "answer") setAnswers((prev) => [...prev, e.answer]);
@@ -220,7 +227,7 @@ function RunPanel({
           </select>
         </label>
         <label className="field" style={{ flex: 1, minInlineSize: "200px" }}>
-          <span title="The judge answers each checklist item yes or no. A different model than the one tested is more trustworthy.">Judge</span>
+          <span title="The grading model answers each checklist item yes or no. A different model than the one tested grades more fairly.">Grading model</span>
           <select value={judge} onChange={(e) => setJudge(e.target.value)} disabled={running}>
             <option value="auto">Automatic (largest other model)</option>
             {models.map((m) => (
@@ -235,18 +242,31 @@ function RunPanel({
             Stop
           </button>
         ) : (
-          <button type="button" className="btn btn--primary" disabled={!candidate || cases.length === 0} onClick={() => void start()}>
-            Run {cases.length} case{cases.length === 1 ? "" : "s"}
-          </button>
+          <>
+            <button type="button" className="btn btn--primary" disabled={!candidate || cases.length === 0} onClick={() => void start(true)} title={cases[0] ? `Runs only "${cases[0].title}"` : undefined}>
+              Try 1 test first
+            </button>
+            <button type="button" className="btn" disabled={!candidate || cases.length === 0} onClick={() => void start()}>
+              Run all {cases.length} test{cases.length === 1 ? "" : "s"}
+            </button>
+          </>
         )}
       </div>
-      <p style={hint}>Each case asks the model once, then the judge once. Expect a minute or more per case on large local models.</p>
+      <p style={hint}>Each test asks the model once, then the grading model once. Expect a minute or more per test on large local models.</p>
+      {models.length < 2 && !info ? (
+        <div className="notice" role="note">
+          <p>You have one model, so it will grade its own answers, which is less fair. A second model gives a fairer grade.</p>
+          <button type="button" className="btn" onClick={onGetModels}>
+            Get a second model
+          </button>
+        </div>
+      ) : null}
 
       {info ? (
         <p role="status" style={{ margin: 0 }}>
-          {running ? `Working: ${answers.length} of ${info.total} done.` : mean !== undefined ? `Done. Average checklist score: ${percent(mean)}.` : "Stopped."} Judged by{" "}
+          {running ? `Working: ${answers.length} of ${info.total} done.` : mean !== undefined ? `Done. Average checklist score: ${percent(mean)}.` : "Stopped."} Graded by{" "}
           <strong>{info.judgeModel ?? "–"}</strong>
-          {info.selfJudged ? <span className="pill pill--warn"> grading its own answers: install a second model for a fairer judge</span> : null}
+          {info.selfJudged ? <span className="pill pill--warn"> grading its own answers: a second model gives a fairer grade</span> : null}
         </p>
       ) : null}
 
@@ -270,7 +290,7 @@ function RunPanel({
                         <li key={i} style={{ overflowWrap: "anywhere" }}>
                           <span aria-label={v.met ? "met" : "not met"}>{v.met ? "✓" : "✗"}</span> {v.criterion}{" "}
                           <span style={{ color: "var(--ink-2)" }}>
-                            · {v.by === "rule" ? "checked by code" : v.reason}
+                            · {v.by === "rule" ? "checked automatically" : v.reason}
                           </span>
                         </li>
                       ))}
@@ -287,7 +307,7 @@ function RunPanel({
   );
 }
 
-function ComparePanel({ onError, onChose }: { readonly onError: (m: string | null) => void; readonly onChose: () => void }) {
+function ComparePanel({ onError, onChose, onGoRun }: { readonly onError: (m: string | null) => void; readonly onChose: () => void; readonly onGoRun: () => void }) {
   const [pair, setPair] = useState<BlindPair | null>(null);
   const [reason, setReason] = useState<string | null>(null);
   const [reveal, setReveal] = useState<PreferenceReveal | null>(null);
@@ -319,7 +339,16 @@ function ComparePanel({ onError, onChose }: { readonly onError: (m: string | nul
   };
 
   if (loading) return <p style={hint}>Finding two answers to compare…</p>;
-  if (!pair) return <p style={hint}>{reason}</p>;
+  if (!pair) {
+    return (
+      <div className="notice" style={{ flexDirection: "column", alignItems: "flex-start" }}>
+        <p>{reason}</p>
+        <button type="button" className="btn btn--primary" onClick={onGoRun}>
+          Test another model
+        </button>
+      </div>
+    );
+  }
   const c = pair.case;
   return (
     <>
@@ -460,7 +489,7 @@ function CasesPanel({ cases, onError, onChanged }: { readonly cases: readonly Wr
           <textarea rows={6} value={d.checklist} onChange={(e) => set({ checklist: e.target.value })} style={inputStyle} />
         </label>
         <label className="field">
-          <span>Phrases that must not appear (comma-separated, checked by code)</span>
+          <span>Words or phrases to avoid (separate with commas, checked automatically)</span>
           <input value={d.bannedPhrases} onChange={(e) => set({ bannedPhrases: e.target.value })} style={inputStyle} />
         </label>
         <div style={{ display: "flex", gap: "var(--s-2)" }}>
@@ -479,13 +508,13 @@ function CasesPanel({ cases, onError, onChanged }: { readonly cases: readonly Wr
     <>
       {samples > 0 ? (
         <p style={hint}>
-          {samples} sample case{samples === 1 ? " is" : "s are"} here to start with. Replace them with your own real emails, papers and writing: the
+          {samples} sample test{samples === 1 ? " is" : "s are"} here to start with. Replace them with your own real emails, papers and writing: the
           results only mean something for work like yours.
         </p>
       ) : null}
       <div>
         <button type="button" className="btn btn--primary" onClick={() => setEditing({ id: null, draft: EMPTY_CASE_DRAFT })}>
-          Add a case
+          Add a writing test
         </button>
       </div>
       <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "grid", gap: "var(--s-2)" }}>

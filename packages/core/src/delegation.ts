@@ -324,6 +324,23 @@ export const CreateTaskBody = z.strictObject({
   webResearch: z.boolean().optional(),
 });
 export const EditPlanBody = z.strictObject({ plan: Plan });
+/**
+ * searchesWithoutAsking: a web-research plan's web_search calls run without a gate (each is still shown in the run).
+ * Allowed only when the plan reads nothing private (no file, email or MCP reads) in a non-sensitive folder (ADR-0014).
+ */
+export const ApprovePlanBody = z.strictObject({ searchesWithoutAsking: z.boolean().optional() });
+export type ApprovePlanBody = z.infer<typeof ApprovePlanBody>;
+
+/** Why a plan can't let its searches skip approval, or null when it can. */
+export function searchesWithoutAskingBlocker(plan: Plan, opts: { webResearch: boolean; sensitive: boolean }): string | null {
+  if (!opts.webResearch) return "This task wasn't started with web research.";
+  if (opts.sensitive) return "This folder is marked sensitive, so every step asks.";
+  const tools = new Set(plan.subtasks.flatMap((s) => s.tools));
+  if (!tools.has("web_search")) return "This plan doesn't search the web.";
+  const privateReads = [...tools].filter((t) => t !== "web_search" && t !== "web_read" && classifyToolRisk(t).ingestsUntrusted);
+  if (privateReads.length) return "This plan also reads your files or email, so each search keeps asking: a search could carry that text out.";
+  return null;
+}
 export const DecideToolCallBody = z.discriminatedUnion("decision", [
   z.strictObject({ decision: z.literal("approve") }),
   z.strictObject({

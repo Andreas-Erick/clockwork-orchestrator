@@ -10,8 +10,8 @@ export const ConnectGmailBody = z.strictObject({
   clientId: z
     .string()
     .trim()
-    .regex(/^[\w-]+\.apps\.googleusercontent\.com$/, "That doesn't look like a Google OAuth client ID (it ends in .apps.googleusercontent.com)."),
-  clientSecret: z.string().trim().min(8).max(200).regex(/^\S+$/, "The client secret has no spaces."),
+    .regex(/^[\w-]+\.apps\.googleusercontent\.com$/, "That doesn't look like the key ID from Google: it ends in .apps.googleusercontent.com."),
+  clientSecret: z.string().trim().min(8, "Paste the whole key password from Google.").max(200).regex(/^\S+$/, "The key password has no spaces."),
 });
 export type ConnectGmailBody = z.infer<typeof ConnectGmailBody>;
 

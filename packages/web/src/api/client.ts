@@ -185,7 +185,11 @@ export const api = {
   /** Pins a finished run's plan as a golden test case. */
   pinTaskAsCase: (taskId: string) => request(`/api/golden/pin-task/${taskId}`, z.object({ case: GoldenCase }), { method: "POST" }),
   editPlan: (id: string, plan: Plan) => request(`/api/tasks/${id}/plan`, TaskView, { method: "PUT", body: { plan } }),
-  approvePlan: (id: string) => request(`/api/tasks/${id}/approve`, Empty, { method: "POST" }),
+  /** searchesWithoutAsking: the plan's web searches run without asking each time (page reads still ask). */
+  approvePlan: (id: string, opts?: { searchesWithoutAsking: boolean }) =>
+    request(`/api/tasks/${id}/approve`, Empty, { method: "POST", ...(opts ? { body: opts } : {}) }),
+  /** Makes (or reuses) the one-click "Clockwork notes" folder for email and research tasks. */
+  createNotesFolder: () => request("/api/workspaces/notes-folder", z.object({ workspace: Workspace }), { method: "POST" }),
   cancelTask: (id: string) => request(`/api/tasks/${id}/cancel`, Empty, { method: "POST" }),
   replanTask: (id: string) => request(`/api/tasks/${id}/replan`, z.object({ task: Task }), { method: "POST" }),
   revertTask: (id: string) =>

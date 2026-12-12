@@ -29,7 +29,7 @@ const LABEL_CACHE_MS = 60_000;
 export const MAX_EMAIL_TEXT_CHARS = 200_000;
 
 export const EXPIRED_MESSAGE =
-  "Google ended Clockwork's Gmail sign-in (Google signs out apps in Testing mode after 7 days). Reconnect under Project folders, Gmail.";
+  "Google ended Clockwork's Gmail sign-in (it asks again every 7 days for your own key). Open Connections, Gmail, and choose Reconnect.";
 
 export interface GmailEndpoints {
   readonly authorize: string;
@@ -330,7 +330,7 @@ export async function createGmailService(opts: {
     } catch (err) {
       if (signal?.aborted) throw err;
       if (isAbortError(err) || (err instanceof Error && err.name === "TimeoutError")) throw new AppError("timeout", "Google didn't answer within 20 s.", { cause: err });
-      throw new AppError("engine_unreachable", `Couldn't reach Google: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+      throw new AppError("engine_unreachable", "Couldn't reach Google. Check your internet connection, then try again.", { cause: err });
     }
   }
 
@@ -381,7 +381,7 @@ export async function createGmailService(opts: {
   }
 
   const notConnected = () =>
-    new AppError("forbidden", expired ? EXPIRED_MESSAGE : "Gmail isn't connected. The user can connect it under Project folders, Gmail.");
+    new AppError("forbidden", expired ? EXPIRED_MESSAGE : "Gmail isn't connected. Open Connections, Gmail, to connect it.");
 
   async function apiFailure(res: Response): Promise<AppError> {
     const parsed = GoogleApiError.safeParse(await res.json().catch(() => null));
@@ -390,7 +390,7 @@ export async function createGmailService(opts: {
     if (res.status === 429) return new AppError("engine_error", "Gmail is limiting requests right now. Try again in a minute.");
     if (res.status === 403) return new AppError("forbidden", `Gmail refused: ${detail}`);
     if (res.status === 400) return new AppError("validation_failed", `Gmail rejected the request: ${detail}`);
-    return new AppError("engine_error", `Gmail error (HTTP ${res.status}): ${detail}`);
+    return new AppError("engine_error", `Gmail had a problem (code ${res.status}). Try again in a minute; if it keeps happening, disconnect Gmail and connect it again.`);
   }
 
   /** One Gmail REST call for connection `gen`, retried once with a fresh access token when the old one was rejected. */
@@ -553,7 +553,7 @@ export async function createGmailService(opts: {
     async beginConnect(body) {
       const clientId = body?.clientId ?? creds?.clientId;
       const clientSecret = body?.clientSecret ?? creds?.clientSecret;
-      if (!clientId || !clientSecret) throw new AppError("validation_failed", "Paste the OAuth client ID and secret first.");
+      if (!clientId || !clientSecret) throw new AppError("validation_failed", "Paste the key ID and key password from Google first.");
       const state = randomBytes(16).toString("base64url");
       const verifier = randomBytes(48).toString("base64url");
       const challenge = createHash("sha256").update(verifier).digest("base64url");

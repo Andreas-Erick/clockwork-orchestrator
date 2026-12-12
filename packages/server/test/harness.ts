@@ -75,7 +75,7 @@ export async function bootApp(opts: { ollama?: FakeRoute; env?: Record<string, s
     OLLAMA_MODELS: dataDir,
     ...opts.env,
   };
-  const host: HostDeps = { gpu: async () => null, listenProbe: async () => [], launchers: {}, spawner: () => undefined, secretStore: testSecretStore, ...opts.host };
+  const host: HostDeps = { gpu: async () => null, listenProbe: async () => [], launchers: {}, spawner: () => undefined, secretStore: testSecretStore, notesDir: path.join(dataDir, "Clockwork notes"), ...opts.host };
   const app = await startApp(loadConfig(env, process.cwd()), createLogger({ level: "error", domain: "test", write: () => undefined }), env, host);
   onCleanup(() => app.close());
   return { app, dataDir };

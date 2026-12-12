@@ -14,33 +14,40 @@ const doc = (over: Partial<ExtractedDocument>): ExtractedDocument => ({
 });
 
 describe("pdfAttachNote", () => {
-  it("attaches a normal PDF without a note", () => {
-    expect(pdfAttachNote("a.pdf", doc({}))).toEqual({ attach: true, message: null });
+  it("attaches a normal PDF without a note or action", () => {
+    expect(pdfAttachNote("a.pdf", doc({}))).toEqual({ attach: true, message: null, action: null });
   });
 
-  it("without a vision model: names the skipped scans and suggests one, with the right grammar", () => {
-    expect(pdfAttachNote("a.pdf", doc({ scannedPages: [2], truncated: true })).message).toBe(
-      "1 of 3 pages is a scanned image, so the model won't see it. Install a vision model (Qwen 3 VL 8B) to read scans. Only the first part fits in one message; add its folder under Project folders to search all of it.",
-    );
-    expect(pdfAttachNote("a.pdf", doc({ numPages: 5, scannedPages: [2, 4] })).message).toBe(
-      "2 of 5 pages are scanned images, so the model won't see them. Install a vision model (Qwen 3 VL 8B) to read scans.",
-    );
+  it("without an image-reading model: names the picture pages and offers the download", () => {
+    expect(pdfAttachNote("a.pdf", doc({ scannedPages: [2] }))).toEqual({
+      attach: true,
+      message: "1 of 3 pages is a picture of a page, so the model won't see it.",
+      action: "get-image-model",
+    });
+    expect(pdfAttachNote("a.pdf", doc({ numPages: 5, scannedPages: [2, 4] })).message).toBe("2 of 5 pages are pictures of a page, so the model won't see them.");
   });
 
-  it("attaches nothing from an all-scan PDF nobody could read", () => {
+  it("attaches nothing from an all-picture PDF nobody could read, and still offers the download", () => {
     expect(pdfAttachNote("scan.pdf", doc({ scannedPages: [1, 2, 3] }))).toEqual({
       attach: false,
-      message: "scan.pdf is a scanned PDF: its pages are images with no text. Install a vision model (Qwen 3 VL 8B in the Model Catalog) to read scans.",
+      message: "scan.pdf is made of page pictures, so there's no text to read yet. Reading them needs a model that can read images.",
+      action: "get-image-model",
     });
+    expect(pdfAttachNote("scan.pdf", doc({ scannedPages: [1, 2, 3], ocrModel: "qwen3-vl:8b" }))).toEqual({ attach: false, message: "scan.pdf is made of page pictures, and they couldn't be read.", action: null });
   });
 
-  it("flags pages read by OCR, and any scans still unread", () => {
+  it("flags pages read from pictures, and turns a long PDF into an action", () => {
     expect(pdfAttachNote("scan.pdf", doc({ ocrPages: [1, 2, 3], ocrModel: "qwen3-vl:8b" }))).toEqual({
       attach: true,
-      message: "3 pages read from scans by qwen3-vl:8b: check numbers and names against the PDF.",
+      message: "3 pages read from page pictures by qwen3-vl:8b: check numbers and names against the PDF.",
+      action: null,
     });
-    expect(pdfAttachNote("scan.pdf", doc({ ocrPages: [1], scannedPages: [2, 3], ocrModel: "qwen3-vl:8b" })).message).toBe(
-      "1 page read from scans by qwen3-vl:8b: check numbers and names against the PDF. 2 of 3 scanned pages weren't read (over the limit for one attachment, or the model failed on them).",
-    );
+    expect(pdfAttachNote("book.pdf", doc({ truncated: true }))).toEqual({
+      attach: true,
+      message: "This PDF is long, so only the first part is attached. Ask about one part (for example 'summarise chapter 3'), or add its folder to search all of it.",
+      action: "add-folder",
+    });
+    // the model download matters more than the folder when both apply
+    expect(pdfAttachNote("mixed.pdf", doc({ scannedPages: [3], truncated: true })).action).toBe("get-image-model");
   });
 });

@@ -36,6 +36,9 @@ import { WritingBenchSheet } from "./WritingBenchSheet.tsx";
 import { RunLedger } from "./RunLedger.tsx";
 import { Thread } from "./Thread.tsx";
 import { WorkspacesSheet } from "./WorkspacesSheet.tsx";
+import { ConnectionsSheet, type ConnectionFocus } from "./ConnectionsSheet.tsx";
+import { INBOX_TASK } from "./Home.tsx";
+import { SUGGESTED_VISION_MODEL } from "../lib/attach-note.ts";
 
 const AtelierFloor = lazy(() => import("./AtelierFloor.tsx"));
 const LAYOUT_CYCLE: readonly LayoutMode[] = ["desk", "split", "atelier"];
@@ -49,6 +52,7 @@ type Overlay =
   | { kind: "lab" }
   | { kind: "bench" }
   | { kind: "writing" }
+  | { kind: "connections"; focus: ConnectionFocus }
   | { kind: "intel" };
 
 interface Toast {
@@ -87,6 +91,9 @@ export function Desk() {
   const pendingDeletes = useRef(new Map<string, number>());
   const [mode, setMode] = useState<"chat" | "delegate">("chat");
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [gmailConnected, setGmailConnected] = useState(false);
+  /** Text to put in the composer from outside the Home screen (e.g. "Try it: sort my unread mail"). */
+  const [composerSeed, setComposerSeed] = useState<{ text: string; nonce: number } | null>(null);
   const [runs, setRuns] = useState<TaskSummary[]>([]);
   const [downloads, setDownloads] = useState<Download[]>([]);
   const finishedDownloads = useRef(new Set<string>());
@@ -432,6 +439,46 @@ export function Desk() {
   }, [overlay.kind, thread.draft, stop, runs, prefs.layout, setPrefs]);
 
   const close = useCallback(() => setOverlay({ kind: "none" }), []);
+
+  // Gmail's state decides starters and placeholders; re-read it whenever a sheet closes (it may have been connected there).
+  useEffect(() => {
+    if (overlay.kind !== "none") return;
+    void api
+      .gmailStatus()
+      .then((g) => setGmailConnected(g.state === "connected"))
+      .catch(() => undefined);
+  }, [overlay.kind]);
+
+  const tryInbox = useCallback(() => {
+    setOverlay({ kind: "none" });
+    setMode("delegate");
+    setComposerSeed({ text: INBOX_TASK, nonce: Date.now() });
+  }, []);
+
+  const useNotesFolder = useCallback(async () => {
+    try {
+      const { workspace } = await api.createNotesFolder();
+      await loadWorkspaces();
+      setPrefs({ workspaceId: workspace.id });
+      setToast({ id: Date.now(), message: `Using your "Clockwork notes" folder: ${workspace.path}` });
+    } catch (err) {
+      setToast({ id: Date.now(), message: err instanceof ApiError ? err.message : "Couldn't make the notes folder." });
+    }
+  }, [loadWorkspaces, setPrefs]);
+
+  const getImageModel = useCallback(async () => {
+    const target = pullTarget(engines);
+    if (!target) {
+      setToast({ id: Date.now(), message: "Start Ollama first (Models), then try again." });
+      return;
+    }
+    try {
+      await api.startDownload(target.id, SUGGESTED_VISION_MODEL.tag);
+      setToast({ id: Date.now(), message: `Downloading ${SUGGESTED_VISION_MODEL.label} (${SUGGESTED_VISION_MODEL.size}). Attach the PDF again when it's done.` });
+    } catch (err) {
+      setToast({ id: Date.now(), message: err instanceof ApiError ? err.message : "Couldn't start the download." });
+    }
+  }, [engines]);
   /** Models & engines, scrolled to the model list (not the advanced "download by name" field). */
   const openCatalog = useCallback(() => {
     setOverlay({ kind: "engines" });
@@ -511,7 +558,7 @@ export function Desk() {
       {
         id: "writing-bench",
         group: "Actions",
-        title: "Writing Bench: which model writes best for my tasks…",
+        title: "Best writer: which of my models writes best…",
         keywords: "writing email reply summary pdf research academic judge compare blind a/b checklist",
         run: () => setOverlay({ kind: "writing" }),
       },
@@ -539,6 +586,9 @@ export function Desk() {
         run: () => openCatalog(),
       },
       { id: "workspaces", group: "Actions", title: "Project folders…", keywords: "folders workspaces delegate rag instincts rules mcp tools", run: () => setOverlay({ kind: "workspaces" }) },
+      { id: "connect-gmail", group: "Actions", title: gmailConnected ? "Gmail connection…" : "Connect Gmail…", keywords: "gmail email inbox mail google connect account", run: () => setOverlay({ kind: "connections", focus: "gmail" }) },
+      { id: "sort-inbox", group: "Actions", title: "Sort my inbox (task)…", keywords: "gmail email inbox triage unread drafts replies", run: () => (gmailConnected ? tryInbox() : setOverlay({ kind: "connections", focus: "gmail" })) },
+      { id: "web-research", group: "Actions", title: "Web research settings…", keywords: "web internet online search brave scholar papers arxiv wikipedia", run: () => setOverlay({ kind: "connections", focus: "web" }) },
       { id: "task-models", group: "Actions", title: "Use a faster model for task steps…", keywords: "worker escalation gear train roles small large model", run: () => setOverlay({ kind: "workspaces" }) },
       {
         id: "effort",
@@ -604,6 +654,7 @@ export function Desk() {
         onOpenBench={() => setOverlay({ kind: "bench" })}
         onOpenWriting={() => setOverlay({ kind: "writing" })}
         onOpenWorkspaces={() => setOverlay({ kind: "workspaces" })}
+        onOpenConnections={() => setOverlay({ kind: "connections", focus: null })}
         onOpenTasks={openTasks}
         liveTaskCount={runs.filter((r) => !isTerminalTask(r.state)).length}
         downloads={downloads}
@@ -648,7 +699,11 @@ export function Desk() {
             onWorkspaceChange={(id) => setPrefs({ workspaceId: id })}
             onOpenWorkspaces={() => setOverlay({ kind: "workspaces" })}
             onDelegate={onDelegate}
-            renderHome={(fill) => (
+            gmailConnected={gmailConnected}
+            seed={composerSeed}
+            onUseNotesFolder={() => void useNotesFolder()}
+            onGetImageModel={() => void getImageModel()}
+            renderHome={(fill, actions) => (
               <Home
                 selection={selection}
                 status={status}
@@ -669,9 +724,12 @@ export function Desk() {
                   setMode("chat");
                   fill("Hi! What can you help me with?");
                 }}
-                onStarter={(starterMode, text) => {
+                onStarter={(starterMode, text, prepare) => {
                   setMode(starterMode);
                   fill(text);
+                  if (prepare === "academic") setPrefs({ writingMode: "academic_ieee" });
+                  if (prepare === "pick-file" || prepare === "academic") requestAnimationFrame(actions.pickFile);
+                  if (prepare === "gmail" && !gmailConnected) setOverlay({ kind: "connections", focus: "gmail" });
                 }}
                 onOpenConversation={setConversationId}
                 onOpenRun={setActiveRunId}
@@ -768,6 +826,13 @@ export function Desk() {
         onSelect={(p, m) => selectModel(p, m)}
       />
 
+      <ConnectionsSheet
+        open={overlay.kind === "connections"}
+        focus={overlay.kind === "connections" ? overlay.focus : null}
+        onClose={close}
+        onTryInbox={tryInbox}
+      />
+
       <WorkspacesSheet
         open={overlay.kind === "workspaces"}
         workspaces={workspaces}
@@ -799,6 +864,7 @@ export function Desk() {
       />
 
       <WritingBenchSheet
+        onGetModels={openCatalog}
         open={overlay.kind === "writing"}
         models={installedRefs}
         selection={selection ? { provider: selection.provider, model: selection.model } : null}

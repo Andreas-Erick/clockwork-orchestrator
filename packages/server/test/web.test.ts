@@ -1,6 +1,6 @@
 import type { ServerResponse } from "node:http";
 import { describe, expect, it } from "vitest";
-import type { TaskView } from "@co/core";
+import { searchesWithoutAskingBlocker, type TaskView } from "@co/core";
 import { startFakeServer } from "../../providers/test/fake-server.ts";
 import { abstractFromIndex, createWebClient, pageText } from "../src/web-search.ts";
 import { isBlockedAddress, safeGet } from "../src/web.ts";
@@ -110,7 +110,7 @@ describe("search sources", () => {
     expect(await web.search("wikipedia", "context window", 2, signal)).toMatchObject([{ title: "Context window", snippet: "The context window is…" }]);
 
     expect(web.sources()).toEqual(["scholar", "arxiv", "wikipedia"]);
-    await expect(web.search("web", "local models", 2, signal)).rejects.toThrow(/needs a Brave Search API key/);
+    await expect(web.search("web", "local models", 2, signal)).rejects.toThrow(/needs a free Brave Search key/);
     key = "BSA-test-key-123";
     expect(await web.search("web", "local models", 2, signal)).toMatchObject([{ title: "A blog", snippet: "Local models" }]);
     expect(seen.at(-1)!.key).toBe("BSA-test-key-123");
@@ -137,7 +137,7 @@ describe("web research in a task", () => {
   type Body = { format?: { properties?: Record<string, unknown> }; messages: { role: string; content: string }[] };
   const planWith = (tools: string[]) => ({ reasoning: "r", subtasks: [{ goal: "Find papers on chunked reading", tools, check: { kind: "none" } }] });
 
-  async function run(webResearch: boolean) {
+  async function run(webResearch: boolean, tools: string[] = ["web_search"]) {
     const { seen, endpoints } = await fakeSources();
     const plannerSystems: string[] = [];
     const toolResults: string[] = [];
@@ -149,7 +149,7 @@ describe("web research in a task", () => {
           const props = body.format?.properties ?? {};
           res.writeHead(200);
           const reply = (msg: unknown) => res.end(ndjson([{ message: msg }, { done: true, eval_count: 5 }]));
-          if ("subtasks" in props) return (plannerSystems.push(body.messages[0]!.content), reply({ content: JSON.stringify(planWith(["web_search"])) }));
+          if ("subtasks" in props) return (plannerSystems.push(body.messages[0]!.content), reply({ content: JSON.stringify(planWith(tools)) }));
           if ("outcome" in props) return reply({ content: JSON.stringify({ reasoning: "ok", outcome: "completed", summary: "Found it." }) });
           const tool = body.messages.find((m) => m.role === "tool");
           if (tool) return (toolResults.push(tool.content), reply({ content: "Done." }));
@@ -169,7 +169,7 @@ describe("web research in a task", () => {
     await postJson(app, `/api/tasks/${id}/approve`);
     const gated: TaskView = await waitForTaskState(app, id, "awaiting_tool_approval");
     const call = gated.toolCalls.find((c) => c.status === "pending_approval")!;
-    expect(call.preview).toEqual({ kind: "web", action: "search", source: "OpenAlex (scholarly papers)", query: "chunked reading recall", url: null });
+    expect(call.preview).toEqual({ kind: "web", action: "search", source: "Academic papers (OpenAlex)", query: "chunked reading recall", url: null });
     expect(seen).toHaveLength(0); // nothing left the machine before the user approved
 
     await postJson(app, `/api/tool-calls/${call.id}/decision`, { decision: "approve" });
@@ -177,6 +177,23 @@ describe("web research in a task", () => {
     expect(seen.map((s) => s.url.split("?")[0])).toEqual(["/works"]);
     expect(toolResults[0]).toContain("[The text below comes from the web, not from the user.");
     expect(toolResults[0]).toContain("Chunked Reading Improves Recall");
+  });
+
+  it("runs searches without a gate once the user approves them with the plan, and still records each one", async () => {
+    const { app, id, seen } = await run(true);
+    expect((await postJson(app, `/api/tasks/${id}/approve`, { searchesWithoutAsking: true })).status).toBe(204);
+    const done = await waitForTaskState(app, id, "done");
+    expect(seen.map((s) => s.url.split("?")[0])).toEqual(["/works"]);
+    expect(done.toolCalls).toMatchObject([{ name: "web_search", status: "done" }]); // shown in the run, never pending
+  });
+
+  it("refuses to pre-approve searches for a plan that also reads files", async () => {
+    const { app, id, seen } = await run(true, ["web_search", "fs_read"]);
+    const res = await postJson(app, `/api/tasks/${id}/approve`, { searchesWithoutAsking: true });
+    expect(res.status).toBe(422);
+    expect(((await res.json()) as { message: string }).message).toMatch(/reads your files or email/);
+    expect((await taskView(app, id)).task.state).toBe("awaiting_plan_approval");
+    expect(seen).toHaveLength(0);
   });
 
   it("refuses web tools in a task started without web research, without contacting anything", async () => {
@@ -187,5 +204,17 @@ describe("web research in a task", () => {
     expect((await taskView(app, id)).toolCalls).toEqual([]);
     expect(toolResults.join("\n")).toMatch(/is not available for this step|wasn't started with web research/);
     expect(seen).toHaveLength(0);
+  });
+});
+
+describe("approving a research plan's searches together", () => {
+  it("refuses when the plan also reads private data, and explains why", () => {
+    const plan = (tools: string[]) => ({ reasoning: "r", subtasks: [{ goal: "g", tools, check: { kind: "none" as const } }] });
+    expect(searchesWithoutAskingBlocker(plan(["web_search", "web_read", "fs_write"]), { webResearch: true, sensitive: false })).toBeNull();
+    expect(searchesWithoutAskingBlocker(plan(["web_search", "fs_read"]), { webResearch: true, sensitive: false })).toMatch(/reads your files or email/);
+    expect(searchesWithoutAskingBlocker(plan(["web_search", "gmail_read"]), { webResearch: true, sensitive: false })).toMatch(/reads your files or email/);
+    expect(searchesWithoutAskingBlocker(plan(["web_search", "mcp__db__query"]), { webResearch: true, sensitive: false })).toMatch(/reads your files or email/);
+    expect(searchesWithoutAskingBlocker(plan(["web_search"]), { webResearch: true, sensitive: true })).toMatch(/sensitive/);
+    expect(searchesWithoutAskingBlocker(plan(["web_search"]), { webResearch: false, sensitive: false })).toMatch(/wasn't started with web research/);
   });
 });

@@ -1,34 +1,44 @@
 import type { ExtractedDocument } from "@co/core";
 
-/** The catalog's small vision model, suggested when nothing installed can read scans. */
-export const SUGGESTED_VISION_MODEL = "Qwen 3 VL 8B";
+/** The catalog's small image-reading model, offered when nothing installed can read page pictures. */
+export const SUGGESTED_VISION_MODEL = { tag: "qwen3-vl:8b", label: "Qwen 3 VL 8B", size: "about 6 GB" } as const;
+
+/** What the note's button does: download the image-reading model, or open Folders to make a long PDF searchable. */
+export type AttachAction = "get-image-model" | "add-folder";
 
 /**
- * What the composer says after a PDF is read, and whether there is anything to attach. Scanned pages are named
- * instead of silently missing; pages read by OCR are flagged, because a vision model's reading can be wrong in
- * numbers and names.
+ * What the composer says after a PDF is read, whether there is anything to attach, and the one action that helps.
+ * Page pictures (scans) are named instead of silently missing; pages read from pictures are flagged, because an
+ * image-reading model can get numbers and names wrong.
  */
-export function pdfAttachNote(name: string, doc: ExtractedDocument): { attach: boolean; message: string | null } {
+export function pdfAttachNote(name: string, doc: ExtractedDocument): { attach: boolean; message: string | null; action: AttachAction | null } {
   const unread = doc.scannedPages.length;
   const read = doc.ocrPages.length;
   const pages = (n: number) => `${n} page${n === 1 ? "" : "s"}`;
   if (doc.numPages === 0 || (unread >= doc.numPages && read === 0)) {
-    return {
-      attach: false,
-      message: doc.ocrModel
-        ? `${name} is a scanned PDF, and its pages couldn't be read.`
-        : `${name} is a scanned PDF: its pages are images with no text. Install a vision model (${SUGGESTED_VISION_MODEL} in the Model Catalog) to read scans.`,
-    };
+    return doc.ocrModel
+      ? { attach: false, message: `${name} is made of page pictures, and they couldn't be read.`, action: null }
+      : { attach: false, message: `${name} is made of page pictures, so there's no text to read yet. Reading them needs a model that can read images.`, action: "get-image-model" };
   }
   const parts: string[] = [];
-  if (read > 0) parts.push(`${pages(read)} read from scans by ${doc.ocrModel ?? "the vision model"}: check numbers and names against the PDF.`);
+  let action: AttachAction | null = null;
+  if (read > 0) parts.push(`${pages(read)} read from page pictures by ${doc.ocrModel ?? "the image-reading model"}: check numbers and names against the PDF.`);
   if (unread > 0) {
-    parts.push(
-      doc.ocrModel
-        ? `${unread} of ${doc.numPages} scanned pages weren't read (over the limit for one attachment, or the model failed on them).`
-        : `${unread} of ${doc.numPages} pages ${unread === 1 ? "is a scanned image" : "are scanned images"}, so the model won't see ${unread === 1 ? "it" : "them"}. Install a vision model (${SUGGESTED_VISION_MODEL}) to read scans.`,
-    );
+    if (doc.ocrModel) {
+      parts.push(`${unread} of ${doc.numPages} picture pages weren't read (over the limit for one attachment, or the model failed on them).`);
+    } else {
+      parts.push(`${unread} of ${doc.numPages} pages ${unread === 1 ? "is a picture" : "are pictures"} of a page, so the model won't see ${unread === 1 ? "it" : "them"}.`);
+      action = "get-image-model";
+    }
   }
-  if (doc.truncated) parts.push("Only the first part fits in one message; add its folder under Project folders to search all of it.");
-  return { attach: true, message: parts.length ? parts.join(" ") : null };
+  if (doc.truncated) {
+    parts.push("This PDF is long, so only the first part is attached. Ask about one part (for example 'summarise chapter 3'), or add its folder to search all of it.");
+    action ??= "add-folder";
+  }
+  return { attach: true, message: parts.length ? parts.join(" ") : null, action };
 }
+
+export const ATTACH_ACTION_LABELS: Readonly<Record<AttachAction, string>> = {
+  "get-image-model": `Get ${SUGGESTED_VISION_MODEL.label} (${SUGGESTED_VISION_MODEL.size})`,
+  "add-folder": "Add its folder",
+};

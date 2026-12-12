@@ -15,10 +15,10 @@ export const SearchSource = z.enum(["scholar", "arxiv", "wikipedia", "web"]);
 export type SearchSource = z.infer<typeof SearchSource>;
 
 export const SOURCE_LABELS: Readonly<Record<SearchSource, string>> = {
-  scholar: "OpenAlex (scholarly papers)",
-  arxiv: "arXiv (preprints)",
+  scholar: "Academic papers (OpenAlex)",
+  arxiv: "Research preprints (arXiv)",
   wikipedia: "Wikipedia",
-  web: "Brave Search (the web)",
+  web: "The whole web (Brave Search)",
 };
 
 export interface SearchResult {
@@ -172,7 +172,7 @@ export function createWebClient(deps: { braveKey: () => string | null; endpoints
 
   async function web(query: string, max: number, signal: AbortSignal): Promise<SearchResult[]> {
     const key = deps.braveKey();
-    if (!key) throw new AppError("validation_failed", "General web search needs a Brave Search API key (Project folders, Web research). Scholarly sources work without one.");
+    if (!key) throw new AppError("validation_failed", "Searching the whole web needs a free Brave Search key (Connections, Web research). Academic papers, preprints and Wikipedia work without one.");
     const data = await getJson(`${ep.brave}/res/v1/web/search?q=${encodeURIComponent(query)}&count=${max}`, BraveWeb, signal, { "x-subscription-token": key });
     return (data.web?.results ?? []).map((r) => ({ title: r.title, url: r.url, snippet: stripHtmlToText(r.description ?? "", 400), year: null, authors: [], venue: null, doi: null }));
   }

@@ -378,7 +378,7 @@ export function createWritingBench(deps: { db: DatabaseSync; engines: EnginesSer
         }
       }
       if (candidates.length === 0) {
-        return { pair: null, reason: "Run at least two models on the same cases first; then their answers can be compared blind." };
+        return { pair: null, reason: "Test at least two models on the same writing tests first; then you can pick the better answers, with the models hidden." };
       }
       // Least-compared pairs first, picked at random among them; sides shuffled so position can't hint at the model.
       const fewest = Math.min(...candidates.map((c) => c.n));

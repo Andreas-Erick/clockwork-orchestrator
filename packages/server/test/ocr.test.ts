@@ -96,7 +96,7 @@ describe("OCR of scanned pages", () => {
     const { app } = await bootApp(); // the default fake has one text-only model
     const res = await postPdf(app.url, "/api/documents/ocr", MIXED);
     expect(res.status).toBe(422);
-    expect(((await res.json()) as { message: string }).message).toMatch(/No vision model is installed/);
+    expect(((await res.json()) as { message: string }).message).toMatch(/needs a model that can read images/);
   });
 
   it("folder indexing reads scans once, and task file reads then include them", async () => {

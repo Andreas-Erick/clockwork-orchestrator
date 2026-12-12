@@ -174,7 +174,7 @@ export function checkIeeeCitations(answer: string, sources: readonly AcademicSou
       if (byN.has(n) && !listed.has(n)) add({ kind: "missing_reference", severity: "error", detail: `[${n}] is cited but missing from the References.` });
     }
     for (const n of [...listed].sort((a, b) => a - b)) {
-      if (!byN.has(n)) add({ kind: "extra_reference", severity: "error", detail: `The References list [${n}], which isn't one of the sources provided.` });
+      if (!byN.has(n)) add({ kind: "extra_reference", severity: "error", detail: `References lists [${n}], but that isn't one of the sources provided.` });
       else if (!cited.has(n)) add({ kind: "uncited_reference", severity: "warning", detail: `[${n}] is in the References but never cited in the text.` });
     }
   }

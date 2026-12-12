@@ -9,6 +9,7 @@ import {
   SubtaskReport,
   isAbortError,
   isTerminalTask,
+  searchesWithoutAskingBlocker,
   transitionSubtask,
   transitionTask,
   withRoleInstructions,
@@ -85,7 +86,7 @@ export interface DelegationService {
   replanFromTask(taskId: TaskId): Task;
   revertTask(taskId: TaskId): Promise<{ revertedFiles: string[]; view: TaskView }>;
   editPlan(taskId: TaskId, plan: Plan): TaskView;
-  approvePlan(taskId: TaskId): void;
+  approvePlan(taskId: TaskId, opts?: { searchesWithoutAsking?: boolean | undefined }): void;
   decide(toolCallId: ToolCallId, decision: DecideToolCallBody): void;
   cancel(taskId: TaskId): void;
   subscribe(taskId: TaskId, listener: (view: TaskView) => void): () => void;
@@ -289,6 +290,8 @@ export function createDelegationService(deps: {
   const approvals = new Map<ToolCallId, (d: DecideToolCallBody) => void>();
   const listeners = new Map<TaskId, Set<(view: TaskView) => void>>();
   const taskMcpTools = new Map<TaskId, Map<string, McpToolInfo>>();
+  /** Tasks whose web searches the user approved together at Plan Review (page reads still ask). */
+  const searchesPreApproved = new Set<TaskId>();
   const tracer = deps.tracer ?? noopTracer;
   /** The OTel span of each task's running phase; step and inference spans hang off it. */
   const phaseSpans = new Map<TaskId, Span>();
@@ -629,7 +632,9 @@ export function createDelegationService(deps: {
     if (tool.mutating && ws.readOnly) return { text: "Error: this workspace is read-only.", sub, task };
     // Sensitive workspaces gate reads too, so no file content reaches the model without a human seeing the request.
     // Anything that sends data off the machine (a web query, an address) is gated as well.
-    const gated = tool.mutating || ws.sensitive || tool.egress;
+    // A web search the user approved together with the plan runs without a gate, but is still recorded and shown.
+    const preApproved = tool.name === "web_search" && searchesPreApproved.has(task.id) && !ws.sensitive;
+    const gated = (tool.mutating || ws.sensitive || tool.egress) && !preApproved;
 
     let preview;
     try {
@@ -1198,12 +1203,19 @@ export function createDelegationService(deps: {
       return tasks.view(taskId)!;
     },
 
-    approvePlan(taskId) {
+    approvePlan(taskId, opts) {
       const task = tasks.getTask(taskId);
       if (!task) throw new AppError("not_found", "That run doesn't exist.");
       if (task.state !== "awaiting_plan_approval") throw new AppError("conflict", "This run isn't waiting for plan approval.");
       const ws = tasks.getWorkspace(task.workspaceId);
       if (!ws) throw new AppError("not_found", "The workspace for this run was removed.");
+      if (opts?.searchesWithoutAsking) {
+        const blocker = task.plan ? searchesWithoutAskingBlocker(task.plan, { webResearch: task.webResearch, sensitive: ws.sensitive }) : "There is no plan.";
+        if (blocker) throw new AppError("validation_failed", blocker);
+        searchesPreApproved.add(taskId);
+      } else {
+        searchesPreApproved.delete(taskId);
+      }
       runInBackground(taskId, "execute", (signal) => execute(taskId, ws, signal));
     },
 

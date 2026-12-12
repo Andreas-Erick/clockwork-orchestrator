@@ -46,13 +46,14 @@ describe("writing bench view logic", () => {
       ["Academic writing", ["a"]],
     ]);
     expect(record(stat({}))).toBe("–");
-    expect(record(stat({ wins: 3, losses: 1 }))).toBe("3–1–0");
+    expect(record(stat({ wins: 3, losses: 1 }))).toBe("3 wins · 1 loss · 0 ties");
+    expect(record(stat({ wins: 1, ties: 2 }))).toBe("1 win · 0 losses · 2 ties");
   });
 
   it("says how far the judge can be trusted from the user's own choices", () => {
-    expect(judgeTrust(summary(0, 0))).toMatch(/^Compare a few answers blind/);
+    expect(judgeTrust(summary(0, 0))).toMatch(/^Pick the better answer a few times/);
     expect(judgeTrust(summary(0, 0, 4))).toMatch(/isn't known yet/);
-    expect(judgeTrust(summary(2, 3))).toBe("The judge agreed with your choice in 2 of 3 comparisons (67%): too few comparisons to tell yet.");
+    expect(judgeTrust(summary(2, 3))).toBe("The grading model agreed with your pick in 2 of 3 comparisons (67%): too few comparisons to tell yet.");
     expect(judgeTrust(summary(9, 10))).toMatch(/its scores are a good guide\.$/);
     expect(judgeTrust(summary(3, 10))).toMatch(/rely on your own comparisons, not its scores\.$/);
   });

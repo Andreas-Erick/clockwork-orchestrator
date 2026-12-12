@@ -44,7 +44,7 @@ export function buildDocumentRoutes(ocr: OcrService): Route[] {
       handler: async ({ req, res, signal }) => {
         const bytes = await readRawBody(req, { types: ["application/pdf"], maxBytes: MAX_PDF_BYTES });
         const pdf = await extractPdfText(bytes, { signal });
-        if (!ocr.model()) throw new AppError("validation_failed", "No vision model is installed. Add one (for example Qwen 3 VL 8B) from the Model Catalog to read scanned pages.");
+        if (!ocr.model()) throw new AppError("validation_failed", "Reading page pictures needs a model that can read images. Download Qwen 3 VL 8B (about 6 GB) under Models, then try again.");
         const sse = openSse<DocumentOcrEvent>(res);
         try {
           const result = await ocr.read({

@@ -28,11 +28,18 @@ address can carry that data out.
   it was started with "Web research" ticked (`tasks.web_research`).
   Otherwise the planner never sees them, and a call naming them anyway
   is refused before anything is contacted. Re-plans keep the choice.
-- **Every call is approved:** both tools are classified as reading
+- **Every call is approved by default:** both tools are classified as reading
   untrusted text and sending data out. Calls that send data out now
   always wait at the gate (`gated = mutating || sensitive || egress`),
   and the preview shows the exact query or address. Plan Review's
   trifecta warning covers them.
+- **Approving a plan's searches together:** at Plan Review, a web-research
+  plan can approve its searches in one step. Each search then runs
+  without its own gate, but still appears in the run as it happens. Page
+  reads still ask every time. The option is refused (`searchesWithoutAskingBlocker`
+  in core, checked again on the server) when the folder is sensitive or
+  the plan also reads anything private (files, email, MCP results): a
+  search query could carry that text out.
 - **Sources** ([`web-search.ts`](../../packages/server/src/web-search.ts)):
   - keyless scholarly search: OpenAlex (papers, with abstracts rebuilt
     from its inverted index), arXiv (Atom, parsed with the linear
@@ -55,9 +62,9 @@ address can carry that data out.
 
 ## Consequences
 
-- **Research tasks are slower to approve.** With several searches and
-  page reads, the user clicks Approve many times. That is the price of
-  seeing every outbound call.
+- **Research tasks ask often.** Approving the plan's searches together
+  removes most of the clicks for pure web research, but page reads and
+  any task touching private data still ask one by one.
 - **Search is only as good as the sources.** OpenAlex and arXiv cover
   scholarly work well; general web search needs the user's Brave key.
 - **Web research is for tasks, not chat.** Chat has no approval flow for
