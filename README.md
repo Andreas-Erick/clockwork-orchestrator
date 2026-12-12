@@ -23,8 +23,9 @@ Clockwork Orchestrator is a local-first workbench for
 [Ollama](https://ollama.com), llama.cpp, LM Studio and vLLM. One
 TypeScript codebase ships a web app and a Windows desktop app.
 Inference and your files stay on your machine; the only network
-calls are the opt-in AI News scan, model downloads and MCP servers
-you configure yourself.
+calls are the opt-in AI News scan, model downloads, MCP servers
+you configure yourself, Gmail if you connect it, and web research
+for tasks you start with it (each call approved).
 
 ## Why it exists
 
@@ -71,6 +72,29 @@ you configure yourself.
 - **MCP** over stdio and Streamable HTTP, speaking both the 2025-11-25
   and the stateless 2026-07-28 revisions, with every server's tools
   pinned by fingerprint and quarantined if they change.
+- **PDFs**: attach a paper, report or book in chat, or keep PDFs in a
+  project folder: search cites the page (`paper.pdf#page=3`), and tasks
+  can read and search them. Scanned pages are read by a local vision
+  model (OCR) once, cached, and marked as OCR so you can check them.
+- **Web research, per task**: tick "Web research" when giving the AI a
+  task and it can search OpenAlex, arXiv and Wikipedia (or the web, with
+  your own Brave key) and read pages; every search and page read asks
+  you first, showing exactly what leaves your PC.
+- **My voice**: replies and Gmail drafts in your own style, learned from
+  samples you paste or import from your sent mail (measured in code,
+  described in words you can edit), with stock phrasing caught and
+  rewritten.
+- **Academic mode (IEEE)**: answers cite only the sources you give
+  (folder PDFs or an attachment) as [1, p. 6] with a References list;
+  every citation is checked in code against the sources and pages the
+  model was shown, with one repair pass, and leftovers shown on the receipt.
+- **Writing Bench**: measure your models on your own writing tasks
+  (email, summaries, research, academic writing, natural editing). A
+  judge model answers a yes/no checklist per answer, banned phrases are
+  checked by code, and your blind A/B choices have the final word.
+- **Gmail** (optional): delegated runs can search and read your mail,
+  and, after you approve each one, add labels, archive and save reply
+  drafts. Nothing is ever sent or deleted.
 - **Observability**: optional OpenTelemetry GenAI spans to a local
   collector (no message content by default, never for sensitive
   workspaces), and a "where the time went" breakdown on each reply.
@@ -215,6 +239,18 @@ Each is written up as an ADR with the alternatives that lost.
 - [0008](docs/adr/0008-movement-profiles-at-the-provider-seam.md)
   Per-model sampling profiles and grammar-safe schemas, applied once at
   the provider seam.
+- [0009](docs/adr/0009-gmail-connector-read-label-draft.md) A Gmail
+  connector that reads, labels and drafts, but never sends.
+- [0010](docs/adr/0010-pdf-text-extraction-in-a-worker.md) PDF text
+  extraction with pdf.js in a terminable worker.
+- [0011](docs/adr/0011-writing-bench-checklist-judge-and-blind-choices.md)
+  A Writing Bench graded by a checklist judge and blind human choices.
+- [0012](docs/adr/0012-academic-mode-checked-ieee-citations.md)
+  Academic mode with deterministically checked IEEE citations.
+- [0013](docs/adr/0013-writing-voice-from-own-samples.md) The user's
+  writing voice, measured from their own samples.
+- [0014](docs/adr/0014-per-task-web-research-with-approved-calls.md)
+  Per-task web research, every call approved.
 
 ## Goals and non-goals
 

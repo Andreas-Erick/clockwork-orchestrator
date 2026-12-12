@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 import type { McpServerConfig, Workspace, WorkspaceInstinct } from "@co/core";
 import { ApiError, api } from "../api/client.ts";
 import { desktop } from "../desktop-bridge.ts";
+import { GmailSection } from "./GmailSection.tsx";
+import { WebResearchSection } from "./WebResearchSection.tsx";
 import { useModalDialog } from "../lib/hooks.ts";
 
 /** What the add-server form will save, shown exactly (every argument) before the user confirms. */
@@ -122,8 +124,12 @@ export function WorkspacesSheet({ open, workspaces, onClose, onChanged, taskMode
     setIndexNotice(null);
     try {
       const res = await api.indexWorkspace(w.id);
+      const scans =
+        res.scannedPagesUnread > 0
+          ? ` ${res.scannedPagesUnread} scanned PDF page${res.scannedPagesUnread === 1 ? " is" : "s are"} still unread: choose Update search again to continue reading them (a vision model, such as Qwen 3 VL 8B, is needed).`
+          : "";
       setIndexNotice(
-        `Ready to search: ${res.chunksIndexed} passages from ${res.filesIndexed} files${res.embedded ? " (word and meaning search)" : " (word search)"}.`,
+        `Ready to search: ${res.chunksIndexed} passages from ${res.filesIndexed} files${res.embedded ? " (word and meaning search)" : " (word search)"}.${scans}`,
       );
       onChanged();
     } catch (err) {
@@ -377,6 +383,10 @@ export function WorkspacesSheet({ open, workspaces, onClose, onChanged, taskMode
               </div>
             </details>
           ) : null}
+
+          <GmailSection open={open} onError={setError} />
+
+          <WebResearchSection open={open} onError={setError} />
 
           <details className="receipt">
             <summary>

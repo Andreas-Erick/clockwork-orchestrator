@@ -97,3 +97,11 @@ describe("ollama adapter", () => {
   });
 });
 
+
+describe("images for vision models", () => {
+  it("passes base64 images on the message as Ollama expects", async () => {
+    const { buildOllamaChatBody } = await import("../src/ollama.ts");
+    const body = buildOllamaChatBody({ model: "qwen3-vl:8b", messages: [{ role: "user", content: "Read it.", images: ["iVBORw0KGgo"] }] });
+    expect(body["messages"]).toEqual([{ role: "user", content: "Read it.", images: ["iVBORw0KGgo"] }]);
+  });
+});

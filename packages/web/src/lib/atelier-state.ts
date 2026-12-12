@@ -481,6 +481,16 @@ export function deriveAtelierScene(input: DeriveAtelierInput): AtelierSceneModel
         callSummaryLines.push(`⚑ shell: ${trimLine(pendingCall.preview.argv.join(" "), 32)}`);
       } else if (pendingCall.preview.kind === "mcp") {
         callSummaryLines.push(`⚑ MCP ${pendingCall.preview.server}.${pendingCall.preview.tool}`);
+      } else if (pendingCall.preview.kind === "email_draft") {
+        callSummaryLines.push(`⚑ Draft to ${trimLine(pendingCall.preview.to.join(", "), 28)}`);
+        callSummaryLines.push(trimLine(pendingCall.preview.subject, 38));
+      } else if (pendingCall.preview.kind === "web") {
+        callSummaryLines.push(pendingCall.preview.action === "search" ? `⚑ Web search: ${trimLine(pendingCall.preview.query ?? "", 26)}` : `⚑ Read: ${trimLine(pendingCall.preview.url ?? "", 30)}`);
+      } else if (pendingCall.preview.kind === "email_read") {
+        callSummaryLines.push(pendingCall.preview.query !== null ? `⚑ Search mail: ${trimLine(pendingCall.preview.query, 26)}` : "⚑ Read an email");
+      } else if (pendingCall.preview.kind === "email_labels") {
+        const n = pendingCall.preview.messages.length;
+        callSummaryLines.push(`⚑ Label ${n} email${n === 1 ? "" : "s"}`);
       }
     } else if (latestCall) {
       callSummaryLines.push(`Tool: ${latestCall.name} (${latestCall.status})`);

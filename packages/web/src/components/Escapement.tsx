@@ -27,6 +27,7 @@ interface Props {
   readonly onOpenLab: () => void;
   readonly onOpenIntel: () => void;
   readonly onOpenBench: () => void;
+  readonly onOpenWriting: () => void;
   readonly onOpenWorkspaces: () => void;
   /** Opens the latest task (or Delegate mode when there is none). */
   readonly onOpenTasks: () => void;
@@ -54,6 +55,7 @@ export function Escapement({
   onOpenLab,
   onOpenIntel,
   onOpenBench,
+  onOpenWriting,
   onOpenWorkspaces,
   onOpenTasks,
   liveTaskCount,
@@ -248,6 +250,16 @@ export function Escapement({
       >
         <span aria-hidden="true">◷</span>
         <span className="escapement__hide-narrow">Bench</span>
+      </button>
+      <button
+        type="button"
+        className="btn btn--quiet"
+        onClick={onOpenWriting}
+        title="Writing Bench: which model writes best for your emails, summaries, research and papers"
+        aria-label="Writing Bench"
+      >
+        <span aria-hidden="true">✎</span>
+        <span className="escapement__hide-narrow">Writing</span>
       </button>
       <button type="button" className="btn btn--quiet" onClick={onOpenDeck} aria-keyshortcuts="Control+K" title="Search every action, model and conversation">
         <span className="escapement__hide-narrow">Commands</span>

@@ -257,6 +257,81 @@ export const MIGRATIONS: readonly { version: number; sql: string }[] = [
       ALTER TABLE subtasks ADD COLUMN confidence REAL;
     `,
   },
+  {
+    // OCR readings of scanned PDF pages, keyed by the file's SHA-256: read once, shared by chat, search and tasks.
+    version: 9,
+    sql: `
+      CREATE TABLE ocr_pages (
+        sha256 TEXT NOT NULL,
+        page INTEGER NOT NULL,
+        model TEXT NOT NULL,
+        text TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (sha256, page)
+      );
+    `,
+  },
+  {
+    // Writing Bench (ADR-0011): checklist-judged writing cases, every answer kept, and the user's blind A/B choices.
+    version: 10,
+    sql: `
+      CREATE TABLE writing_cases (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        task TEXT NOT NULL,
+        body_json TEXT NOT NULL,
+        source TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE writing_answers (
+        id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL,
+        case_id TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        answer TEXT NOT NULL,
+        duration_ms INTEGER NOT NULL,
+        verdicts_json TEXT NOT NULL,
+        score REAL,
+        judge_model TEXT,
+        self_judged INTEGER NOT NULL,
+        error TEXT,
+        judge_error TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX writing_answers_latest ON writing_answers(case_id, provider, model, created_at DESC);
+      CREATE TABLE writing_preferences (
+        id TEXT PRIMARY KEY,
+        case_id TEXT NOT NULL,
+        a_answer_id TEXT NOT NULL,
+        b_answer_id TEXT NOT NULL,
+        choice TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+    `,
+  },
+  {
+    // The user's writing voice (ADR-0013): their own samples and the description of their style.
+    version: 11,
+    sql: `
+      CREATE TABLE voice_samples (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        text TEXT NOT NULL,
+        source TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE voice_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    `,
+  },
+  {
+    // Web research (ADR-0014): a per-task opt-in, and API keys sealed with the OS keystore.
+    version: 12,
+    sql: `
+      ALTER TABLE tasks ADD COLUMN web_research INTEGER NOT NULL DEFAULT 0;
+      CREATE TABLE sealed_secrets (key TEXT PRIMARY KEY, store TEXT NOT NULL, sealed TEXT NOT NULL);
+    `,
+  },
 ];
 
 export interface MessagePatch {

@@ -203,6 +203,27 @@ export function PlanReview({ view, onError }: { view: TaskView; onError: (m: str
   );
 }
 
+const draftLines = (body: string) => body.split("\n").length;
+
+/** Draft recipients, each marked when it wasn't on the email being answered (SEC-02). */
+function RecipientList({ addresses, flagged, replying }: { addresses: readonly string[]; flagged: readonly string[]; replying: boolean }) {
+  const isNew = new Set(flagged.map((a) => a.toLowerCase()));
+  return (
+    <>
+      {addresses.map((a, i) => (
+        <span key={a}>
+          {i > 0 ? ", " : null}
+          <code>{a}</code>
+          {replying && isNew.has(a.toLowerCase()) ? <span className="pill pill--warn"> not in this conversation</span> : null}
+        </span>
+      ))}
+    </>
+  );
+}
+
+/** Plain words for the system labels whose removal has a familiar meaning in Gmail. */
+const describeRemovedLabel = (name: string) => (name === "INBOX" ? "INBOX (archive)" : name === "UNREAD" ? "UNREAD (mark as read)" : name);
+
 const EDIT_PARSE_ERROR = 'That edit couldn\'t be read. Keep each part in quotes, e.g. ["npm", "test"]. Your text is still here.';
 const RULE_PLACEHOLDER = "Optional: remember this as a rule for future tasks";
 
@@ -219,7 +240,9 @@ export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError:
         ? JSON.stringify(p.argv)
         : p.kind === "mcp"
           ? p.argsJson
-          : JSON.stringify(call.args, null, 2);
+          : p.kind === "email_draft"
+            ? p.body
+            : JSON.stringify(call.args, null, 2);
   const [editedText, setEditedText] = useState(initialEditText);
   const [instinctText, setInstinctText] = useState("");
   // Deliberately NOT auto-focused: a gate appearing mid-typing must not let a stray "A" approve a write.
@@ -248,6 +271,8 @@ export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError:
           return;
         }
         nextArgs = { argv: parsedArgv };
+      } else if (p.kind === "email_draft") {
+        nextArgs = { ...call.args, body: editedText };
       } else {
         nextArgs = JSON.parse(editedText) as Record<string, unknown>;
       }
@@ -293,7 +318,21 @@ export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError:
         ? "Run command"
         : p.kind === "mcp"
           ? `Use tool "${p.tool}" from ${p.server}`
-          : call.name;
+          : p.kind === "web"
+            ? p.action === "search"
+              ? "Search the web"
+              : "Read a web page"
+          : p.kind === "email_read"
+            ? p.query !== null
+              ? "Search your mail"
+              : "Read an email"
+          : p.kind === "email_draft"
+            ? p.inReplyTo
+              ? "Save a reply draft"
+              : "Save an email draft"
+            : p.kind === "email_labels"
+              ? `Change labels on ${p.messages.length} email${p.messages.length === 1 ? "" : "s"}`
+              : call.name;
 
   return (
     <section className="gate" role="group" aria-label={`Approval needed: ${title}`} tabIndex={-1} onKeyDown={onKeyDown}>
@@ -368,7 +407,116 @@ export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError:
         ) : (
           <pre className="gate__diff">{p.argsJson}</pre>
         )
-      ) : null}
+      ) : p.kind === "email_draft" ? (
+        <>
+          <p className="gate__path" style={{ overflowWrap: "anywhere" }}>
+            To <RecipientList addresses={p.to} flagged={p.newRecipients} replying={p.inReplyTo !== null} />
+            {p.cc.length ? (
+              <>
+                {" "}
+                · Cc <RecipientList addresses={p.cc} flagged={p.newRecipients} replying={p.inReplyTo !== null} />
+              </>
+            ) : null}
+          </p>
+          {p.inReplyTo !== null && p.newRecipients.length > 0 ? (
+            <p className="gate__path" role="note">
+              <span className="pill pill--warn">Check recipients</span> {p.newRecipients.length === 1 ? "One address wasn't" : `${p.newRecipients.length} addresses weren't`} on the email
+              this answers. Text inside an email can try to steer a reply to someone else.
+            </p>
+          ) : null}
+          <p className="gate__path" style={{ overflowWrap: "anywhere" }}>
+            Subject <strong>{p.subject}</strong>
+            {p.inReplyTo ? <> · answers “{p.inReplyTo}”</> : null}
+          </p>
+          {mode === "edit" ? (
+            <div className="field">
+              <label htmlFor={`edit-draft-${call.id}`}>Edit the draft text</label>
+              <textarea id={`edit-draft-${call.id}`} className="gate__editor" rows={10} value={editedText} onChange={(e) => setEditedText(e.target.value)} />
+              <input placeholder={RULE_PLACEHOLDER} aria-label={RULE_PLACEHOLDER} value={instinctText} onChange={(e) => setInstinctText(e.target.value)} />
+            </div>
+          ) : (
+            <>
+              <p className="gate__path num">
+                {draftLines(p.body)} line{draftLines(p.body) === 1 ? "" : "s"}
+                {draftLines(p.body) > 14 ? " · scroll to read all of it before approving" : ""}
+              </p>
+              <pre className="gate__diff" style={{ whiteSpace: "pre-wrap" }}>{p.body}</pre>
+            </>
+          )}
+          <p className="gate__path">
+            Saved to Drafts in <code>{p.account}</code>. Nothing is sent: you send it from Gmail.
+          </p>
+        </>
+      ) : p.kind === "email_labels" ? (
+        mode === "edit" ? (
+          <textarea className="gate__editor" rows={6} aria-label="Edit the label change" value={editedText} onChange={(e) => setEditedText(e.target.value)} />
+        ) : (
+          <>
+            <p className="gate__path" style={{ overflowWrap: "anywhere" }}>
+              {p.add.length ? (
+                <>
+                  Add <strong>{p.add.join(", ")}</strong>
+                  {p.created.length ? <> (new: {p.created.join(", ")})</> : null}
+                </>
+              ) : null}
+              {p.add.length && p.remove.length ? " · " : null}
+              {p.remove.length ? (
+                <>
+                  Remove <strong>{p.remove.map(describeRemovedLabel).join(", ")}</strong>
+                </>
+              ) : null}
+            </p>
+            <ul style={{ margin: 0, paddingInlineStart: "var(--s-5)", overflowWrap: "anywhere" }} aria-label="Emails">
+              {p.messages.map((m) => (
+                <li key={m.id}>
+                  {m.subject || "(no subject)"} <span style={{ color: "var(--ink-2)" }}>· {m.from}</span>
+                </li>
+              ))}
+            </ul>
+            <p className="gate__path">
+              in <code>{p.account}</code>
+            </p>
+          </>
+        )
+      ) : p.kind === "web" && mode !== "edit" ? (
+        <>
+          {p.action === "search" ? (
+            <p className="gate__path" style={{ overflowWrap: "anywhere" }}>
+              Search <code>{p.query}</code> on {p.source}
+            </p>
+          ) : (
+            <p className="gate__path" style={{ overflowWrap: "anywhere" }}>
+              Open <code>{p.url}</code>
+            </p>
+          )}
+          <p className="gate__path">{p.action === "search" ? "This query leaves your PC." : "This address leaves your PC, and the page's text comes back to the model."}</p>
+        </>
+      ) : p.kind === "email_read" && mode !== "edit" ? (
+        <>
+          {p.query !== null ? (
+            <p className="gate__path" style={{ overflowWrap: "anywhere" }}>
+              Search <code>{p.query}</code>
+            </p>
+          ) : null}
+          {p.messages.length ? (
+            <ul style={{ margin: 0, paddingInlineStart: "var(--s-5)", overflowWrap: "anywhere" }} aria-label="Email to read">
+              {p.messages.map((m) => (
+                <li key={m.id}>
+                  {m.subject || "(no subject)"} <span style={{ color: "var(--ink-2)" }}>· {m.from}</span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <p className="gate__path">
+            in <code>{p.account}</code> · the model reads it, nothing in the mailbox changes
+          </p>
+        </>
+      ) : mode === "edit" ? (
+        <textarea className="gate__editor" rows={6} aria-label="Edit the arguments" value={editedText} onChange={(e) => setEditedText(e.target.value)} />
+      ) : (
+        // Never an empty card: without a dedicated preview, show exactly what the tool was asked to do.
+        <pre className="gate__diff">{JSON.stringify(call.args, null, 2)}</pre>
+      )}
 
       {mode === "deny" ? (
         <div className="field">

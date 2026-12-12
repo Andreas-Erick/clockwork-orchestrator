@@ -6,6 +6,21 @@ import {
   ChatStreamEvent,
   Conversation,
   Download,
+  ImportSentMailResult,
+  VoiceState,
+  type AddVoiceSampleBody,
+  NextPairReply,
+  PreferenceReveal,
+  WritingCase,
+  WritingStreamEvent,
+  WritingSummary,
+  type RunWritingBody,
+  type WritingCaseBody,
+  type PreferenceBody,
+  DocumentOcrEvent,
+  ExtractedDocument,
+  GmailConnectStarted,
+  GmailStatus,
   EngineStatus,
   ErrorEnvelope,
   IntelRadarReport,
@@ -29,6 +44,7 @@ import {
   type CreateGoldenCaseBody,
   type ProfileProposal,
   type RunHorologistBody,
+  type ConnectGmailBody,
   type ConversationId,
   type DecideToolCallBody,
   type IntelTaskCategory,
@@ -66,7 +82,7 @@ async function toApiError(res: Response): Promise<ApiError> {
 async function request<S extends z.ZodType>(
   path: string,
   schema: S,
-  init: { method?: string; body?: unknown; signal?: AbortSignal; timeoutMs?: number } = {},
+  init: { method?: string; body?: unknown; raw?: { body: Blob; type: string }; signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<z.output<S>> {
   const signal = AbortSignal.any([init.signal ?? new AbortController().signal, AbortSignal.timeout(init.timeoutMs ?? DEFAULT_TIMEOUT_MS)]);
   let res: Response;
@@ -75,7 +91,11 @@ async function request<S extends z.ZodType>(
       method: init.method ?? "GET",
       credentials: "same-origin",
       signal,
-      ...(init.body !== undefined ? { headers: { "content-type": "application/json" }, body: JSON.stringify(init.body) } : {}),
+      ...(init.raw
+        ? { headers: { "content-type": init.raw.type }, body: init.raw.body }
+        : init.body !== undefined
+          ? { headers: { "content-type": "application/json" }, body: JSON.stringify(init.body) }
+          : {}),
     });
   } catch (err) {
     if (init.signal?.aborted) throw err;
@@ -90,6 +110,11 @@ async function request<S extends z.ZodType>(
 }
 
 const Empty = z.undefined();
+const WebStatus = z.object({
+  braveConfigured: z.boolean(),
+  sources: z.array(z.object({ id: z.string(), label: z.string(), available: z.boolean() })),
+});
+export type WebStatus = z.infer<typeof WebStatus>;
 const CatalogItemSchema = z.object({
   entry: CatalogEntry,
   fitsGpu: z.boolean(),
@@ -118,7 +143,7 @@ export const api = {
   indexWorkspace: (id: string) =>
     request(
       `/api/workspaces/${id}/index`,
-      z.object({ workspace: Workspace, filesIndexed: z.number(), chunksIndexed: z.number(), embedded: z.boolean() }),
+      z.object({ workspace: Workspace, filesIndexed: z.number(), chunksIndexed: z.number(), embedded: z.boolean(), scannedPagesUnread: z.number() }),
       // Large workspaces with embeddings can take minutes while the GPU is shared; cancelling keeps the old index.
       { method: "POST", timeoutMs: 600_000 },
     ),
@@ -139,8 +164,33 @@ export const api = {
   /** Accepts the changed mark the user reviewed (its exact hashes), lifting the quarantine on the server's tools. */
   acceptMcpMark: (id: string, reviewed: { launchHash: string; toolsHash: string | null }) =>
     request(`/api/mcp/servers/${id}/mark/accept`, z.object({ server: McpServerConfig }), { method: "POST", body: reviewed }),
+  /** Reads a PDF's text on the server (pdf.js in a sandboxed worker), with a [page N] marker per page. */
+  extractDocument: (file: Blob) =>
+    request("/api/documents/extract", ExtractedDocument, { method: "POST", raw: { body: file, type: "application/pdf" }, timeoutMs: 120_000 }),
+  writingCases: () => request("/api/writing/cases", z.object({ cases: z.array(WritingCase) })),
+  createWritingCase: (body: WritingCaseBody) => request("/api/writing/cases", z.object({ case: WritingCase }), { method: "POST", body }),
+  updateWritingCase: (id: string, body: WritingCaseBody) => request(`/api/writing/cases/${id}`, z.object({ case: WritingCase }), { method: "PUT", body }),
+  deleteWritingCase: (id: string) => request(`/api/writing/cases/${id}`, Empty, { method: "DELETE" }),
+  writingPair: () => request("/api/writing/pair", NextPairReply),
+  writingPreference: (body: PreferenceBody) => request("/api/writing/preferences", PreferenceReveal, { method: "POST", body }),
+  writingSummary: () => request("/api/writing/summary", WritingSummary),
+  voice: () => request("/api/voice", VoiceState),
+  addVoiceSample: (body: AddVoiceSampleBody) => request("/api/voice/samples", VoiceState, { method: "POST", body }),
+  deleteVoiceSample: (id: string) => request(`/api/voice/samples/${id}`, Empty, { method: "DELETE" }),
+  setVoiceDescription: (description: string) => request("/api/voice/description", VoiceState, { method: "PUT", body: { description } }),
+  /** A local model describes the samples' style; can take a minute on a large model. */
+  describeVoice: (ref: { provider: string; model: string }) => request("/api/voice/describe", VoiceState, { method: "POST", body: ref, timeoutMs: 200_000 }),
+  importVoiceFromGmail: (max: number) => request("/api/voice/import-gmail", ImportSentMailResult, { method: "POST", body: { max }, timeoutMs: 120_000 }),
+  webStatus: () => request("/api/web", WebStatus),
+  setBraveKey: (key: string) => request("/api/web/brave-key", WebStatus, { method: "PUT", body: { key } }),
+  clearBraveKey: () => request("/api/web/brave-key", Empty, { method: "DELETE" }),
+  gmailStatus: () => request("/api/gmail", GmailStatus),
+  /** Starts the Google sign-in; open the returned URL in the browser. */
+  connectGmail: (body: ConnectGmailBody) => request("/api/gmail/connect", GmailConnectStarted, { method: "POST", body }),
+  reconnectGmail: () => request("/api/gmail/reconnect", GmailConnectStarted, { method: "POST" }),
+  disconnectGmail: () => request("/api/gmail", Empty, { method: "DELETE" }),
   tasks: () => request("/api/tasks?limit=50", z.object({ tasks: z.array(TaskSummary) })),
-  createTask: (body: { goal: string; workspaceId: string; provider: string; model: string; roles?: ModelRoles }) =>
+  createTask: (body: { goal: string; workspaceId: string; provider: string; model: string; roles?: ModelRoles; webResearch?: boolean }) =>
     request("/api/tasks", z.object({ task: Task }), { method: "POST", body }),
   /** Pins a finished run's plan as a golden test case. */
   pinTaskAsCase: (taskId: string) => request(`/api/golden/pin-task/${taskId}`, z.object({ case: GoldenCase }), { method: "POST" }),
@@ -221,6 +271,45 @@ export async function streamMessage(
     if (signal.aborted) return;
     throw new ApiError("offline", "The connection to the server dropped while the reply was streaming.", 0);
   }
+}
+
+/**
+ * Reads a PDF's scanned pages with the local vision model, reporting progress per page. Resolves with the finished
+ * document (text of every page, scans included), or throws; returns null when cancelled.
+ */
+export async function ocrDocument(file: Blob, onProgress: (done: number, total: number, model: string) => void, signal: AbortSignal): Promise<ExtractedDocument | null> {
+  let res: Response;
+  try {
+    res = await fetch("/api/documents/ocr", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/pdf" }, body: file, signal });
+  } catch {
+    if (signal.aborted) return null;
+    throw new ApiError("offline", OFFLINE_MESSAGE, 0);
+  }
+  if (!res.ok || !res.body) throw await toApiError(res);
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const { data, rest } = drainSseFrames(buffer + value);
+      buffer = rest;
+      for (const raw of parseJsonFrames(data)) {
+        const parsed = DocumentOcrEvent.safeParse(raw);
+        if (!parsed.success) continue;
+        const ev = parsed.data;
+        if (ev.type === "progress") onProgress(ev.done, ev.total, ev.model);
+        else if (ev.type === "done") return ev.document;
+        else throw new ApiError("engine_error", ev.message, 200);
+      }
+    }
+  } catch (err) {
+    if (signal.aborted) return null;
+    if (err instanceof ApiError) throw err;
+    throw new ApiError("offline", "The connection to the server dropped while the scanned pages were being read.", 0);
+  }
+  if (signal.aborted) return null;
+  throw new ApiError("internal", "The server stopped before the scanned pages were read.", 0);
 }
 
 /** Streams an A/B Local Intelligence Lab benchmark run. */
@@ -305,6 +394,11 @@ export function streamGoldenRun(
   signal: AbortSignal,
 ): Promise<void> {
   return postSse("/api/golden/run", body, GoldenStreamEvent, onEvent, signal, "The connection to the server dropped during the run.");
+}
+
+/** Runs a model on the writing cases; each answer arrives judged against its checklist. */
+export function streamWritingRun(body: RunWritingBody, onEvent: (event: WritingStreamEvent) => void, signal: AbortSignal): Promise<void> {
+  return postSse("/api/writing/runs", body, WritingStreamEvent, onEvent, signal, "The connection to the server dropped during the run.");
 }
 
 /** Runs the Horologist: a baseline, then each candidate prompt adjustment against the same cases. */

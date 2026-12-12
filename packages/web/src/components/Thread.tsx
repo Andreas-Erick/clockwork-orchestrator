@@ -6,6 +6,10 @@ import { formatDuration, promptTokensNote, timingSegments } from "../lib/receipt
 import { useDelayedFlag, useNow } from "../lib/hooks.ts";
 import type { ThreadState } from "../state/useThread.ts";
 import { PinCaseDialog, type PinTarget } from "./PinCaseDialog.tsx";
+import { citationPill, citationSummary } from "../lib/citation-view.ts";
+import { stylePill, styleSummary } from "../lib/style-view.ts";
+import { ApiError, api, ocrDocument } from "../api/client.ts";
+import { pdfAttachNote } from "../lib/attach-note.ts";
 
 const PIN_THRESHOLD_PX = 48;
 
@@ -29,6 +33,11 @@ interface Props {
   readonly onEffortChange: (effort: CognitiveEffort) => void;
   readonly groundInWorkspace: boolean;
   readonly onGroundInWorkspaceChange: (on: boolean) => void;
+  readonly writingMode: "normal" | "academic_ieee" | "my_voice";
+  readonly onWritingModeChange: (mode: "normal" | "academic_ieee" | "my_voice") => void;
+  readonly onOpenVoice: () => void;
+  readonly webResearch: boolean;
+  readonly onWebResearchChange: (on: boolean) => void;
   readonly onSend: (content: string, attachment?: ChatAttachment) => Promise<boolean>;
   readonly onStop: () => void;
   readonly onDismissError: () => void;
@@ -98,6 +107,12 @@ function ReceiptBadges({ r }: { r: IntelligenceReceipt }) {
       {r.codeVerification && r.codeVerification.checkedBlocks > 0 ? (
         <span className="pill pill--ok">
           {r.codeVerification.repaired ? "Fixed its own code ✓" : `Checked ${r.codeVerification.checkedBlocks} code block${r.codeVerification.checkedBlocks === 1 ? "" : "s"} ✓`}
+        </span>
+      ) : null}
+      {r.citationCheck ? <CitationPill check={r.citationCheck} /> : null}
+      {r.styleCheck ? (
+        <span className={stylePill(r.styleCheck).ok ? "pill pill--ok" : "pill pill--warn"} title={styleSummary(r.styleCheck)}>
+          {stylePill(r.styleCheck).label}
         </span>
       ) : null}
       {r.rag && r.rag.retrieved > 0 ? (
@@ -184,6 +199,23 @@ function GlassBoxReceipt({ message }: { message: StoredMessage }) {
         {r.codeVerification?.notes.length ? (
           <div>
             <strong>Code check:</strong> {r.codeVerification.notes.join(" · ")}
+          </div>
+        ) : null}
+        {r.styleCheck ? (
+          <div>
+            <strong>Style check:</strong> {styleSummary(r.styleCheck)}
+          </div>
+        ) : null}
+        {r.citationCheck ? (
+          <div>
+            <strong>Citation check:</strong> {citationSummary(r.citationCheck)}
+            {r.citationCheck.problems.length ? (
+              <ul style={{ margin: 0, paddingInlineStart: "var(--s-5)" }}>
+                {r.citationCheck.problems.map((p, i) => (
+                  <li key={i}>{p}</li>
+                ))}
+              </ul>
+            ) : null}
           </div>
         ) : null}
         {r.rag?.citations.length ? (
@@ -363,6 +395,15 @@ function DraftTurn({ thread, status }: { thread: ThreadState; status: EngineStat
   );
 }
 
+function CitationPill({ check }: { readonly check: NonNullable<IntelligenceReceipt["citationCheck"]> }) {
+  const pill = citationPill(check);
+  return (
+    <span className={pill.ok ? "pill pill--ok" : "pill pill--warn"} title={citationSummary(check)}>
+      {pill.label}
+    </span>
+  );
+}
+
 export function Thread(props: Props) {
   const { thread, status } = props;
   // A queueable block (setup in progress) doesn't stop chat sends; it still blocks delegating.
@@ -371,6 +412,11 @@ export function Thread(props: Props) {
   const [pinned, setPinned] = useState(true);
   const [text, setText] = useState("");
   const [attachment, setAttachment] = useState<ChatAttachment | null>(null);
+  // A PDF is read on the server first; while that runs the composer shows which file, then any caveat about it.
+  const [readingFile, setReadingFile] = useState<string | null>(null);
+  const [attachNote, setAttachNote] = useState<string | null>(null);
+  // Reading scanned pages can take minutes on a local vision model, so it can be stopped.
+  const [ocrStop, setOcrStop] = useState<AbortController | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const streaming = thread.draft !== null;
@@ -422,6 +468,31 @@ export function Thread(props: Props) {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
+    setAttachNote(null);
+    if (/\.pdf$/i.test(file.name) || file.type === "application/pdf") {
+      setReadingFile(`Reading ${file.name}…`);
+      try {
+        let doc = await api.extractDocument(file);
+        let stopped = false;
+        if (doc.scannedPages.length > 0 && doc.ocrModel) {
+          const stop = new AbortController();
+          setOcrStop(stop);
+          setReadingFile(`Reading scanned pages of ${file.name} with ${doc.ocrModel}…`);
+          const read = await ocrDocument(file, (done, total, model) => setReadingFile(`Reading scanned pages of ${file.name} with ${model}: ${done} of ${total}`), stop.signal);
+          if (read) doc = read;
+          else stopped = true;
+        }
+        const note = pdfAttachNote(file.name, doc);
+        setAttachNote(stopped ? `You stopped reading the scans, so scanned pages are left out. ${note.attach ? "" : note.message ?? ""}`.trim() : note.message);
+        if (note.attach) setAttachment({ name: file.name, content: doc.text });
+      } catch (err) {
+        setAttachNote(err instanceof ApiError ? err.message : "Couldn't read that PDF.");
+      } finally {
+        setOcrStop(null);
+        setReadingFile(null);
+      }
+      return;
+    }
     const content = (await file.text()).slice(0, 750_000);
     if (content.trim()) {
       setAttachment({ name: file.name, content });
@@ -536,6 +607,24 @@ export function Thread(props: Props) {
           </div>
         ) : null}
         <div className="composer__box">
+          {readingFile ? (
+            <div className="attachment-bar" role="status">
+              <span className="pill" style={{ overflowWrap: "anywhere" }}>{readingFile}</span>
+              {ocrStop ? (
+                <button type="button" className="btn btn--quiet" onClick={() => ocrStop.abort()}>
+                  Stop
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+          {attachNote ? (
+            <div className="attachment-bar" role="status">
+              <span style={{ fontSize: "var(--fs-small)", color: "var(--ink-2)", overflowWrap: "anywhere" }}>{attachNote}</span>
+              <button type="button" className="btn btn--quiet" onClick={() => setAttachNote(null)} aria-label="Dismiss note">
+                ✕
+              </button>
+            </div>
+          ) : null}
           {attachment ? (
             <div className="attachment-bar">
               <span className="pill pill--accent">
@@ -589,6 +678,13 @@ export function Thread(props: Props) {
                   <button type="button" className="btn btn--quiet" onClick={props.onOpenWorkspaces}>
                     Manage folders…
                   </button>
+                  <label
+                    className="toggle"
+                    title="The task may search scholarly sources (OpenAlex, arXiv, Wikipedia) and read web pages. Each search and page read asks you first, showing exactly what goes out."
+                  >
+                    <input type="checkbox" checked={props.webResearch} onChange={(e) => props.onWebResearchChange(e.target.checked)} />
+                    Web research (asks each time)
+                  </label>
                   <button
                     type="button"
                     className="btn btn--quiet"
@@ -641,18 +737,34 @@ export function Thread(props: Props) {
                     ))}
                   </select>
                 ) : null}
+                <select
+                  aria-label="Writing style"
+                  title="My voice: writes like your own samples, without stock phrasing. Academic (IEEE): cites only your sources (files you use or attach) and checks every citation."
+                  value={props.writingMode}
+                  onChange={(e) => props.onWritingModeChange(e.target.value === "academic_ieee" || e.target.value === "my_voice" ? e.target.value : "normal")}
+                >
+                  <option value="normal">Normal style</option>
+                  <option value="my_voice">My voice</option>
+                  <option value="academic_ieee">Academic (IEEE)</option>
+                </select>
+                {props.writingMode === "my_voice" ? (
+                  <button type="button" className="btn btn--quiet" onClick={props.onOpenVoice} title="Samples of your writing that My voice learns from">
+                    Your voice…
+                  </button>
+                ) : null}
                 <input
                   ref={fileInputRef}
                   type="file"
                   className="sr-only"
-                  accept=".txt,.md,.json,.csv,.ts,.tsx,.js,.py,.sql,.log,.yaml,.yml,.xml,.html"
+                  accept=".pdf,.txt,.md,.json,.csv,.ts,.tsx,.js,.py,.sql,.log,.yaml,.yml,.xml,.html"
                   onChange={(e) => void onPickFile(e)}
                 />
                 <button
                   type="button"
                   className="btn btn--quiet"
                   onClick={() => fileInputRef.current?.click()}
-                  title="Attach a text, code, log or CSV file (large files are read in parts)"
+                  title="Attach a PDF, text, code, log or CSV file (large files are read in parts)"
+                  disabled={readingFile !== null}
                 >
                   Attach
                 </button>

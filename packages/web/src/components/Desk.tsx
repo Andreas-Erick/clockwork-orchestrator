@@ -32,6 +32,8 @@ import { Home } from "./Home.tsx";
 import { IntelRadarSheet } from "./IntelRadarSheet.tsx";
 import { IntelligenceLabSheet } from "./IntelligenceLabSheet.tsx";
 import { RegulatorBenchSheet } from "./RegulatorBenchSheet.tsx";
+import { WritingBenchSheet } from "./WritingBenchSheet.tsx";
+import { VoiceSheet } from "./VoiceSheet.tsx";
 import { RunLedger } from "./RunLedger.tsx";
 import { Thread } from "./Thread.tsx";
 import { WorkspacesSheet } from "./WorkspacesSheet.tsx";
@@ -47,6 +49,8 @@ type Overlay =
   | { kind: "workspaces" }
   | { kind: "lab" }
   | { kind: "bench" }
+  | { kind: "writing" }
+  | { kind: "voice" }
   | { kind: "intel" };
 
 interface Toast {
@@ -307,13 +311,14 @@ export function Desk() {
         model: selection.model,
         effort: prefs.effort,
         verifyCode: prefs.verifyCode,
+        ...(prefs.writingMode !== "normal" ? { writingMode: prefs.writingMode } : {}),
         ...(prefs.groundInWorkspace && workspaceId ? { workspaceId } : {}),
         ...(attachment ? { attachment } : {}),
       });
       if (document.hidden) desktop?.notify("Reply ready", content.slice(0, 80));
       return ok;
     },
-    [selection, send, prefs.effort, prefs.verifyCode, prefs.groundInWorkspace, workspaceId, stage],
+    [selection, send, prefs.effort, prefs.verifyCode, prefs.writingMode, prefs.groundInWorkspace, workspaceId, stage],
   );
   useEffect(() => {
     if (queued === null || !selection) return;
@@ -327,7 +332,7 @@ export function Desk() {
       try {
         const planner = { provider: selection.provider, model: selection.model };
         const roles = buildTaskRoles(planner, { worker: prefs.workerModel, escalation: prefs.escalationModel }, installedRefs);
-        const { task } = await api.createTask({ goal, workspaceId, ...planner, ...(roles ? { roles } : {}) });
+        const { task } = await api.createTask({ goal, workspaceId, ...planner, ...(roles ? { roles } : {}), ...(prefs.webResearch ? { webResearch: true } : {}) });
         setActiveRunId(task.id);
         void loadRuns();
         return true;
@@ -336,7 +341,7 @@ export function Desk() {
         return false;
       }
     },
-    [selection, workspaceId, loadRuns, prefs.workerModel, prefs.escalationModel, installedRefs],
+    [selection, workspaceId, loadRuns, prefs.workerModel, prefs.escalationModel, prefs.webResearch, installedRefs],
   );
 
   const newConversation = useCallback(() => {
@@ -505,6 +510,20 @@ export function Desk() {
         keywords: "golden set regression test cases certificate calibration confidence horologist tune prompt",
         run: () => setOverlay({ kind: "bench" }),
       },
+      {
+        id: "writing-bench",
+        group: "Actions",
+        title: "Writing Bench: which model writes best for my tasks…",
+        keywords: "writing email reply summary pdf research academic humanize judge compare blind a/b checklist",
+        run: () => setOverlay({ kind: "writing" }),
+      },
+      {
+        id: "voice",
+        group: "Actions",
+        title: "Your writing voice: samples so replies sound like you…",
+        keywords: "voice style tone my writing samples humanize natural sent emails",
+        run: () => setOverlay({ kind: "voice" }),
+      },
       { id: "history", group: "Actions", title: "Your chats", keywords: "history conversations old find", meta: `${modKey}+B`, run: () => setOverlay({ kind: "history" }) },
       { id: "engines", group: "Actions", title: "Models & engines (download, start, memory)…", keywords: "ollama lm studio llama vllm settings engines vram catalog", run: () => setOverlay({ kind: "engines" }) },
       { id: "delegate", group: "Actions", title: mode === "chat" ? "Give the AI a task in a folder…" : "Back to chat", meta: `${modKey}+Shift+D`, keywords: "plan run agent", run: () => setMode(mode === "chat" ? "delegate" : "chat") },
@@ -592,6 +611,7 @@ export function Desk() {
         onOpenLab={() => setOverlay({ kind: "lab" })}
         onOpenIntel={() => setOverlay({ kind: "intel" })}
         onOpenBench={() => setOverlay({ kind: "bench" })}
+        onOpenWriting={() => setOverlay({ kind: "writing" })}
         onOpenWorkspaces={() => setOverlay({ kind: "workspaces" })}
         onOpenTasks={openTasks}
         liveTaskCount={runs.filter((r) => !isTerminalTask(r.state)).length}
@@ -621,6 +641,11 @@ export function Desk() {
             onEffortChange={(effort) => setPrefs({ effort })}
             groundInWorkspace={prefs.groundInWorkspace}
             onGroundInWorkspaceChange={(groundInWorkspace) => setPrefs({ groundInWorkspace })}
+            writingMode={prefs.writingMode}
+            onWritingModeChange={(writingMode) => setPrefs({ writingMode })}
+            onOpenVoice={() => setOverlay({ kind: "voice" })}
+            webResearch={prefs.webResearch}
+            onWebResearchChange={(webResearch) => setPrefs({ webResearch })}
             onSend={onSend}
             onStop={stop}
             onDismissError={dismissError}
@@ -782,6 +807,15 @@ export function Desk() {
         onCertificatesChanged={() => void loadCertificates()}
         onClose={close}
       />
+
+      <WritingBenchSheet
+        open={overlay.kind === "writing"}
+        models={installedRefs}
+        selection={selection ? { provider: selection.provider, model: selection.model } : null}
+        onClose={close}
+      />
+
+      <VoiceSheet open={overlay.kind === "voice"} selection={selection ? { provider: selection.provider, model: selection.model } : null} onClose={close} />
 
       <IntelRadarSheet
         open={overlay.kind === "intel"}

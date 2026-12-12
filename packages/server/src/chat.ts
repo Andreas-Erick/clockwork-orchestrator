@@ -23,7 +23,10 @@ import {
 import type { EnginesService } from "./engines.ts";
 import type { Logger } from "./log.ts";
 import type { ProfileRegistry } from "./profiles.ts";
+import { academicDirective, checkIeeeCitations, citationErrors, citationRepairPrompt, numberSources } from "./academic.ts";
 import { PAL_TOOLS, executePalCall, verifyFencedCodeBlocks } from "./pal.ts";
+import { findStockPhrases, voiceDirective } from "./voice.ts";
+import type { VoiceService } from "./voice-service.ts";
 import {
   UNTRUSTED_CONTEXT_NOTE,
   buildActiveWindowHistory,
@@ -133,6 +136,8 @@ export function createChatService(deps: {
   tracer?: Tracer;
   /** Sensitive workspaces never export content in traces. Unknown (omitted) counts as sensitive. */
   isSensitiveWorkspace?: (workspaceId: string) => boolean;
+  /** The user's writing voice, applied when a message asks for "My voice". */
+  voice?: VoiceService;
 }): ChatService {
   return {
     async send(conversationId, body, emit, clientSignal) {
@@ -328,9 +333,26 @@ export function createChatService(deps: {
               }
             }
 
+            // Academic mode: number the sources the model is shown, so its citations can be checked afterwards.
+            const academic =
+              body.writingMode === "academic_ieee"
+                ? numberSources(
+                    ragResult?.passages ?? [],
+                    body.attachment ? { name: body.attachment.name, content: body.attachment.content, pagesKnown: dncChunkCount === undefined } : undefined,
+                  )
+                : null;
+
+            // My voice: the user's measured style, or a plain notice when they haven't added samples yet.
+            const voiceProfile = body.writingMode === "my_voice" ? (deps.voice?.profile() ?? null) : null;
+            if (body.writingMode === "my_voice" && !voiceProfile) {
+              emit({ type: "notice", code: "voice_missing", message: "Add samples of your writing under Your voice so replies can match it. This reply avoids stock phrasing but isn't in your voice yet." });
+            }
+
             // 4. Build active RULER window history & update episodic Conversation Ledger if turns rolled off.
             const palActive = caps.tools && (body.enablePal === true || (body.enablePal !== false && effortDecision.suggestPal));
             const sysParts = [SYSTEM_PROMPT];
+            if (academic) sysParts.push(academicDirective(academic.sources));
+            if (voiceProfile) sysParts.push(voiceDirective(voiceProfile));
             if (effortDecision.applyConciseCot) sysParts.push(CONCISE_COT_DIRECTIVE);
             if (palActive) {
               sysParts.push(
@@ -352,7 +374,9 @@ export function createChatService(deps: {
             const workingMessages: ChatMessage[] = [...windowHistory.messages];
             const lastIdx = workingMessages.length - 1;
             if (lastIdx >= 1 && workingMessages[lastIdx]?.role === "user") {
-              const ragPrefix = ragResult ? `${ragResult.contextBlock}\n\n` : "";
+              // In academic mode the passages carry their exact citation labels instead of [file:L] spans.
+              const contextBlock = academic ? academic.passagesBlock : (ragResult?.contextBlock ?? "");
+              const ragPrefix = contextBlock ? `${contextBlock}\n\n` : "";
               workingMessages[lastIdx] = {
                 role: "user",
                 content: `${ragPrefix}${sanitized.text}${attachmentContext}`,
@@ -590,6 +614,82 @@ export function createChatService(deps: {
                 }
               }
 
+              // 6b. Academic mode: deterministic citation check against the numbered sources, and 1 repair pass.
+              let citationCheck: IntelligenceReceipt["citationCheck"];
+              if (academic) {
+                let check = checkIeeeCitations(content, academic.sources);
+                let repaired = false;
+                const errors = citationErrors(check);
+                if (errors.length > 0) {
+                  emit({ type: "verification", status: "checking", detail: `Fixing ${errors.length} citation problem${errors.length === 1 ? "" : "s"} (sources or pages it wasn't given)` });
+                  let fixed = "";
+                  for await (const ev of traced("repair")(
+                    {
+                      model: body.model,
+                      messages: [...workingMessages, { role: "assistant", content }, { role: "user", content: citationRepairPrompt(check, academic.sources) }],
+                      numCtx,
+                      keepAlive: KEEP_ALIVE,
+                      ...(caps.thinking ? { think: false } : {}),
+                    },
+                    signal,
+                  )) {
+                    if (ev.type === "text") fixed += ev.delta;
+                    else if (ev.type === "usage") usage = mergeUsage(usage, ev.usage);
+                  }
+                  const second = fixed.trim() ? checkIeeeCitations(fixed, academic.sources) : null;
+                  if (second && citationErrors(second).length < errors.length) {
+                    content = fixed.trim();
+                    check = second;
+                    repaired = true;
+                    emit({ type: "verification", status: "repaired", detail: "Fixed citations that didn't match the sources" });
+                  }
+                } else if (check.citationCount > 0) {
+                  emit({ type: "verification", status: "verified", detail: `${check.citationCount} citation${check.citationCount === 1 ? "" : "s"} match the sources` });
+                }
+                citationCheck = { sources: academic.sources.length, citations: check.citationCount, problems: check.problems.map((p) => p.detail), repaired };
+              }
+
+              // 6c. My voice: stock phrasing caught by code (phrases the user wrote themselves don't count), 1 rewrite.
+              let styleCheck: IntelligenceReceipt["styleCheck"];
+              if (body.writingMode === "my_voice") {
+                const userText = `${body.content}\n${body.attachment?.content ?? ""}`;
+                const stockIn = (text: string) => findStockPhrases(text).filter((p) => findStockPhrases(userText, [p]).length === 0);
+                let found = stockIn(content);
+                let repaired = false;
+                if (found.length > 0) {
+                  emit({ type: "verification", status: "checking", detail: `Rewriting ${found.length} stock phrase${found.length === 1 ? "" : "s"}` });
+                  let rewritten = "";
+                  for await (const ev of traced("repair")(
+                    {
+                      model: body.model,
+                      messages: [
+                        ...workingMessages,
+                        { role: "assistant", content },
+                        {
+                          role: "user",
+                          content: `Your reply uses stock phrasing: ${found.map((p) => `"${p}"`).join(", ")}. Rewrite it without these phrases, in the same voice and with the same content. Return ONLY the rewritten reply.`,
+                        },
+                      ],
+                      numCtx,
+                      keepAlive: KEEP_ALIVE,
+                      ...(caps.thinking ? { think: false } : {}),
+                    },
+                    signal,
+                  )) {
+                    if (ev.type === "text") rewritten += ev.delta;
+                    else if (ev.type === "usage") usage = mergeUsage(usage, ev.usage);
+                  }
+                  const after = rewritten.trim() ? stockIn(rewritten) : null;
+                  if (after && after.length < found.length) {
+                    content = rewritten.trim();
+                    found = after;
+                    repaired = true;
+                    emit({ type: "verification", status: "repaired", detail: "Rewrote stock phrasing" });
+                  }
+                }
+                styleCheck = { phrasesFound: found, repaired, voiceApplied: voiceProfile !== null };
+              }
+
               // 7. Record Glass-Box Intelligence Receipt.
               receipt = {
                 effortRequested: requestedEffort,
@@ -627,6 +727,8 @@ export function createChatService(deps: {
                 ...(dncChunkCount ? { divideAndConquerChunks: dncChunkCount } : {}),
                 ...(palCalls.length > 0 ? { palCalls } : {}),
                 ...(codeVerification ? { codeVerification } : {}),
+                ...(citationCheck ? { citationCheck } : {}),
+                ...(styleCheck ? { styleCheck } : {}),
                 ...(ragResult
                   ? {
                       rag: {

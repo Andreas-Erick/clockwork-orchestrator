@@ -3,6 +3,7 @@
  * No I/O: the service in intel-radar.ts fetches text and hands it here, which keeps these unit-testable.
  */
 import type { IntelNewsCategory, IntelNewsItem, IntelSourceBadge, IntelSourceTier, IntelTaskCategory, LeaderboardEntry } from "@co/core";
+import { removeTagBlocks, tagBlocks, unwrapCdata } from "./markup.ts";
 
 export const VERIFIED_HF_ORGS = new Set([
   "qwen",
@@ -36,8 +37,7 @@ export function toIsoOrNow(value: unknown): string {
 }
 
 export function decodeXmlEntities(text: string): string {
-  return text
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+  return unwrapCdata(text)
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
@@ -49,10 +49,7 @@ export function decodeXmlEntities(text: string): string {
 
 export function stripHtmlToText(raw: string, maxLen = 240): string {
   const decoded = decodeXmlEntities(raw);
-  const stripped = decoded
-    .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style[\s\S]*?<\/style>/gi, " ")
-    .replace(/<[^>]+>/g, " ");
+  const stripped = removeTagBlocks(removeTagBlocks(decoded, "script"), "style").replace(/<[^<>]+>/g, " ");
   const plain = decodeXmlEntities(stripped)
     .replace(/\s+/g, " ")
     .trim();
@@ -103,9 +100,8 @@ export function inferMatchedTasks(text: string): IntelTaskCategory[] {
 }
 
 export function extractTag(block: string, tag: string): string | null {
-  const re = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tag}>`, "i");
-  const m = re.exec(block);
-  return m?.[1] ? m[1].trim() : null;
+  const body = tagBlocks(block, tag, "space")[0];
+  return body ? body.trim() || null : null;
 }
 
 /** Parses Atom (<entry>) and RSS 2.0 (<item>) feeds without external XML libraries. */
@@ -124,8 +120,8 @@ export function parseAtomOrRssFeed(
   const allowLoopback = meta.allowLoopback ?? false;
   const maxItems = meta.maxItems ?? 6;
 
-  const entryBlocks = [...xml.matchAll(/<entry\b[^>]*>([\s\S]*?)<\/entry>/gi)].map((m) => m[1]!);
-  const rssBlocks = entryBlocks.length > 0 ? [] : [...xml.matchAll(/<item\b[^>]*>([\s\S]*?)<\/item>/gi)].map((m) => m[1]!);
+  const entryBlocks = tagBlocks(xml, "entry");
+  const rssBlocks = entryBlocks.length > 0 ? [] : tagBlocks(xml, "item");
   const blocks = entryBlocks.length > 0 ? entryBlocks : rssBlocks;
 
   for (const block of blocks) {

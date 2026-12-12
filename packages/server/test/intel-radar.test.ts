@@ -8,6 +8,8 @@ import {
   parseAiderLeaderboardYaml,
   parseAtomOrRssFeed,
 } from "../src/intel-radar.ts";
+import { stripHtmlToText } from "../src/intel-parsers.ts";
+import { tagBlocks } from "../src/markup.ts";
 import { bootApp, getJson, onCleanup, postJson } from "./harness.ts";
 
 describe("Local AI Intelligence & Best-Model Radar (deterministic app-side research)", () => {
@@ -269,5 +271,26 @@ describe("untrusted feed timestamps", () => {
     const { toIsoOrNow } = await import("../src/intel-parsers.ts");
     for (const bad of ["", "2026-13-45", "garbage", undefined, 42]) expect(Number.isFinite(Date.parse(toIsoOrNow(bad)))).toBe(true);
     expect(toIsoOrNow("2026-12-01T10:00:00Z")).toBe("2026-12-01T10:00:00.000Z");
+  });
+});
+
+describe("feed parsing on hostile input", () => {
+  it("stays linear on 1.5 MB of unclosed tags, scripts and CDATA, and still parses normal feeds", () => {
+    const meta = { sourceId: "x", sourceName: "x", sourceTier: "official_release" as const, category: "model_release" as const };
+    const evil = [
+      () => stripHtmlToText("<".repeat(1_500_000)),
+      () => stripHtmlToText("<script".repeat(200_000)),
+      () => stripHtmlToText("<![CDATA[".repeat(160_000)),
+      () => parseAtomOrRssFeed("<entry>".repeat(200_000), meta),
+      () => parseAtomOrRssFeed("<item>".repeat(250_000), meta),
+    ];
+    for (const run of evil) {
+      const started = performance.now();
+      run();
+      expect(performance.now() - started).toBeLessThan(500);
+    }
+    // Entity-encoded markup (common in RSS descriptions) is decoded first, then stripped like any tag.
+    expect(stripHtmlToText("<p>a <b>b</b></p><script>x()</script><![CDATA[c]]> &lt;i&gt;d&lt;/i&gt;")).toBe("a b c d");
+    expect(tagBlocks("<entry id='1'><title>A</title></entry><entryx>no</entryx><ENTRY>b</ENTRY>", "entry")).toEqual(["<title>A</title>", "b"]);
   });
 });

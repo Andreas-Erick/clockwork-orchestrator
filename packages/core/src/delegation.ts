@@ -48,10 +48,14 @@ export const Plan = z.strictObject({
 });
 export type Plan = z.infer<typeof Plan>;
 
-/** Tools whose output is content the model didn't write (files, MCP results): the prompt-injection surface. */
-const UNTRUSTED_INGEST_TOOLS: ReadonlySet<string> = new Set(["fs_read", "fs_search", "fs_list"]);
-/** Tools that can carry data off the machine: shell (curl, git push…) and any MCP tool. */
-const EGRESS_TOOLS: ReadonlySet<string> = new Set(["shell"]);
+/** Tools whose output is content the model didn't write (files, emails, MCP results): the prompt-injection surface. */
+const UNTRUSTED_INGEST_TOOLS: ReadonlySet<string> = new Set(["fs_read", "fs_search", "fs_list", "gmail_search", "gmail_read", "web_search", "web_read"]);
+/**
+ * Tools that can carry data toward other people: shell (curl, git push…), any MCP tool, and gmail_draft, which stages
+ * text addressed to anyone in the user's mailbox (one click from sent).
+ */
+// web_search and web_read send the query or address off the machine.
+const EGRESS_TOOLS: ReadonlySet<string> = new Set(["shell", "gmail_draft", "web_search", "web_read"]);
 const isMcpTool = (t: string) => t.startsWith("mcp__");
 
 /**
@@ -188,6 +192,8 @@ export const Task = z.strictObject({
   provider: ProviderId,
   model: z.string(),
   roles: ModelRoles.nullable().default(null),
+  /** The task may search the web and read pages, each call approved by the user (ADR-0014). */
+  webResearch: z.boolean().default(false),
   state: TaskStateSchema,
   plan: Plan.nullable(),
   summary: z.string().nullable(),
@@ -241,6 +247,42 @@ export const ToolPreview = z.discriminatedUnion("kind", [
   }),
   z.strictObject({ kind: z.literal("command"), argv: z.array(z.string()), cwd: z.string(), timeoutMs: z.number().int() }),
   z.strictObject({ kind: z.literal("mcp"), server: z.string(), tool: z.string(), argsJson: z.string() }),
+  z.strictObject({
+    kind: z.literal("email_draft"),
+    account: z.string(),
+    to: z.array(z.string()),
+    cc: z.array(z.string()),
+    subject: z.string(),
+    body: z.string(),
+    /** Subject of the email this draft replies to, when it joins a thread. */
+    inReplyTo: z.string().nullable(),
+    /** Recipients who weren't on the email being answered (every recipient for a new conversation). */
+    newRecipients: z.array(z.string()),
+  }),
+  /** A web search or page read (ADR-0014): exactly what leaves the machine, approved before it does. */
+  z.strictObject({
+    kind: z.literal("web"),
+    action: z.enum(["search", "read"]),
+    source: z.string().nullable(),
+    query: z.string().nullable(),
+    url: z.string().nullable(),
+  }),
+  /** A Gmail read or search, shown at the gate in sensitive workspaces so the user sees what will be read. */
+  z.strictObject({
+    kind: z.literal("email_read"),
+    account: z.string(),
+    query: z.string().nullable(),
+    messages: z.array(z.strictObject({ id: z.string(), from: z.string(), subject: z.string() })),
+  }),
+  z.strictObject({
+    kind: z.literal("email_labels"),
+    account: z.string(),
+    messages: z.array(z.strictObject({ id: z.string(), from: z.string(), subject: z.string() })),
+    add: z.array(z.string()),
+    remove: z.array(z.string()),
+    /** Labels that don't exist yet and will be created. */
+    created: z.array(z.string()),
+  }),
   z.strictObject({ kind: z.literal("none") }),
 ]);
 export type ToolPreview = z.infer<typeof ToolPreview>;
@@ -279,6 +321,7 @@ export const CreateTaskBody = z.strictObject({
   provider: ProviderId,
   model: z.string().min(1).max(200),
   roles: ModelRoles.optional(),
+  webResearch: z.boolean().optional(),
 });
 export const EditPlanBody = z.strictObject({ plan: Plan });
 export const DecideToolCallBody = z.discriminatedUnion("decision", [

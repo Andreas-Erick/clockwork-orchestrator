@@ -46,6 +46,7 @@ export interface SendTarget {
   readonly model: string;
   readonly effort: CognitiveEffort;
   readonly verifyCode: boolean;
+  readonly writingMode?: "academic_ieee" | "my_voice" | undefined;
   readonly workspaceId?: string | undefined;
   readonly attachment?: ChatAttachment | undefined;
 }
@@ -174,6 +175,7 @@ export function useThread(conversationId: ConversationId | null, onConversationC
             model: target.model,
             effort: target.effort,
             verifyCode: target.verifyCode,
+            ...(target.writingMode ? { writingMode: target.writingMode } : {}),
             ...(target.workspaceId ? { workspaceId: target.workspaceId } : {}),
             ...(target.attachment ? { attachment: target.attachment } : {}),
           },
