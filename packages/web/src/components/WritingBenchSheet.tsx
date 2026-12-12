@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { WRITING_TASK_LABELS, type BlindPair, type PreferenceReveal, type ProviderId, type WritingAnswer, type WritingCase, type WritingSummary, type WritingTask } from "@co/core";
 import { ApiError, api, streamWritingRun } from "../api/client.ts";
-import { useModalDialog } from "../lib/hooks.ts";
+import { useArmed, useModalDialog } from "../lib/hooks.ts";
+import { TwoStepLabel } from "./TwoStepLabel.tsx";
 import { formatDuration } from "../lib/receipt-timings.ts";
 import { EMPTY_CASE_DRAFT, caseBodyFromDraft, draftFromCase, judgeTrust, percent, record, statsByTask, type CaseDraft } from "../lib/writing-view.ts";
 
@@ -30,7 +31,6 @@ export function WritingBenchSheet({ open, models, selection, onClose, onGetModel
   const [cases, setCases] = useState<WritingCase[]>([]);
   const [summary, setSummary] = useState<WritingSummary | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
-  const errRef = useRef<HTMLDivElement>(null);
 
   const reload = useCallback(() => {
     setLoadFailed(false);
@@ -47,11 +47,6 @@ export function WritingBenchSheet({ open, models, selection, onClose, onGetModel
   useEffect(() => {
     if (open) reload();
   }, [open, reload]);
-
-  // Errors come from controls further down; bring the banner into view.
-  useEffect(() => {
-    if (error) errRef.current?.scrollIntoView({ block: "nearest" });
-  }, [error]);
 
   return (
     <dialog ref={ref} className="sheet sheet--wide" aria-labelledby="writing-title" style={{ inlineSize: "min(980px, calc(100vw - 32px))" }}>
@@ -88,19 +83,19 @@ export function WritingBenchSheet({ open, models, selection, onClose, onGetModel
               ))}
             </div>
 
+            {view === "results" ? <Results summary={summary} loadFailed={loadFailed} onRetry={reload} onRun={() => setView("run")} /> : null}
+            {view === "run" ? <RunPanel cases={cases} models={models} selection={selection} onError={setError} onFinished={reload} onGetModels={onGetModels} /> : null}
+            {view === "compare" ? <ComparePanel onError={setError} onChose={reload} onGoRun={() => setView("run")} /> : null}
+            {view === "cases" ? <CasesPanel cases={cases} onError={setError} onChanged={reload} /> : null}
+            {/* Last, so it never moves the control that raised it; sticky keeps it in view. */}
             {error ? (
-              <div ref={errRef} className="turn__error" role="alert">
+              <div className="turn__error sheet__alert" role="alert">
                 <p>{error}</p>
                 <button type="button" className="btn btn--quiet" onClick={() => setError(null)}>
                   Dismiss
                 </button>
               </div>
             ) : null}
-
-            {view === "results" ? <Results summary={summary} loadFailed={loadFailed} onRetry={reload} onRun={() => setView("run")} /> : null}
-            {view === "run" ? <RunPanel cases={cases} models={models} selection={selection} onError={setError} onFinished={reload} onGetModels={onGetModels} /> : null}
-            {view === "compare" ? <ComparePanel onError={setError} onChose={reload} onGoRun={() => setView("run")} /> : null}
-            {view === "cases" ? <CasesPanel cases={cases} onError={setError} onChanged={reload} /> : null}
           </div>
         </>
       ) : null}
@@ -478,7 +473,7 @@ function ComparePanel({ onError, onChose, onGoRun }: { readonly onError: (m: str
 function CasesPanel({ cases, onError, onChanged }: { readonly cases: readonly WritingCase[]; readonly onError: (m: string | null) => void; readonly onChanged: () => void }) {
   const [editing, setEditing] = useState<{ id: string | null; draft: CaseDraft } | null>(null);
   const [saving, setSaving] = useState(false);
-  const [armed, setArmed] = useState<string | null>(null);
+  const { armed, arm, disarm } = useArmed();
   // Shown beside Save, where the click was, not in the banner at the top of the sheet.
   const [problem, setProblem] = useState<string | null>(null);
   const samples = cases.filter((c) => c.source === "sample").length;
@@ -504,12 +499,8 @@ function CasesPanel({ cases, onError, onChanged }: { readonly cases: readonly Wr
   };
 
   const remove = async (id: string) => {
-    if (armed !== id) {
-      setArmed(id);
-      window.setTimeout(() => setArmed((x) => (x === id ? null : x)), 4_000);
-      return;
-    }
-    setArmed(null);
+    if (armed !== id) return arm(id);
+    disarm();
     try {
       await api.deleteWritingCase(id);
       onChanged();
@@ -607,7 +598,7 @@ function CasesPanel({ cases, onError, onChanged }: { readonly cases: readonly Wr
               aria-label={armed === c.id ? `Confirm deleting ${c.title}` : `Delete ${c.title}`}
               onClick={() => void remove(c.id)}
             >
-              {armed === c.id ? "Confirm delete" : "Delete"}
+              <TwoStepLabel armed={armed === c.id} idle="Delete" confirm="Confirm delete" />
             </button>
           </li>
         ))}

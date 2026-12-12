@@ -412,6 +412,9 @@ dialog.drawer[open] { animation: slide-in var(--t-space) var(--ease-out); }
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2);
   padding: var(--s-1) var(--s-2); border-block-end: 1px solid var(--hairline);
 }
+/* Composer note bars fade in instead of popping (opacity only: no layout work). */
+.attachment-bar { transition: opacity var(--t-micro) var(--ease-out); }
+@starting-style { .attachment-bar { opacity: 0; } }
 .attachment-bar__text { flex: 1 1 24ch; min-inline-size: 0; font-size: var(--fs-small); color: var(--ink-2); overflow-wrap: anywhere; }
 .attachment-bar .pill { min-inline-size: 0; max-inline-size: 100%; overflow: hidden; }
 .attachment-bar .pill + .btn { margin-inline-start: auto; }
@@ -1146,4 +1149,23 @@ dialog.drawer[open] { animation: slide-in var(--t-space) var(--ease-out); }
   padding: var(--s-1) var(--s-2); min-block-size: 32px; min-inline-size: 0; font-size: var(--fs-small);
 }
 .inline-form textarea { resize: vertical; inline-size: 100%; }
+/* Sheet error banner (animation audit AA-01): the last child of .sheet__body, so adding it moves nothing above it,
+   and sticky keeps it at the bottom edge of the visible area. */
+.sheet__alert {
+  position: sticky; inset-block-end: 0; z-index: 1;
+  background: color-mix(in srgb, var(--danger) 9%, var(--bg-elevated)); box-shadow: var(--shadow-pop);
+  transition: opacity var(--t-micro) var(--ease-out), transform var(--t-micro) var(--ease-out);
+}
+@starting-style { .sheet__alert { opacity: 0; transform: translateY(4px); } }
+/* Two-step button labels share one cell, so the button keeps one width when it arms (AA-02). */
+.btn__stack { display: inline-grid; }
+.btn__stack > * { grid-area: 1 / 1; text-align: center; }
+.btn__stack > [aria-hidden="true"] { visibility: hidden; }
+/* Connections sections open and close over 200 ms where ::details-content exists (Chromium, Electron); instant elsewhere. */
+.receipt--section { interpolate-size: allow-keywords; }
+.receipt--section::details-content {
+  block-size: 0; overflow: clip;
+  transition: block-size 200ms var(--ease-out), content-visibility 200ms allow-discrete;
+}
+.receipt--section[open]::details-content { block-size: auto; }
 .starter__hint { font-size: var(--fs-meta); color: var(--ink-2); line-height: 1.4; }

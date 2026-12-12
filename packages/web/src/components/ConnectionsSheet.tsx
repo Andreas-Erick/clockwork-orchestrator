@@ -20,7 +20,6 @@ export function ConnectionsSheet({ open, focus, onClose, onTryInbox }: Props) {
   const [error, setError] = useState<string | null>(null);
   const gmailRef = useRef<HTMLDivElement>(null);
   const webRef = useRef<HTMLDivElement>(null);
-  const errRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -31,10 +30,6 @@ export function ConnectionsSheet({ open, focus, onClose, onTryInbox }: Props) {
     target?.querySelector<HTMLElement>("summary")?.focus();
   }, [open, focus]);
 
-  // An error from a control further down would otherwise appear above the part of the sheet in view.
-  useEffect(() => {
-    if (error) errRef.current?.scrollIntoView({ block: "nearest" });
-  }, [error]);
 
   return (
     <dialog ref={ref} className="sheet sheet--wide" aria-labelledby="connections-title" style={{ inlineSize: "min(760px, calc(100vw - 32px))" }}>
@@ -54,14 +49,6 @@ export function ConnectionsSheet({ open, focus, onClose, onTryInbox }: Props) {
             </button>
           </div>
           <div className="sheet__body" style={{ display: "grid", gap: "var(--s-3)", alignContent: "start" }}>
-            {error ? (
-              <div ref={errRef} className="turn__error" role="alert">
-                <p>{error}</p>
-                <button type="button" className="btn btn--quiet" onClick={() => setError(null)}>
-                  Dismiss
-                </button>
-              </div>
-            ) : null}
             <div ref={gmailRef}>
               {/* Remounted per focus, so "Connect Gmail…" always opens this section expanded. */}
               <GmailSection key={`gmail-${focus ?? "none"}`} open={open} onError={setError} defaultOpen={focus === "gmail"} onTryInbox={onTryInbox} />
@@ -69,6 +56,15 @@ export function ConnectionsSheet({ open, focus, onClose, onTryInbox }: Props) {
             <div ref={webRef}>
               <WebResearchSection key={`web-${focus ?? "none"}`} open={open} onError={setError} defaultOpen={focus === "web"} />
             </div>
+            {/* Last, so it never moves the control that raised it; sticky keeps it in view. */}
+            {error ? (
+              <div className="turn__error sheet__alert" role="alert">
+                <p>{error}</p>
+                <button type="button" className="btn btn--quiet" onClick={() => setError(null)}>
+                  Dismiss
+                </button>
+              </div>
+            ) : null}
           </div>
         </>
       ) : null}

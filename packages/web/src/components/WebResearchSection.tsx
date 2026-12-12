@@ -1,5 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { ApiError, api, type WebStatus } from "../api/client.ts";
+import { useArmed } from "../lib/hooks.ts";
+import { TwoStepLabel } from "./TwoStepLabel.tsx";
 
 const hint = { margin: 0, color: "var(--ink-2)", fontSize: "var(--fs-small)" } as const;
 const BRAVE_KEY_PAGE = "https://brave.com/search/api/";
@@ -18,7 +20,8 @@ export function WebResearchSection({
   const [status, setStatus] = useState<WebStatus | null>(null);
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
-  const [removeArmed, setRemoveArmed] = useState(false);
+  const { armed, arm, disarm } = useArmed();
+  const removeArmed = armed !== null;
   const [loadFailed, setLoadFailed] = useState(false);
 
   const load = () => {
@@ -48,12 +51,8 @@ export function WebResearchSection({
   };
 
   const remove = async () => {
-    if (!removeArmed) {
-      setRemoveArmed(true);
-      window.setTimeout(() => setRemoveArmed(false), 4_000);
-      return;
-    }
-    setRemoveArmed(false);
+    if (!removeArmed) return arm("remove");
+    disarm();
     try {
       await api.clearBraveKey();
       setStatus(await api.webStatus());
@@ -106,7 +105,7 @@ export function WebResearchSection({
               title="You'd need to paste the key again to search the whole web."
               onClick={() => void remove()}
             >
-              {removeArmed ? "Confirm remove" : "Remove key"}
+              <TwoStepLabel armed={removeArmed} idle="Remove key" confirm="Confirm remove" />
             </button>
           </div>
         ) : (

@@ -1,6 +1,8 @@
 import { useEffect, useState, type FormEvent } from "react";
 import type { GmailStatus } from "@co/core";
 import { ApiError, api } from "../api/client.ts";
+import { useArmed } from "../lib/hooks.ts";
+import { TwoStepLabel } from "./TwoStepLabel.tsx";
 
 const POLL_MS = 2_000;
 const hint = { margin: 0, color: "var(--ink-2)", fontSize: "var(--fs-small)" } as const;
@@ -31,7 +33,8 @@ export function GmailSection({
   const [clientSecret, setClientSecret] = useState("");
   const [authUrl, setAuthUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [disconnectArmed, setDisconnectArmed] = useState(false);
+  const { armed, arm, disarm } = useArmed();
+  const disconnectArmed = armed !== null;
   const [loadFailed, setLoadFailed] = useState(false);
 
   const load = () => {
@@ -95,12 +98,8 @@ export function GmailSection({
   };
 
   const disconnect = async () => {
-    if (!disconnectArmed) {
-      setDisconnectArmed(true);
-      window.setTimeout(() => setDisconnectArmed(false), 4_000);
-      return;
-    }
-    setDisconnectArmed(false);
+    if (!disconnectArmed) return arm("disconnect");
+    disarm();
     try {
       await api.disconnectGmail();
       setStatus({ state: "disconnected", email: null, error: null });
@@ -124,7 +123,7 @@ export function GmailSection({
       onClick={() => void disconnect()}
       title="Clockwork forgets this Gmail sign-in. To connect again you'll paste your key again."
     >
-      {disconnectArmed ? "Confirm disconnect" : "Disconnect"}
+      <TwoStepLabel armed={disconnectArmed} idle="Disconnect" confirm="Confirm disconnect" />
     </button>
   );
 

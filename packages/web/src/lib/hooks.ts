@@ -1,4 +1,27 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+
+/**
+ * The armed step of a two-step button: `arm(key)` shows the confirm state for `ms`, then it lapses. One timer per caller,
+ * restarted on every arm and cleared on disarm and unmount, so an old timer never cancels a fresh confirm step.
+ */
+export function useArmed(ms = 4_000) {
+  const [armed, setArmed] = useState<string | null>(null);
+  const timer = useRef<number | undefined>(undefined);
+  const disarm = useCallback(() => {
+    window.clearTimeout(timer.current);
+    setArmed(null);
+  }, []);
+  const arm = useCallback(
+    (key: string) => {
+      window.clearTimeout(timer.current);
+      setArmed(key);
+      timer.current = window.setTimeout(() => setArmed(null), ms);
+    },
+    [ms],
+  );
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  return { armed, arm, disarm } as const;
+}
 
 /** Re-renders every `intervalMs` while `active`, returning the current time. One timer per caller, cleaned up. */
 export function useNow(active: boolean, intervalMs = 1000): number {
