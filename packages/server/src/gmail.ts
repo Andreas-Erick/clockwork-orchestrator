@@ -1,0 +1,611 @@
+import { createHash, randomBytes } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import path from "node:path";
+import { z } from "zod";
+import { AppError, isAbortError, type ConnectGmailBody, type GmailStatus } from "@co/core";
+import type { Logger } from "./log.ts";
+import { htmlToText } from "./markup.ts";
+
+export { htmlToText };
+import { defaultSecretStore, type SecretStore } from "./secret-store.ts";
+
+/**
+ * Gmail connector (ADR-0009): Google OAuth for an installed app (loopback redirect + PKCE) and a small Gmail REST
+ * client. gmail.modify is the narrowest scope that covers reading, labelling and creating drafts. It would also
+ * allow sending, but no code path here sends or deletes mail.
+ */
+export const GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.modify";
+export const CREDENTIALS_FILE = "gmail-oauth.json";
+const CONNECT_WINDOW_MS = 5 * 60_000;
+const REQUEST_TIMEOUT_MS = 20_000;
+const FETCH_CONCURRENCY = 5;
+const LABEL_CACHE_MS = 60_000;
+/**
+ * Email text past this is cut before any parsing: the model sees at most 6,000 characters anyway, and the cap keeps
+ * a hostile multi-megabyte body from holding the event loop (SEC-01).
+ */
+export const MAX_EMAIL_TEXT_CHARS = 200_000;
+
+export const EXPIRED_MESSAGE =
+  "Google ended Clockwork's Gmail sign-in (Google signs out apps in Testing mode after 7 days). Reconnect under Project folders, Gmail.";
+
+export interface GmailEndpoints {
+  readonly authorize: string;
+  readonly token: string;
+  readonly revoke: string;
+  /** Origin of the Gmail REST API; requests go to {api}/gmail/v1/users/me/… */
+  readonly api: string;
+}
+
+export const GOOGLE_ENDPOINTS: GmailEndpoints = {
+  authorize: "https://accounts.google.com/o/oauth2/v2/auth",
+  token: "https://oauth2.googleapis.com/token",
+  revoke: "https://oauth2.googleapis.com/revoke",
+  api: "https://gmail.googleapis.com",
+};
+
+const SavedCredentials = z.strictObject({
+  clientId: z.string().min(1),
+  clientSecret: z.string().min(1),
+  refreshToken: z.string().min(1),
+  email: z.string(),
+});
+type SavedCredentials = z.infer<typeof SavedCredentials>;
+
+const TokenResponse = z.object({ access_token: z.string().min(1), expires_in: z.number(), refresh_token: z.string().optional() });
+const TokenError = z.object({ error: z.string(), error_description: z.string().optional() });
+const GoogleApiError = z.object({ error: z.object({ message: z.string().optional() }) });
+
+const Header = z.object({ name: z.string(), value: z.string() });
+const Part = z.object({
+  mimeType: z.string().optional(),
+  filename: z.string().optional(),
+  headers: z.array(Header).optional(),
+  body: z.object({ data: z.string().optional(), size: z.number().optional() }).optional(),
+  get parts() {
+    return z.array(Part).optional();
+  },
+});
+type Part = z.infer<typeof Part>;
+const ApiMessage = z.object({
+  id: z.string(),
+  threadId: z.string(),
+  labelIds: z.array(z.string()).optional(),
+  snippet: z.string().optional(),
+  internalDate: z.string().optional(),
+  payload: Part.optional(),
+});
+type ApiMessage = z.infer<typeof ApiMessage>;
+const MessageList = z.object({ messages: z.array(z.object({ id: z.string(), threadId: z.string() })).optional() });
+const ApiLabel = z.object({ id: z.string(), name: z.string(), type: z.string().optional() });
+const LabelList = z.object({ labels: z.array(ApiLabel).optional() });
+const Profile = z.object({ emailAddress: z.string() });
+const Draft = z.object({ id: z.string() });
+
+export interface GmailLabel {
+  readonly id: string;
+  readonly name: string;
+}
+
+export interface GmailSummary {
+  readonly id: string;
+  readonly threadId: string;
+  /** UTC, "YYYY-MM-DD HH:MM". */
+  readonly date: string;
+  readonly from: string;
+  readonly to: string;
+  readonly cc: string;
+  readonly subject: string;
+  readonly snippet: string;
+  readonly labels: readonly string[];
+  /** The RFC 5322 Message-ID and References headers, used to thread a reply draft. */
+  readonly messageIdHeader: string;
+  readonly references: string;
+}
+
+export interface GmailMessage extends GmailSummary {
+  readonly body: string;
+  readonly attachments: readonly string[];
+}
+
+/** What the Gmail tools may do. There is deliberately no send, trash or delete. */
+export interface GmailClient {
+  readonly account: string;
+  search(query: string, max: number, signal: AbortSignal): Promise<GmailSummary[]>;
+  summaries(ids: readonly string[], signal: AbortSignal): Promise<GmailSummary[]>;
+  read(id: string, signal: AbortSignal): Promise<GmailMessage>;
+  labels(signal: AbortSignal): Promise<GmailLabel[]>;
+  createLabel(name: string, signal: AbortSignal): Promise<GmailLabel>;
+  modify(ids: readonly string[], addLabelIds: readonly string[], removeLabelIds: readonly string[], signal: AbortSignal): Promise<void>;
+  createDraft(rawMime: string, threadId: string | null, signal: AbortSignal): Promise<string>;
+}
+
+export interface GmailService {
+  status(): GmailStatus;
+  isConnected(): boolean;
+  /** Throws when Gmail isn't connected. */
+  client(): GmailClient;
+  /** Starts a browser sign-in. Without a body it reuses the saved OAuth client (Reconnect). */
+  beginConnect(body?: ConnectGmailBody): Promise<{ authUrl: string }>;
+  disconnect(): Promise<void>;
+  dispose(): void;
+}
+
+// ---------- message parsing (pure) ----------
+
+const header = (headers: readonly { name: string; value: string }[] | undefined, name: string): string =>
+  headers?.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value ?? "";
+
+const decodeBase64Url = (data: string): string => Buffer.from(data, "base64url").toString("utf8");
+
+function findPart(part: Part, mimeType: string): Part | null {
+  if (part.filename) return null; // an attachment, not the message text
+  if (part.mimeType?.toLowerCase() === mimeType && part.body?.data) return part;
+  for (const child of part.parts ?? []) {
+    const hit = findPart(child, mimeType);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function collectAttachments(part: Part, out: string[]): string[] {
+  if (part.filename) out.push(`${part.filename} (${Math.max(1, Math.round((part.body?.size ?? 0) / 1024))} KB)`);
+  for (const child of part.parts ?? []) collectAttachments(child, out);
+  return out;
+}
+
+/** The message text: text/plain when present, otherwise the HTML part as text. */
+export function messageText(payload: Part | undefined): string {
+  if (!payload) return "";
+  const plain = findPart(payload, "text/plain");
+  if (plain?.body?.data) return decodeBase64Url(plain.body.data).slice(0, MAX_EMAIL_TEXT_CHARS).trim();
+  const html = findPart(payload, "text/html");
+  if (html?.body?.data) return htmlToText(decodeBase64Url(html.body.data));
+  return "";
+}
+
+function toSummary(m: ApiMessage, labelNames: ReadonlyMap<string, string>): GmailSummary {
+  const h = m.payload?.headers;
+  const ms = Number(m.internalDate);
+  return {
+    id: m.id,
+    threadId: m.threadId,
+    date: Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString().slice(0, 16).replace("T", " ") : "",
+    from: header(h, "From"),
+    to: header(h, "To"),
+    cc: header(h, "Cc"),
+    subject: header(h, "Subject"),
+    snippet: m.snippet ?? "",
+    labels: (m.labelIds ?? []).map((id) => labelNames.get(id) ?? id),
+    messageIdHeader: header(h, "Message-ID"),
+    references: header(h, "References"),
+  };
+}
+
+// ---------- draft MIME (pure) ----------
+
+const stripLineBreaks = (s: string) => s.replace(/[\r\n]+/g, " ").trim();
+const encodeHeader = (s: string) => (/^[\x20-\x7e]*$/.test(s) ? s : `=?UTF-8?B?${Buffer.from(s, "utf8").toString("base64")}?=`);
+
+export interface DraftParts {
+  readonly to: readonly string[];
+  readonly cc: readonly string[];
+  readonly subject: string;
+  readonly body: string;
+  /** Message-ID of the email being answered; joins the draft to its conversation. */
+  readonly inReplyTo?: string | null;
+  readonly references?: string | null;
+}
+
+/** An RFC 5322 plain-text message. Header values never carry line breaks, so nothing can add headers. */
+export function buildDraftMime(d: DraftParts): string {
+  const lines = [`To: ${d.to.map(stripLineBreaks).join(", ")}`];
+  if (d.cc.length) lines.push(`Cc: ${d.cc.map(stripLineBreaks).join(", ")}`);
+  lines.push(`Subject: ${encodeHeader(stripLineBreaks(d.subject))}`);
+  if (d.inReplyTo) {
+    const replyId = stripLineBreaks(d.inReplyTo);
+    lines.push(`In-Reply-To: ${replyId}`, `References: ${`${stripLineBreaks(d.references ?? "")} ${replyId}`.trim()}`);
+  }
+  const body = Buffer.from(d.body.replace(/\r?\n/g, "\r\n"), "utf8").toString("base64");
+  lines.push("MIME-Version: 1.0", 'Content-Type: text/plain; charset="UTF-8"', "Content-Transfer-Encoding: base64", "", ...(body.match(/.{1,76}/g) ?? []));
+  return lines.join("\r\n");
+}
+
+// ---------- service ----------
+
+async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i]!);
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
+
+const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+function callbackPage(title: string, detail: string): string {
+  return `<!doctype html><meta charset="utf-8"><title>${escapeHtml(title)}</title><body style="font:16px system-ui;margin:3rem;max-width:36rem"><h1 style="font-size:1.4rem">${escapeHtml(title)}</h1><p>${escapeHtml(detail)}</p></body>`;
+}
+
+interface PendingConnect {
+  readonly server: Server;
+  readonly timer: NodeJS.Timeout;
+  readonly state: string;
+  readonly verifier: string;
+  readonly redirectUri: string;
+  readonly clientId: string;
+  readonly clientSecret: string;
+  handling: boolean;
+}
+
+/** On disk the credentials are one sealed blob; nothing in the file is readable without the keystore. */
+const CredentialsFile = z.strictObject({ version: z.literal(2), store: z.enum(["dpapi", "plain"]), sealed: z.string().min(1) });
+
+/** A log-safe reason: an error code or class name, never a message (a JSON.parse message quotes its input). */
+const reasonOf = (err: unknown) => (err as NodeJS.ErrnoException | null)?.code ?? (err instanceof Error ? err.name : "unknown");
+
+export async function createGmailService(opts: {
+  dataDir: string;
+  log: Logger;
+  endpoints?: Partial<GmailEndpoints>;
+  /** Encrypts the saved sign-in; DPAPI on Windows by default. */
+  secrets?: SecretStore;
+}): Promise<GmailService> {
+  const endpoints: GmailEndpoints = { ...GOOGLE_ENDPOINTS, ...opts.endpoints };
+  const log = opts.log;
+  const secrets = opts.secrets ?? defaultSecretStore();
+  const file = opts.dataDir === ":memory:" ? null : path.join(opts.dataDir, CREDENTIALS_FILE);
+
+  let creds: SavedCredentials | null = null;
+  let expired = false;
+  let lastError: string | null = null;
+  let access: { token: string; expiresAt: number } | null = null;
+  let refreshing: Promise<string> | null = null;
+  let pending: PendingConnect | null = null;
+  let labelCache: { at: number; labels: GmailLabel[] } | null = null;
+  /**
+   * Bumped on every sign-in and disconnect. Work started under an older generation (a refresh in flight, a tool call
+   * the user approved for another account) is refused instead of landing in the new connection (SEC-03).
+   */
+  let generation = 0;
+
+  if (secrets.kind === "plain") log.warn("gmail_secrets_unsealed", { reason: "no_os_keystore" });
+
+  async function load(): Promise<void> {
+    if (!file) return;
+    let raw: string;
+    try {
+      raw = await readFile(file, "utf8");
+    } catch (err) {
+      if (reasonOf(err) !== "ENOENT") log.warn("gmail_credentials_unreadable", { reason: reasonOf(err) });
+      return;
+    }
+    try {
+      const stored = CredentialsFile.parse(JSON.parse(raw));
+      if (stored.store === "dpapi" && secrets.kind !== "dpapi") throw new Error("keystore_mismatch");
+      const plain = stored.store === "dpapi" ? await secrets.open(stored.sealed) : stored.sealed;
+      creds = SavedCredentials.parse(JSON.parse(plain));
+    } catch (err) {
+      lastError = "The saved Gmail sign-in couldn't be opened on this Windows account. Connect again.";
+      log.warn("gmail_credentials_unreadable", { reason: reasonOf(err) });
+    }
+  }
+
+  async function save(next: SavedCredentials): Promise<void> {
+    if (!file) return;
+    const stored = { version: 2, store: secrets.kind, sealed: await secrets.seal(JSON.stringify(next)) };
+    await mkdir(path.dirname(file), { recursive: true });
+    const tmp = `${file}.tmp-${process.pid}`;
+    await writeFile(tmp, `${JSON.stringify(stored, null, 2)}\n`, { mode: 0o600 });
+    try {
+      await rename(tmp, file);
+    } catch (err) {
+      await rm(tmp, { force: true }); // never leave a second copy behind (SEC-06)
+      throw err;
+    }
+  }
+
+  function bumpGeneration(): void {
+    generation++;
+    refreshing = null;
+    labelCache = null;
+    access = null;
+  }
+
+  const changed = () =>
+    new AppError("conflict", "The Gmail connection changed after this was started (it was disconnected or another account signed in). Run the step again.");
+
+  const withTimeout = (signal?: AbortSignal) => (signal ? AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]) : AbortSignal.timeout(REQUEST_TIMEOUT_MS));
+
+  async function send(url: string, init: RequestInit, signal?: AbortSignal): Promise<Response> {
+    try {
+      return await fetch(url, { ...init, signal: withTimeout(signal) });
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      if (isAbortError(err) || (err instanceof Error && err.name === "TimeoutError")) throw new AppError("timeout", "Google didn't answer within 20 s.", { cause: err });
+      throw new AppError("engine_unreachable", `Couldn't reach Google: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+    }
+  }
+
+  const postForm = (url: string, fields: Record<string, string>, signal?: AbortSignal) =>
+    send(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields).toString() }, signal);
+
+  async function tokenFailure(res: Response): Promise<{ code: string; message: string }> {
+    const parsed = TokenError.safeParse(await res.json().catch(() => null));
+    const code = parsed.success ? parsed.data.error : `http_${res.status}`;
+    const detail = parsed.success ? (parsed.data.error_description ?? parsed.data.error) : `HTTP ${res.status}`;
+    return { code, message: detail.slice(0, 300) };
+  }
+
+  async function refreshAccess(gen: number): Promise<string> {
+    const c = creds;
+    if (!c) throw notConnected();
+    const res = await postForm(endpoints.token, { client_id: c.clientId, client_secret: c.clientSecret, refresh_token: c.refreshToken, grant_type: "refresh_token" });
+    // The connection may have changed while Google answered: its result belongs to the old one, so drop it.
+    if (gen !== generation) throw changed();
+    if (!res.ok) {
+      const failure = await tokenFailure(res);
+      if (gen !== generation) throw changed();
+      if (failure.code === "invalid_grant" || failure.code === "invalid_client" || failure.code === "unauthorized_client") {
+        expired = true;
+        lastError = EXPIRED_MESSAGE;
+        log.warn("gmail_signin_expired", { reason: failure.code });
+        throw new AppError("forbidden", EXPIRED_MESSAGE);
+      }
+      throw new AppError("engine_error", `Google refused to refresh the Gmail sign-in: ${failure.message}`);
+    }
+    const parsed = TokenResponse.safeParse(await res.json().catch(() => null));
+    if (gen !== generation) throw changed();
+    if (!parsed.success) throw new AppError("engine_error", "Google sent a sign-in reply Clockwork couldn't read.");
+    access = { token: parsed.data.access_token, expiresAt: Date.now() + parsed.data.expires_in * 1000 };
+    return access.token;
+  }
+
+  function accessToken(gen: number): Promise<string> {
+    if (gen !== generation) return Promise.reject(changed());
+    if (access && access.expiresAt > Date.now() + 60_000) return Promise.resolve(access.token);
+    if (!refreshing) {
+      const p: Promise<string> = refreshAccess(gen).finally(() => {
+        if (refreshing === p) refreshing = null;
+      });
+      refreshing = p;
+    }
+    return refreshing;
+  }
+
+  const notConnected = () =>
+    new AppError("forbidden", expired ? EXPIRED_MESSAGE : "Gmail isn't connected. The user can connect it under Project folders, Gmail.");
+
+  async function apiFailure(res: Response): Promise<AppError> {
+    const parsed = GoogleApiError.safeParse(await res.json().catch(() => null));
+    const detail = (parsed.success ? parsed.data.error.message : undefined)?.slice(0, 300) ?? `HTTP ${res.status}`;
+    if (res.status === 404) return new AppError("not_found", "Gmail has no email or label with that id. Use an id from gmail_search.");
+    if (res.status === 429) return new AppError("engine_error", "Gmail is limiting requests right now. Try again in a minute.");
+    if (res.status === 403) return new AppError("forbidden", `Gmail refused: ${detail}`);
+    if (res.status === 400) return new AppError("validation_failed", `Gmail rejected the request: ${detail}`);
+    return new AppError("engine_error", `Gmail error (HTTP ${res.status}): ${detail}`);
+  }
+
+  /** One Gmail REST call for connection `gen`, retried once with a fresh access token when the old one was rejected. */
+  async function call(gen: number, method: "GET" | "POST", pathname: string, body: unknown, signal: AbortSignal): Promise<Response> {
+    if (gen !== generation) throw changed();
+    if (!creds || expired) throw notConnected();
+    for (let attempt = 0; ; attempt++) {
+      const token = await accessToken(gen);
+      const res = await send(
+        `${endpoints.api}/gmail/v1/users/me/${pathname}`,
+        {
+          method,
+          headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        },
+        signal,
+      );
+      if (gen !== generation) throw changed();
+      if (res.status === 401 && attempt === 0) {
+        access = null;
+        continue;
+      }
+      if (!res.ok) throw await apiFailure(res);
+      return res;
+    }
+  }
+
+  async function json<S extends z.ZodType>(gen: number, schema: S, method: "GET" | "POST", pathname: string, body: unknown, signal: AbortSignal): Promise<z.output<S>> {
+    const res = await call(gen, method, pathname, body, signal);
+    const parsed = schema.safeParse(await res.json().catch(() => null));
+    if (!parsed.success) throw new AppError("engine_error", "Gmail sent a reply Clockwork couldn't read.");
+    return parsed.data;
+  }
+
+  const METADATA = ["From", "To", "Cc", "Subject", "Message-ID", "References"].map((h) => `metadataHeaders=${encodeURIComponent(h)}`).join("&");
+  const id = (raw: string) => encodeURIComponent(raw);
+
+  /** A client pinned to one connection: if the user disconnects or switches account, its calls fail closed. */
+  function clientFor(gen: number, account: string): GmailClient {
+    async function labels(signal: AbortSignal): Promise<GmailLabel[]> {
+      if (labelCache && Date.now() - labelCache.at < LABEL_CACHE_MS) return labelCache.labels;
+      const res = await json(gen, LabelList, "GET", "labels", undefined, signal);
+      const list = (res.labels ?? []).map((l) => ({ id: l.id, name: l.name }));
+      if (gen === generation) labelCache = { at: Date.now(), labels: list };
+      return list;
+    }
+    const labelNames = async (signal: AbortSignal) => new Map((await labels(signal)).map((l) => [l.id, l.name]));
+    async function summaries(ids: readonly string[], signal: AbortSignal): Promise<GmailSummary[]> {
+      const names = await labelNames(signal);
+      const messages = await mapLimit(ids, FETCH_CONCURRENCY, (m) => json(gen, ApiMessage, "GET", `messages/${id(m)}?format=metadata&${METADATA}`, undefined, signal));
+      return messages.map((m) => toSummary(m, names));
+    }
+    return {
+      account,
+      async search(query, max, signal) {
+        const list = await json(gen, MessageList, "GET", `messages?q=${encodeURIComponent(query)}&maxResults=${max}`, undefined, signal);
+        return summaries((list.messages ?? []).map((m) => m.id), signal);
+      },
+      summaries,
+      async read(messageId, signal) {
+        const [m, names] = await Promise.all([json(gen, ApiMessage, "GET", `messages/${id(messageId)}?format=full`, undefined, signal), labelNames(signal)]);
+        return { ...toSummary(m, names), body: messageText(m.payload), attachments: m.payload ? collectAttachments(m.payload, []) : [] };
+      },
+      labels,
+      async createLabel(name, signal) {
+        const created = await json(gen, ApiLabel, "POST", "labels", { name, labelListVisibility: "labelShow", messageListVisibility: "show" }, signal);
+        labelCache = null;
+        return { id: created.id, name: created.name };
+      },
+      async modify(ids, addLabelIds, removeLabelIds, signal) {
+        await call(gen, "POST", "messages/batchModify", { ids, addLabelIds, removeLabelIds }, signal);
+      },
+      async createDraft(rawMime, threadId, signal) {
+        const message = { raw: Buffer.from(rawMime, "utf8").toString("base64url"), ...(threadId ? { threadId } : {}) };
+        return (await json(gen, Draft, "POST", "drafts", { message }, signal)).id;
+      },
+    };
+  }
+
+  function closeServer(server: Server): void {
+    server.close();
+    server.closeIdleConnections();
+  }
+
+  function closePending(): void {
+    const p = pending;
+    if (!p) return;
+    pending = null;
+    clearTimeout(p.timer);
+    closeServer(p.server);
+  }
+
+  async function completeSignIn(p: PendingConnect, code: string): Promise<string> {
+    const res = await postForm(endpoints.token, {
+      code,
+      client_id: p.clientId,
+      client_secret: p.clientSecret,
+      redirect_uri: p.redirectUri,
+      grant_type: "authorization_code",
+      code_verifier: p.verifier,
+    });
+    if (!res.ok) throw new AppError("forbidden", `Google refused the sign-in: ${(await tokenFailure(res)).message}`);
+    const tokens = TokenResponse.safeParse(await res.json().catch(() => null));
+    if (!tokens.success) throw new AppError("engine_error", "Google sent a sign-in reply Clockwork couldn't read.");
+    if (!tokens.data.refresh_token) {
+      throw new AppError("engine_error", "Google didn't grant a lasting sign-in. Remove Clockwork at myaccount.google.com/permissions, then connect again.");
+    }
+    const profileRes = await send(`${endpoints.api}/gmail/v1/users/me/profile`, { headers: { authorization: `Bearer ${tokens.data.access_token}` } });
+    if (!profileRes.ok) throw await apiFailure(profileRes);
+    const profile = Profile.safeParse(await profileRes.json().catch(() => null));
+    if (!profile.success) throw new AppError("engine_error", "Gmail sent a reply Clockwork couldn't read.");
+    const next = { clientId: p.clientId, clientSecret: p.clientSecret, refreshToken: tokens.data.refresh_token, email: profile.data.emailAddress };
+    await save(next);
+    bumpGeneration();
+    creds = next;
+    expired = false;
+    lastError = null;
+    access = { token: tokens.data.access_token, expiresAt: Date.now() + tokens.data.expires_in * 1000 };
+    log.info("gmail_connected");
+    return next.email;
+  }
+
+  async function onCallback(p: PendingConnect, req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const reply = (status: number, title: string, detail: string, then?: () => void) => {
+      res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" });
+      res.end(callbackPage(title, detail), then);
+    };
+    const url = new URL(req.url ?? "/", p.redirectUri);
+    if (req.method !== "GET" || url.pathname !== "/") return reply(404, "Not found", "");
+    // A request without the state this sign-in created didn't come from Google's redirect for it: ignore it.
+    if (url.searchParams.get("state") !== p.state || p.handling) return reply(400, "This sign-in link doesn't match", "Start again from Clockwork.");
+    p.handling = true;
+    const code = url.searchParams.get("code");
+    if (!code) {
+      lastError = url.searchParams.get("error") === "access_denied" ? "The Google sign-in was cancelled." : "Google didn't finish the sign-in.";
+      return reply(200, "Gmail wasn't connected", lastError, closePending);
+    }
+    try {
+      const email = await completeSignIn(p, code);
+      reply(200, "Gmail connected", `Clockwork can now work in ${email}. You can close this tab.`, closePending);
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+      log.warn("gmail_connect_failed", { reason: reasonOf(err) });
+      reply(200, "Gmail wasn't connected", lastError, closePending);
+    }
+  }
+
+  await load();
+
+  return {
+    status() {
+      const state = pending ? "pending" : creds ? (expired ? "expired" : "connected") : "disconnected";
+      return { state, email: creds?.email ?? null, error: lastError };
+    },
+    isConnected: () => creds !== null && !expired,
+    client() {
+      if (!creds || expired) throw notConnected();
+      return clientFor(generation, creds.email);
+    },
+    async beginConnect(body) {
+      const clientId = body?.clientId ?? creds?.clientId;
+      const clientSecret = body?.clientSecret ?? creds?.clientSecret;
+      if (!clientId || !clientSecret) throw new AppError("validation_failed", "Paste the OAuth client ID and secret first.");
+      const state = randomBytes(16).toString("base64url");
+      const verifier = randomBytes(48).toString("base64url");
+      const challenge = createHash("sha256").update(verifier).digest("base64url");
+      let current: PendingConnect | null = null;
+      const server = createServer((req, res) => {
+        if (current && pending === current) void onCallback(current, req, res);
+        else (res.writeHead(410), res.end());
+      });
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", () => resolve());
+      });
+      server.unref();
+      // Replace any earlier sign-in only now, after the await, so two overlapping requests can't orphan a listener (SEC-08).
+      closePending();
+      lastError = null;
+      const redirectUri = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const timer = setTimeout(() => {
+        closeServer(server);
+        if (pending !== current) return;
+        lastError = "The Google sign-in wasn't finished within 5 minutes. Choose Connect to try again.";
+        closePending();
+      }, CONNECT_WINDOW_MS);
+      timer.unref();
+      current = { server, timer, state, verifier, redirectUri, clientId, clientSecret, handling: false };
+      pending = current;
+      const url = new URL(endpoints.authorize);
+      url.search = new URLSearchParams({
+        client_id: clientId,
+        redirect_uri: redirectUri,
+        response_type: "code",
+        scope: GMAIL_SCOPE,
+        access_type: "offline",
+        prompt: "consent",
+        state,
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+      }).toString();
+      return { authUrl: url.toString() };
+    },
+    async disconnect() {
+      closePending();
+      const old = creds;
+      bumpGeneration();
+      creds = null;
+      expired = false;
+      lastError = null;
+      if (file) await rm(file, { force: true });
+      // Best effort: tell Google to drop the grant too. Locally it is gone either way.
+      if (old) await postForm(endpoints.revoke, { token: old.refreshToken }).catch((err: unknown) => log.warn("gmail_revoke_failed", { reason: reasonOf(err) }));
+      log.info("gmail_disconnected");
+    },
+    dispose: closePending,
+  };
+}
