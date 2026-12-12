@@ -1,0 +1,217 @@
+import { z } from "zod";
+import { AppError } from "@co/core";
+import { decodeXmlEntities, extractTag, stripHtmlToText } from "./intel-parsers.ts";
+import { htmlToText, removeTagBlocks, tagBlocks } from "./markup.ts";
+import { extractPdfText, formatPdfText, looksLikePdf } from "./pdf.ts";
+import { safeGet } from "./web.ts";
+
+/**
+ * Web research sources (ADR-0014). Scholarly search needs no account: OpenAlex (papers, with abstracts), arXiv
+ * (preprints) and Wikipedia. General web search uses Brave Search with the user's own API key. Only the query goes
+ * out; results and pages come back as untrusted text.
+ */
+
+export const SearchSource = z.enum(["scholar", "arxiv", "wikipedia", "web"]);
+export type SearchSource = z.infer<typeof SearchSource>;
+
+export const SOURCE_LABELS: Readonly<Record<SearchSource, string>> = {
+  scholar: "OpenAlex (scholarly papers)",
+  arxiv: "arXiv (preprints)",
+  wikipedia: "Wikipedia",
+  web: "Brave Search (the web)",
+};
+
+export interface SearchResult {
+  readonly title: string;
+  readonly url: string;
+  readonly snippet: string;
+  readonly year: number | null;
+  readonly authors: readonly string[];
+  readonly venue: string | null;
+  readonly doi: string | null;
+}
+
+export interface FetchedPage {
+  readonly url: string;
+  readonly title: string | null;
+  readonly kind: "html" | "pdf" | "text";
+  readonly text: string;
+  readonly truncated: boolean;
+}
+
+export interface WebEndpoints {
+  readonly openalex: string;
+  readonly arxiv: string;
+  readonly wikipedia: string;
+  readonly brave: string;
+}
+
+export const DEFAULT_WEB_ENDPOINTS: WebEndpoints = {
+  openalex: "https://api.openalex.org",
+  arxiv: "https://export.arxiv.org",
+  wikipedia: "https://en.wikipedia.org",
+  brave: "https://api.search.brave.com",
+};
+
+/** What a research task may use: search and read pages. Present in a tool context only when the task allows the web. */
+export interface WebClient {
+  /** Sources usable right now (general web search needs a Brave key). */
+  sources(): SearchSource[];
+  search(source: SearchSource, query: string, max: number, signal: AbortSignal): Promise<SearchResult[]>;
+  read(url: string, signal: AbortSignal): Promise<FetchedPage>;
+}
+
+const PAGE_TEXT_CHARS = 12_000;
+
+/** OpenAlex stores abstracts as word → positions; this puts the words back in order. */
+export function abstractFromIndex(index: Record<string, number[]> | null | undefined): string {
+  if (!index) return "";
+  const words: string[] = [];
+  for (const [word, positions] of Object.entries(index)) for (const p of positions) if (p >= 0 && p < 5_000) words[p] = word;
+  return words.filter(Boolean).join(" ");
+}
+
+const OpenAlexWorks = z.object({
+  results: z.array(
+    z.object({
+      id: z.string(),
+      doi: z.string().nullable().optional(),
+      display_name: z.string().nullable().optional(),
+      publication_year: z.number().nullable().optional(),
+      authorships: z.array(z.object({ author: z.object({ display_name: z.string().nullable().optional() }) })).optional(),
+      primary_location: z.object({ source: z.object({ display_name: z.string().nullable().optional() }).nullable().optional() }).nullable().optional(),
+      abstract_inverted_index: z.record(z.string(), z.array(z.number())).nullable().optional(),
+      open_access: z.object({ oa_url: z.string().nullable().optional() }).nullable().optional(),
+    }),
+  ),
+});
+const WikiSearch = z.object({ query: z.object({ search: z.array(z.object({ title: z.string(), snippet: z.string() })) }) });
+const BraveWeb = z.object({ web: z.object({ results: z.array(z.object({ title: z.string(), url: z.string(), description: z.string().optional(), age: z.string().optional() })) }).optional() });
+
+/**
+ * The readable part of a page: its <main> or <article> when it has one, without navigation, headers, footers,
+ * sidebars and forms, so the model's few thousand characters go to the content rather than the menus.
+ */
+export function pageText(html: string): string {
+  let part = tagBlocks(html, "main")[0] ?? tagBlocks(html, "article")[0] ?? html;
+  for (const tag of ["nav", "header", "footer", "aside", "form"]) part = removeTagBlocks(part, tag);
+  return htmlToText(part)
+    .split("\n")
+    .map((l) => l.trim())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
+
+export function createWebClient(deps: { braveKey: () => string | null; endpoints?: Partial<WebEndpoints>; allowLoopback?: boolean }): WebClient {
+  const ep: WebEndpoints = { ...DEFAULT_WEB_ENDPOINTS, ...deps.endpoints };
+  const allowLoopback = deps.allowLoopback ?? false;
+
+  async function getJson<S extends z.ZodType>(url: string, schema: S, signal: AbortSignal, headers: Record<string, string> = {}): Promise<z.output<S>> {
+    const res = await safeGet(url, { signal, allowLoopback, maxBytes: 4 * 1024 * 1024, headers: { accept: "application/json", ...headers } });
+    if (res.status === 429) throw new AppError("engine_error", `${new URL(url).hostname} is limiting requests. Try again in a minute.`);
+    if (res.status === 401 || res.status === 403) throw new AppError("forbidden", `${new URL(url).hostname} refused the request (HTTP ${res.status}). Check the API key.`);
+    if (res.status < 200 || res.status >= 300) throw new AppError("engine_error", `${new URL(url).hostname} answered HTTP ${res.status}.`);
+    let raw: unknown;
+    try {
+      raw = JSON.parse(res.body.toString("utf8"));
+    } catch {
+      throw new AppError("engine_error", `${new URL(url).hostname} sent a reply that isn't JSON.`);
+    }
+    const parsed = schema.safeParse(raw);
+    if (!parsed.success) throw new AppError("engine_error", `${new URL(url).hostname} sent a reply Clockwork couldn't read.`);
+    return parsed.data;
+  }
+
+  async function scholar(query: string, max: number, signal: AbortSignal): Promise<SearchResult[]> {
+    const fields = "id,doi,display_name,publication_year,authorships,primary_location,abstract_inverted_index,open_access";
+    const data = await getJson(`${ep.openalex}/works?search=${encodeURIComponent(query)}&per-page=${max}&select=${fields}`, OpenAlexWorks, signal);
+    return data.results.map((w) => ({
+      title: w.display_name ?? "(untitled)",
+      url: w.open_access?.oa_url ?? w.doi ?? w.id,
+      snippet: clip(abstractFromIndex(w.abstract_inverted_index), 700),
+      year: w.publication_year ?? null,
+      authors: (w.authorships ?? []).map((a) => a.author.display_name ?? "").filter(Boolean),
+      venue: w.primary_location?.source?.display_name ?? null,
+      doi: w.doi ? w.doi.replace(/^https?:\/\/doi\.org\//i, "") : null,
+    }));
+  }
+
+  async function arxiv(query: string, max: number, signal: AbortSignal): Promise<SearchResult[]> {
+    const res = await safeGet(`${ep.arxiv}/api/query?search_query=${encodeURIComponent(`all:${query}`)}&max_results=${max}`, { signal, allowLoopback, maxBytes: 4 * 1024 * 1024 });
+    if (res.status < 200 || res.status >= 300) throw new AppError("engine_error", `arXiv answered HTTP ${res.status}.`);
+    return tagBlocks(res.body.toString("utf8"), "entry").map((e) => {
+      const text = (tag: string) => decodeXmlEntities(extractTag(e, tag) ?? "").replace(/\s+/g, " ").trim();
+      const published = /^(\d{4})/.exec(text("published"))?.[1];
+      return {
+        title: text("title") || "(untitled)",
+        url: text("id"),
+        snippet: clip(text("summary"), 700),
+        year: published ? Number(published) : null,
+        authors: tagBlocks(e, "author").map((a) => decodeXmlEntities(extractTag(a, "name") ?? "").trim()).filter(Boolean),
+        venue: "arXiv",
+        doi: text("arxiv:doi") || null,
+      };
+    });
+  }
+
+  async function wikipedia(query: string, max: number, signal: AbortSignal): Promise<SearchResult[]> {
+    const data = await getJson(`${ep.wikipedia}/w/api.php?action=query&list=search&format=json&utf8=1&srlimit=${max}&srsearch=${encodeURIComponent(query)}`, WikiSearch, signal);
+    return data.query.search.map((r) => ({
+      title: r.title,
+      url: `${ep.wikipedia}/wiki/${encodeURIComponent(r.title.replace(/ /g, "_"))}`,
+      snippet: stripHtmlToText(r.snippet, 400),
+      year: null,
+      authors: [],
+      venue: "Wikipedia",
+      doi: null,
+    }));
+  }
+
+  async function web(query: string, max: number, signal: AbortSignal): Promise<SearchResult[]> {
+    const key = deps.braveKey();
+    if (!key) throw new AppError("validation_failed", "General web search needs a Brave Search API key (Project folders, Web research). Scholarly sources work without one.");
+    const data = await getJson(`${ep.brave}/res/v1/web/search?q=${encodeURIComponent(query)}&count=${max}`, BraveWeb, signal, { "x-subscription-token": key });
+    return (data.web?.results ?? []).map((r) => ({ title: r.title, url: r.url, snippet: stripHtmlToText(r.description ?? "", 400), year: null, authors: [], venue: null, doi: null }));
+  }
+
+  return {
+    sources: () => (deps.braveKey() ? ["scholar", "arxiv", "wikipedia", "web"] : ["scholar", "arxiv", "wikipedia"]),
+    async search(source, query, max, signal) {
+      if (source === "scholar") return scholar(query, max, signal);
+      if (source === "arxiv") return arxiv(query, max, signal);
+      if (source === "wikipedia") return wikipedia(query, max, signal);
+      return web(query, max, signal);
+    },
+    async read(url, signal) {
+      const res = await safeGet(url, { signal, allowLoopback, maxBytes: 20 * 1024 * 1024, headers: { accept: "text/html, application/pdf, text/plain;q=0.9, */*;q=0.1" } });
+      if (res.status < 200 || res.status >= 300) throw new AppError("engine_error", `${new URL(res.url).hostname} answered HTTP ${res.status}.`);
+      const type = res.contentType.toLowerCase();
+      let kind: FetchedPage["kind"];
+      let title: string | null = null;
+      let text: string;
+      if (type.includes("application/pdf") || looksLikePdf(res.body)) {
+        if (res.truncated) throw new AppError("payload_too_large", "That PDF is larger than 20 MB.");
+        const pdf = await extractPdfText(res.body, { signal });
+        kind = "pdf";
+        title = pdf.title;
+        text = formatPdfText(pdf);
+      } else if (type.includes("html") || type === "") {
+        const html = res.body.toString("utf8");
+        const t = /<title[^>]*>([^<]{1,300})<\/title>/i.exec(html.slice(0, 50_000))?.[1];
+        title = t ? htmlToText(t) : null;
+        kind = "html";
+        text = pageText(html);
+      } else if (type.startsWith("text/") || type.includes("json") || type.includes("xml")) {
+        kind = "text";
+        text = res.body.toString("utf8");
+      } else {
+        throw new AppError("validation_failed", `That address is ${type.split(";")[0]}, not a page or PDF that can be read.`);
+      }
+      const cut = text.length > PAGE_TEXT_CHARS;
+      return { url: res.url, title, kind, text: cut ? `${text.slice(0, PAGE_TEXT_CHARS)}\n… [page cut: ${text.length - PAGE_TEXT_CHARS} more characters]` : text, truncated: cut || res.truncated };
+    },
+  };
+}
