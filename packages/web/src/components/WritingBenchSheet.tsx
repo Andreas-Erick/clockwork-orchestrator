@@ -1,0 +1,517 @@
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { WRITING_TASK_LABELS, type BlindPair, type PreferenceReveal, type ProviderId, type WritingAnswer, type WritingCase, type WritingSummary, type WritingTask } from "@co/core";
+import { ApiError, api, streamWritingRun } from "../api/client.ts";
+import { useModalDialog } from "../lib/hooks.ts";
+import { formatDuration } from "../lib/receipt-timings.ts";
+import { EMPTY_CASE_DRAFT, caseBodyFromDraft, draftFromCase, judgeTrust, percent, record, statsByTask, type CaseDraft } from "../lib/writing-view.ts";
+
+type ModelRef = { readonly provider: ProviderId; readonly model: string };
+type View = "results" | "run" | "compare" | "cases";
+
+interface Props {
+  readonly open: boolean;
+  /** Installed chat models, as the model picker lists them. */
+  readonly models: readonly ModelRef[];
+  readonly selection: ModelRef | null;
+  readonly onClose: () => void;
+}
+
+const keyOf = (m: ModelRef) => `${m.provider}|${m.model}`;
+const errorText = (err: unknown, fallback: string) => (err instanceof ApiError ? err.message : fallback);
+const TASKS = Object.keys(WRITING_TASK_LABELS) as WritingTask[];
+const inputStyle = { background: "var(--bg-well)", border: "1px solid var(--hairline-strong)", borderRadius: "var(--r-sm)", padding: "6px 10px" } as const;
+const hint = { margin: 0, color: "var(--ink-2)", fontSize: "var(--fs-small)" } as const;
+
+export function WritingBenchSheet({ open, models, selection, onClose }: Props) {
+  const ref = useModalDialog(open, onClose);
+  const [view, setView] = useState<View>("results");
+  const [error, setError] = useState<string | null>(null);
+  const [cases, setCases] = useState<WritingCase[]>([]);
+  const [summary, setSummary] = useState<WritingSummary | null>(null);
+
+  const reload = useCallback(() => {
+    void api
+      .writingCases()
+      .then((r) => setCases(r.cases))
+      .catch((err: unknown) => setError(errorText(err, "Couldn't load the writing cases.")));
+    void api
+      .writingSummary()
+      .then(setSummary)
+      .catch((err: unknown) => setError(errorText(err, "Couldn't load the results.")));
+  }, []);
+
+  useEffect(() => {
+    if (open) reload();
+  }, [open, reload]);
+
+  return (
+    <dialog ref={ref} className="sheet" aria-labelledby="writing-title" style={{ inlineSize: "min(980px, calc(100vw - 32px))" }}>
+      {open ? (
+        <div className="panel">
+          <div className="panel__head">
+            <div>
+              <h2 id="writing-title">Writing Bench</h2>
+              <p style={{ ...hint, marginBlockStart: "var(--s-1)" }}>
+                How well each model does your writing tasks. A judge model checks every answer against your checklist; your blind choices have the final
+                word.
+              </p>
+            </div>
+            <button type="button" className="btn btn--quiet" onClick={onClose}>
+              Close
+            </button>
+          </div>
+
+          <div className="mode-switch" role="group" aria-label="Writing Bench section">
+            {(
+              [
+                ["results", "Results"],
+                ["run", "Run a model"],
+                ["compare", "Compare blind"],
+                ["cases", `Cases (${cases.length})`],
+              ] as const
+            ).map(([id, label]) => (
+              <button key={id} type="button" aria-pressed={view === id} onClick={() => (setView(id), setError(null))}>
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {error ? (
+            <div className="turn__error" role="alert">
+              <p>{error}</p>
+              <button type="button" className="btn btn--quiet" onClick={() => setError(null)}>
+                Dismiss
+              </button>
+            </div>
+          ) : null}
+
+          {view === "results" ? <Results summary={summary} onRun={() => setView("run")} /> : null}
+          {view === "run" ? <RunPanel cases={cases} models={models} selection={selection} onError={setError} onFinished={reload} /> : null}
+          {view === "compare" ? <ComparePanel onError={setError} onChose={reload} /> : null}
+          {view === "cases" ? <CasesPanel cases={cases} onError={setError} onChanged={reload} /> : null}
+        </div>
+      ) : null}
+    </dialog>
+  );
+}
+
+function Results({ summary, onRun }: { readonly summary: WritingSummary | null; readonly onRun: () => void }) {
+  if (!summary) return <p style={hint}>Loading results…</p>;
+  const groups = statsByTask(summary.stats);
+  if (groups.length === 0) {
+    return (
+      <div className="notice" style={{ flexDirection: "column", alignItems: "flex-start" }}>
+        <p>No results yet. Run each model you want to compare on the cases, then compare their answers blind.</p>
+        <button type="button" className="btn btn--primary" onClick={onRun}>
+          Run a model
+        </button>
+      </div>
+    );
+  }
+  return (
+    <>
+      <p style={hint} role="status">
+        {judgeTrust(summary)}
+      </p>
+      {groups.map((g) => (
+        <section key={g.task} aria-labelledby={`wb-${g.task}`}>
+          <h3 id={`wb-${g.task}`} style={{ margin: "var(--s-3) 0 var(--s-1)", fontSize: "var(--fs-body)" }}>
+            {g.label}
+          </h3>
+          <table className="num" style={{ inlineSize: "100%", borderCollapse: "collapse", fontSize: "var(--fs-small)" }}>
+            <thead>
+              <tr style={{ textAlign: "left", color: "var(--ink-2)" }}>
+                <th scope="col">Model</th>
+                <th scope="col" title="Share of checklist items met, by the judge and the banned-phrase check">
+                  Checklist
+                </th>
+                <th scope="col" title="Your blind choices: wins, losses, ties">
+                  Your picks
+                </th>
+                <th scope="col">Avg. time</th>
+                <th scope="col">Cases</th>
+              </tr>
+            </thead>
+            <tbody>
+              {g.rows.map((r) => (
+                <tr key={`${r.provider}|${r.model}`} style={{ borderBlockStart: "1px solid var(--hairline)" }}>
+                  <td style={{ overflowWrap: "anywhere" }}>{r.model}</td>
+                  <td>{percent(r.meanScore)}</td>
+                  <td>{record(r)}</td>
+                  <td>{r.meanSeconds === null ? "–" : formatDuration(r.meanSeconds * 1000)}</td>
+                  <td>{r.answered}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      ))}
+    </>
+  );
+}
+
+function RunPanel({
+  cases,
+  models,
+  selection,
+  onError,
+  onFinished,
+}: {
+  readonly cases: readonly WritingCase[];
+  readonly models: readonly ModelRef[];
+  readonly selection: ModelRef | null;
+  readonly onError: (m: string | null) => void;
+  readonly onFinished: () => void;
+}) {
+  const [candidate, setCandidate] = useState(selection ? keyOf(selection) : models[0] ? keyOf(models[0]) : "");
+  const [judge, setJudge] = useState("auto");
+  const [running, setRunning] = useState(false);
+  const [info, setInfo] = useState<{ judgeModel: string | null; selfJudged: boolean; total: number } | null>(null);
+  const [answers, setAnswers] = useState<WritingAnswer[]>([]);
+  const [mean, setMean] = useState<number | null | undefined>(undefined);
+  const stopRef = useRef<AbortController | null>(null);
+  useEffect(() => () => stopRef.current?.abort(), []);
+  const byKey = new Map(models.map((m) => [keyOf(m), m]));
+  const titles = new Map(cases.map((c) => [c.id, c.title]));
+
+  const start = async () => {
+    const cand = byKey.get(candidate);
+    if (!cand || running) return;
+    const stop = new AbortController();
+    stopRef.current = stop;
+    setRunning(true);
+    setAnswers([]);
+    setInfo(null);
+    setMean(undefined);
+    onError(null);
+    try {
+      const judgeRef = judge === "auto" ? undefined : byKey.get(judge);
+      await streamWritingRun(
+        { candidate: cand, ...(judgeRef ? { judge: judgeRef } : {}) },
+        (e) => {
+          if (e.type === "started") setInfo({ judgeModel: e.judgeModel, selfJudged: e.selfJudged, total: e.total });
+          else if (e.type === "answer") setAnswers((prev) => [...prev, e.answer]);
+          else if (e.type === "done") setMean(e.meanScore);
+          else onError(e.message);
+        },
+        stop.signal,
+      );
+      onFinished();
+    } catch (err) {
+      onError(errorText(err, "The run failed."));
+    } finally {
+      stopRef.current = null;
+      setRunning(false);
+    }
+  };
+
+  if (models.length === 0) return <p style={hint}>Install a model first (Models & engines), then come back to measure it.</p>;
+  return (
+    <>
+      <div style={{ display: "flex", gap: "var(--s-2)", flexWrap: "wrap", alignItems: "end" }}>
+        <label className="field" style={{ flex: 1, minInlineSize: "200px" }}>
+          <span>Model to test</span>
+          <select value={candidate} onChange={(e) => setCandidate(e.target.value)} disabled={running}>
+            {models.map((m) => (
+              <option key={keyOf(m)} value={keyOf(m)}>
+                {m.model}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="field" style={{ flex: 1, minInlineSize: "200px" }}>
+          <span title="The judge answers each checklist item yes or no. A different model than the one tested is more trustworthy.">Judge</span>
+          <select value={judge} onChange={(e) => setJudge(e.target.value)} disabled={running}>
+            <option value="auto">Automatic (largest other model)</option>
+            {models.map((m) => (
+              <option key={keyOf(m)} value={keyOf(m)}>
+                {m.model}
+              </option>
+            ))}
+          </select>
+        </label>
+        {running ? (
+          <button type="button" className="btn" onClick={() => stopRef.current?.abort()}>
+            Stop
+          </button>
+        ) : (
+          <button type="button" className="btn btn--primary" disabled={!candidate || cases.length === 0} onClick={() => void start()}>
+            Run {cases.length} case{cases.length === 1 ? "" : "s"}
+          </button>
+        )}
+      </div>
+      <p style={hint}>Each case asks the model once, then the judge once. Expect a minute or more per case on large local models.</p>
+
+      {info ? (
+        <p role="status" style={{ margin: 0 }}>
+          {running ? `Working: ${answers.length} of ${info.total} done.` : mean !== undefined ? `Done. Average checklist score: ${percent(mean)}.` : "Stopped."} Judged by{" "}
+          <strong>{info.judgeModel ?? "–"}</strong>
+          {info.selfJudged ? <span className="pill pill--warn"> grading its own answers: install a second model for a fairer judge</span> : null}
+        </p>
+      ) : null}
+
+      {answers.length ? (
+        <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "grid", gap: "var(--s-2)" }}>
+          {answers.map((a) => (
+            <li key={a.id}>
+              <details className="receipt">
+                <summary>
+                  <span style={{ overflowWrap: "anywhere" }}>{titles.get(a.caseId) ?? "Case"}</span>
+                  <span className="num" style={{ marginInlineStart: "var(--s-2)", color: "var(--ink-2)" }}>
+                    {a.error ? "failed" : a.score === null ? "not scored" : percent(a.score)} · {formatDuration(a.durationMs)}
+                  </span>
+                </summary>
+                <div className="receipt__body">
+                  {a.error ? <p className="turn__error">{a.error}</p> : null}
+                  {a.judgeError ? <p style={hint}>{a.judgeError} The answer is kept for blind comparisons.</p> : null}
+                  {a.verdicts.length ? (
+                    <ul style={{ margin: 0, paddingInlineStart: "var(--s-5)" }} aria-label="Checklist">
+                      {a.verdicts.map((v, i) => (
+                        <li key={i} style={{ overflowWrap: "anywhere" }}>
+                          <span aria-label={v.met ? "met" : "not met"}>{v.met ? "✓" : "✗"}</span> {v.criterion}{" "}
+                          <span style={{ color: "var(--ink-2)" }}>
+                            · {v.by === "rule" ? "checked by code" : v.reason}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                  {a.answer ? <pre className="gate__diff" style={{ whiteSpace: "pre-wrap" }}>{a.answer}</pre> : null}
+                </div>
+              </details>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </>
+  );
+}
+
+function ComparePanel({ onError, onChose }: { readonly onError: (m: string | null) => void; readonly onChose: () => void }) {
+  const [pair, setPair] = useState<BlindPair | null>(null);
+  const [reason, setReason] = useState<string | null>(null);
+  const [reveal, setReveal] = useState<PreferenceReveal | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [sending, setSending] = useState(false);
+
+  const next = useCallback(() => {
+    setLoading(true);
+    setReveal(null);
+    void api
+      .writingPair()
+      .then((r) => (setPair(r.pair), setReason(r.reason)))
+      .catch((err: unknown) => onError(errorText(err, "Couldn't load a pair to compare.")))
+      .finally(() => setLoading(false));
+  }, [onError]);
+  useEffect(next, [next]);
+
+  const choose = async (choice: "a" | "b" | "tie") => {
+    if (!pair || sending || reveal) return;
+    setSending(true);
+    try {
+      setReveal(await api.writingPreference({ aAnswerId: pair.a.answerId, bAnswerId: pair.b.answerId, choice }));
+      onChose();
+    } catch (err) {
+      onError(errorText(err, "Couldn't save your choice."));
+    } finally {
+      setSending(false);
+    }
+  };
+
+  if (loading) return <p style={hint}>Finding two answers to compare…</p>;
+  if (!pair) return <p style={hint}>{reason}</p>;
+  const c = pair.case;
+  return (
+    <>
+      <p style={{ margin: 0 }}>
+        <span className="pill">{WRITING_TASK_LABELS[c.task]}</span> <strong>{c.title}</strong>
+      </p>
+      <p style={{ margin: 0, overflowWrap: "anywhere" }}>{c.instructions}</p>
+      {c.material.trim() ? (
+        <details className="receipt">
+          <summary>Material the models worked from</summary>
+          <div className="receipt__body">
+            <pre className="gate__diff" style={{ whiteSpace: "pre-wrap" }}>{c.material}</pre>
+          </div>
+        </details>
+      ) : null}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "var(--s-3)" }}>
+        {(["a", "b"] as const).map((side) => (
+          <section key={side} aria-label={`Answer ${side.toUpperCase()}`}>
+            <h3 style={{ margin: "0 0 var(--s-1)", fontSize: "var(--fs-body)" }}>
+              Answer {side.toUpperCase()}
+              {reveal ? (
+                <span style={{ fontWeight: "normal", color: "var(--ink-2)" }}>
+                  {" "}
+                  · {reveal[side].model} · checklist {percent(reveal[side].score)}
+                </span>
+              ) : null}
+            </h3>
+            <pre className="gate__diff" style={{ whiteSpace: "pre-wrap", maxBlockSize: "420px" }}>
+              {pair[side].text}
+            </pre>
+          </section>
+        ))}
+      </div>
+      {reveal ? (
+        <div style={{ display: "flex", gap: "var(--s-2)", alignItems: "center", flexWrap: "wrap" }}>
+          <p role="status" style={{ margin: 0 }}>
+            Saved.{" "}
+            {reveal.judgeAgreed === null ? "The judge's scores didn't separate these two." : reveal.judgeAgreed ? "The judge's scores agreed with you." : "The judge's scores pointed the other way."}
+          </p>
+          <button type="button" className="btn btn--primary" onClick={next}>
+            Next pair
+          </button>
+        </div>
+      ) : (
+        <div style={{ display: "flex", gap: "var(--s-2)", flexWrap: "wrap" }} role="group" aria-label="Which answer is better?">
+          <button type="button" className="btn" disabled={sending} onClick={() => void choose("a")}>
+            A is better
+          </button>
+          <button type="button" className="btn" disabled={sending} onClick={() => void choose("tie")}>
+            About the same
+          </button>
+          <button type="button" className="btn" disabled={sending} onClick={() => void choose("b")}>
+            B is better
+          </button>
+          <button type="button" className="btn btn--quiet" disabled={sending} onClick={next}>
+            Skip
+          </button>
+        </div>
+      )}
+    </>
+  );
+}
+
+function CasesPanel({ cases, onError, onChanged }: { readonly cases: readonly WritingCase[]; readonly onError: (m: string | null) => void; readonly onChanged: () => void }) {
+  const [editing, setEditing] = useState<{ id: string | null; draft: CaseDraft } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [armed, setArmed] = useState<string | null>(null);
+  const samples = cases.filter((c) => c.source === "sample").length;
+
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editing || saving) return;
+    const built = caseBodyFromDraft(editing.draft);
+    if ("problem" in built) return onError(built.problem);
+    setSaving(true);
+    onError(null);
+    try {
+      if (editing.id) await api.updateWritingCase(editing.id, built.body);
+      else await api.createWritingCase(built.body);
+      setEditing(null);
+      onChanged();
+    } catch (err) {
+      onError(errorText(err, "Couldn't save the case."));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const remove = async (id: string) => {
+    if (armed !== id) {
+      setArmed(id);
+      window.setTimeout(() => setArmed((x) => (x === id ? null : x)), 4_000);
+      return;
+    }
+    setArmed(null);
+    try {
+      await api.deleteWritingCase(id);
+      onChanged();
+    } catch (err) {
+      onError(errorText(err, "Couldn't delete the case."));
+    }
+  };
+
+  const set = (patch: Partial<CaseDraft>) => setEditing((cur) => (cur ? { ...cur, draft: { ...cur.draft, ...patch } } : cur));
+
+  if (editing) {
+    const d = editing.draft;
+    return (
+      <form onSubmit={(e) => void save(e)} style={{ display: "grid", gap: "var(--s-2)" }}>
+        <div style={{ display: "flex", gap: "var(--s-2)", flexWrap: "wrap" }}>
+          <label className="field" style={{ flex: 2, minInlineSize: "220px" }}>
+            <span>Title</span>
+            <input value={d.title} onChange={(e) => set({ title: e.target.value })} style={inputStyle} />
+          </label>
+          <label className="field" style={{ flex: 1, minInlineSize: "160px" }}>
+            <span>Task</span>
+            <select value={d.task} onChange={(e) => set({ task: e.target.value as WritingTask })}>
+              {TASKS.map((t) => (
+                <option key={t} value={t}>
+                  {WRITING_TASK_LABELS[t]}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <label className="field">
+          <span>What the model should do</span>
+          <textarea rows={3} value={d.instructions} onChange={(e) => set({ instructions: e.target.value })} style={inputStyle} />
+        </label>
+        <label className="field">
+          <span>Material (an email, a paper excerpt with [page N] markers, numbered sources, a draft)</span>
+          <textarea rows={8} value={d.material} onChange={(e) => set({ material: e.target.value })} style={inputStyle} />
+        </label>
+        <label className="field">
+          <span title="The judge answers each one yes or no. Specific, checkable items work best, like 'States the deadline as 20 March'.">
+            Checklist: one thing a good answer does per line (up to 12)
+          </span>
+          <textarea rows={6} value={d.checklist} onChange={(e) => set({ checklist: e.target.value })} style={inputStyle} />
+        </label>
+        <label className="field">
+          <span>Phrases that must not appear (comma-separated, checked by code)</span>
+          <input value={d.bannedPhrases} onChange={(e) => set({ bannedPhrases: e.target.value })} style={inputStyle} />
+        </label>
+        <div style={{ display: "flex", gap: "var(--s-2)" }}>
+          <button type="submit" className="btn btn--primary" disabled={saving}>
+            {saving ? "Saving…" : "Save case"}
+          </button>
+          <button type="button" className="btn btn--quiet" onClick={() => setEditing(null)}>
+            Cancel
+          </button>
+        </div>
+      </form>
+    );
+  }
+
+  return (
+    <>
+      {samples > 0 ? (
+        <p style={hint}>
+          {samples} sample case{samples === 1 ? " is" : "s are"} here to start with. Replace them with your own real emails, papers and writing: the
+          results only mean something for work like yours.
+        </p>
+      ) : null}
+      <div>
+        <button type="button" className="btn btn--primary" onClick={() => setEditing({ id: null, draft: EMPTY_CASE_DRAFT })}>
+          Add a case
+        </button>
+      </div>
+      <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "grid", gap: "var(--s-2)" }}>
+        {cases.map((c) => (
+          <li key={c.id} className="engine__row">
+            <span className="engine__name" style={{ overflowWrap: "anywhere" }}>
+              {c.title}
+            </span>
+            <span className="engine__state">
+              {WRITING_TASK_LABELS[c.task]} · {c.checklist.length + c.bannedPhrases.length} checks{c.source === "sample" ? " · sample" : ""}
+            </span>
+            <button type="button" className="btn" onClick={() => setEditing({ id: c.id, draft: draftFromCase(c) })}>
+              Edit
+            </button>
+            <button
+              type="button"
+              className={armed === c.id ? "btn btn--danger" : "btn btn--quiet"}
+              style={{ marginInlineStart: "var(--s-2)" }}
+              aria-label={armed === c.id ? `Confirm deleting ${c.title}` : `Delete ${c.title}`}
+              onClick={() => void remove(c.id)}
+            >
+              {armed === c.id ? "Confirm delete" : "Delete"}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
