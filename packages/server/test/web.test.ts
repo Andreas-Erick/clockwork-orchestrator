@@ -1,6 +1,6 @@
 import type { ServerResponse } from "node:http";
 import { describe, expect, it } from "vitest";
-import { searchesWithoutAskingBlocker, type TaskView } from "@co/core";
+import { outsideContentBefore, searchesWithoutAskingBlocker, type TaskView } from "@co/core";
 import { startFakeServer } from "../../providers/test/fake-server.ts";
 import { abstractFromIndex, createWebClient, pageText } from "../src/web-search.ts";
 import { isBlockedAddress, safeGet } from "../src/web.ts";
@@ -133,12 +133,29 @@ describe("search sources", () => {
   });
 });
 
+/** Polls until the run waits on a call to `tool` (fails if the run ends first). */
+async function waitForPending(app: Parameters<typeof taskView>[0], id: string, tool: string): Promise<TaskView> {
+  const deadline = Date.now() + 8_000;
+  while (Date.now() < deadline) {
+    const v = await taskView(app, id);
+    if (v.toolCalls.some((c) => c.status === "pending_approval" && c.name === tool)) return v;
+    if (["done", "failed", "cancelled"].includes(v.task.state)) throw new Error(`run ended (${v.task.state}) without asking for ${tool}`);
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  throw new Error(`no pending ${tool}`);
+}
+
 describe("web research in a task", () => {
   type Body = { format?: { properties?: Record<string, unknown> }; messages: { role: string; content: string }[] };
   const planWith = (tools: string[]) => ({ reasoning: "r", subtasks: [{ goal: "Find papers on chunked reading", tools, check: { kind: "none" } }] });
 
-  async function run(webResearch: boolean, tools: string[] = ["web_search"]) {
-    const { seen, endpoints } = await fakeSources();
+  type Call = { name: string; arguments: Record<string, unknown> };
+  const SEARCH: Call = { name: "web_search", arguments: { query: "chunked reading recall" } };
+
+  /** The model makes `calls` in order (one per turn), then says it's done. */
+  async function run(webResearch: boolean, tools: string[] = ["web_search"], calls: (pageBase: string) => Call[] = () => [SEARCH]) {
+    const { seen, endpoints, server } = await fakeSources();
+    const script = calls(server.url);
     const plannerSystems: string[] = [];
     const toolResults: string[] = [];
     const { app } = await bootApp({
@@ -151,9 +168,9 @@ describe("web research in a task", () => {
           const reply = (msg: unknown) => res.end(ndjson([{ message: msg }, { done: true, eval_count: 5 }]));
           if ("subtasks" in props) return (plannerSystems.push(body.messages[0]!.content), reply({ content: JSON.stringify(planWith(tools)) }));
           if ("outcome" in props) return reply({ content: JSON.stringify({ reasoning: "ok", outcome: "completed", summary: "Found it." }) });
-          const tool = body.messages.find((m) => m.role === "tool");
-          if (tool) return (toolResults.push(tool.content), reply({ content: "Done." }));
-          reply({ tool_calls: [{ function: { name: "web_search", arguments: { query: "chunked reading recall" } } }] });
+          const answered = body.messages.filter((m) => m.role === "tool");
+          if (answered.length >= script.length) return (toolResults.push(answered.at(-1)!.content), reply({ content: "Done." }));
+          reply({ tool_calls: [{ function: script[answered.length] }] });
         },
       }),
     });
@@ -185,6 +202,21 @@ describe("web research in a task", () => {
     const done = await waitForTaskState(app, id, "done");
     expect(seen.map((s) => s.url.split("?")[0])).toEqual(["/works"]);
     expect(done.toolCalls).toMatchObject([{ name: "web_search", status: "done" }]); // shown in the run, never pending
+  });
+
+  it("asks again for searches approved with the plan once the run has read a web page, and says what it read", async () => {
+    const { app, id, seen } = await run(true, ["web_search", "web_read"], (base) => [{ name: "web_read", arguments: { url: `${base}/page` } }, SEARCH]);
+    expect((await postJson(app, `/api/tasks/${id}/approve`, { searchesWithoutAsking: true })).status).toBe(204);
+    const readGate: TaskView = await waitForTaskState(app, id, "awaiting_tool_approval");
+    const read = readGate.toolCalls.find((c) => c.status === "pending_approval")!;
+    expect(read.name).toBe("web_read");
+    expect(outsideContentBefore(readGate.toolCalls, read.id)).toBeNull(); // nothing outside read yet
+    await postJson(app, `/api/tool-calls/${read.id}/decision`, { decision: "approve" });
+
+    const searchGate = await waitForPending(app, id, "web_search");
+    expect(seen.map((s) => s.url.split("?")[0])).toEqual(["/page"]); // the search hasn't gone out
+    const outside = outsideContentBefore(searchGate.toolCalls, searchGate.toolCalls.find((c) => c.status === "pending_approval")!.id);
+    expect(outside?.pages).toEqual([expect.stringMatching(/\/page$/)]);
   });
 
   it("refuses to pre-approve searches for a plan that also reads files", async () => {

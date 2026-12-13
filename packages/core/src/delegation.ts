@@ -304,6 +304,51 @@ export const ToolCallRecord = z.strictObject({
 });
 export type ToolCallRecord = z.infer<typeof ToolCallRecord>;
 
+/**
+ * Text other people wrote that a run has taken in before an action: emails, web pages and results, MCP output.
+ * The user's own workspace files don't count. Shown on the Approval Gate so the user can judge whether an action
+ * is what they asked for or something that text asked for. Reading any of it except web search results also turns
+ * plan-approved searches back into asked-for ones (server/src/delegation.ts).
+ */
+export interface OutsideContent {
+  /** Emails opened in full: sender and subject. */
+  readonly emails: readonly { readonly from: string; readonly subject: string }[];
+  readonly mailSearches: number;
+  /** Web pages read (addresses). */
+  readonly pages: readonly string[];
+  readonly webSearches: number;
+  /** MCP tools whose output the run used. */
+  readonly mcpTools: readonly string[];
+}
+
+const OUTSIDE_TOOLS: ReadonlySet<string> = new Set(["gmail_search", "gmail_read", "web_search", "web_read"]);
+export const isOutsideContentTool = (name: string): boolean => OUTSIDE_TOOLS.has(name) || isMcpTool(name);
+
+/** Outside content taken in by finished calls before `beforeId` (every finished call when omitted); null when none. */
+export function outsideContentBefore(calls: readonly ToolCallRecord[], beforeId?: string): OutsideContent | null {
+  const end = beforeId === undefined ? calls.length : calls.findIndex((c) => c.id === beforeId);
+  const done = calls.slice(0, end < 0 ? calls.length : end).filter((c) => c.status === "done" && isOutsideContentTool(c.name));
+  if (done.length === 0) return null;
+  const emails = new Map<string, { from: string; subject: string }>();
+  const pages = new Set<string>();
+  const mcpTools = new Set<string>();
+  let mailSearches = 0;
+  let webSearches = 0;
+  for (const c of done) {
+    if (c.name === "gmail_search") mailSearches++;
+    else if (c.name === "web_search") webSearches++;
+    else if (c.name === "gmail_read") {
+      const m = c.preview.kind === "email_read" ? c.preview.messages[0] : undefined;
+      const id = typeof c.args["id"] === "string" ? c.args["id"] : c.id;
+      emails.set(id, { from: m?.from ?? "unknown sender", subject: m?.subject ?? "(subject not shown)" });
+    } else if (c.name === "web_read") {
+      const url = c.preview.kind === "web" ? c.preview.url : null;
+      pages.add(url ?? (typeof c.args["url"] === "string" ? c.args["url"] : "a web page"));
+    } else mcpTools.add(c.preview.kind === "mcp" ? `${c.preview.server} · ${c.preview.tool}` : c.name);
+  }
+  return { emails: [...emails.values()], mailSearches, pages: [...pages], webSearches, mcpTools: [...mcpTools] };
+}
+
 export const TaskView = z.strictObject({
   task: Task,
   subtasks: z.array(Subtask),

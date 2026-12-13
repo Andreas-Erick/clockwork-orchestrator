@@ -10,6 +10,7 @@ import {
   isAbortError,
   isTerminalTask,
   searchesWithoutAskingBlocker,
+  isOutsideContentTool,
   transitionSubtask,
   transitionTask,
   withRoleInstructions,
@@ -292,6 +293,13 @@ export function createDelegationService(deps: {
   const taskMcpTools = new Map<TaskId, Map<string, McpToolInfo>>();
   /** Tasks whose web searches the user approved together at Plan Review (page reads still ask). */
   const searchesPreApproved = new Set<TaskId>();
+  /**
+   * Once a run has read text other people wrote (a web page, an email, MCP output), that text could steer what it
+   * searches for next, so searches approved with the plan go back to asking. Web search results alone don't count.
+   */
+  const tookInOutsideContent = (taskId: TaskId, toolName: string) => {
+    if (toolName !== "web_search" && isOutsideContentTool(toolName)) searchesPreApproved.delete(taskId);
+  };
   const tracer = deps.tracer ?? noopTracer;
   /** The OTel span of each task's running phase; step and inference spans hang off it. */
   const phaseSpans = new Map<TaskId, Span>();
@@ -567,6 +575,7 @@ export function createDelegationService(deps: {
     try {
       const output = await callMcpTool(server, mcpTool.name, effectiveArgs, signal);
       tasks.updateToolCall(record.id, { status: "done", output: truncate(output) });
+      tookInOutsideContent(task.id, call.name);
       emit(task.id);
       return { text: truncate(output), sub, task };
     } catch (err) {
@@ -732,6 +741,7 @@ export function createDelegationService(deps: {
     try {
       const output = await tool.run(effectiveData as never, ctx);
       tasks.updateToolCall(record.id, { status: "done", output: truncate(output) });
+      tookInOutsideContent(task.id, tool.name);
       emit(task.id);
       const editNote = editedByUser ? " (with inline edits applied by the user)" : "";
       return { text: `${truncate(output)}${editNote}`, sub, task };

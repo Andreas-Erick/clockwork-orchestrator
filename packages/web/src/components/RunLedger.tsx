@@ -7,8 +7,10 @@ import {
   assessPlanRisk,
   searchesWithoutAskingBlocker,
   isTerminalTask,
+  outsideContentBefore,
   type AcceptanceCheck,
   type DecideToolCallBody,
+  type OutsideContent,
   type Plan,
   type TaskState,
   type TaskView,
@@ -19,6 +21,7 @@ import { useArmed, useNow } from "../lib/hooks.ts";
 import { modKey } from "../lib/format.ts";
 import { draftEditProblem, labelEditProblem, recipientsOf, splitList, webEditProblem } from "../lib/gate-edit.ts";
 import { gateShortcut } from "../lib/gate-keys.ts";
+import { outsideSummary } from "../lib/outside-view.ts";
 import { STEP_VIEW, confidenceLabel, dependencyNote, rolesSummary } from "../lib/gear-train.ts";
 
 function taskLabel(state: TaskState): string {
@@ -253,7 +256,35 @@ const EDIT_PARSE_ERROR = "That change couldn't be used. Your text is still here;
 const listOf = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 const RULE_PLACEHOLDER = "Optional: remember this as a rule for future tasks";
 
-export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError: (m: string) => void }) {
+function OutsideNote({ content }: { readonly content: OutsideContent }) {
+  const { headline, items } = outsideSummary(content);
+  return (
+    <div className="gate__outside" role="note">
+      <p>⚠ {headline}</p>
+      {items.length ? (
+        <details>
+          <summary>What it read</summary>
+          <ul>
+            {items.map((item, i) => (
+              <li key={i}>{item}</li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
+    </div>
+  );
+}
+
+export function ApprovalGate({
+  call,
+  onError,
+  outside = null,
+}: {
+  call: ToolCallRecord;
+  onError: (m: string) => void;
+  /** Text other people wrote that the run read before this action (emails, pages, MCP output). */
+  outside?: OutsideContent | null;
+}) {
   const [pending, setPending] = useState(false);
   const [mode, setMode] = useState<"review" | "edit" | "deny">("review");
   const [reason, setReason] = useState("");
@@ -394,6 +425,7 @@ export function ApprovalGate({ call, onError }: { call: ToolCallRecord; onError:
         ⚑ {title}
       </h3>
       <p className="ledger__hint">Press A to approve, D to deny, E to edit — after clicking here.</p>
+      {outside ? <OutsideNote content={outside} /> : null}
       {p.kind === "write" ? (
         <>
           <p className="gate__path">
@@ -897,7 +929,7 @@ export function RunLedger({
       ) : null}
 
       {pendingCalls.map((c) => (
-        <ApprovalGate key={c.id} call={c} onError={setError} />
+        <ApprovalGate key={c.id} call={c} onError={setError} outside={outsideContentBefore(toolCalls, c.id)} />
       ))}
 
       {task.state === "done" && task.summary ? (

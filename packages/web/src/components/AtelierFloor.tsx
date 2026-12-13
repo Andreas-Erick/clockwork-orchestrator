@@ -42,6 +42,7 @@ import type {
   TaskView,
   Workspace,
 } from "@co/core";
+import { outsideContentBefore } from "@co/core";
 import {
   deriveAtelierScene,
   type AgentDescriptor,
@@ -1932,7 +1933,11 @@ export default function AtelierFloor({
 
           {pendingGateCall ? (
             <div className="atelier__gate-embed">
-              <ApprovalGate call={pendingGateCall} onError={setGateError} />
+              <ApprovalGate
+                call={pendingGateCall}
+                onError={setGateError}
+                outside={activeTask ? outsideContentBefore(activeTask.toolCalls, pendingGateCall.id) : null}
+              />
             </div>
           ) : null}
 
