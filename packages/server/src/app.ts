@@ -46,6 +46,8 @@ import { buildScheduleRoutes } from "./schedule-routes.ts";
 import { createScheduleService, type ScheduleService } from "./schedules.ts";
 import { createResearchService } from "./research.ts";
 import { buildResearchRoutes } from "./research-routes.ts";
+import { createEditsService } from "./edits.ts";
+import { buildEditsRoutes } from "./edits-routes.ts";
 import { createTracer, type Tracer } from "./telemetry.ts";
 
 export interface App {
@@ -197,6 +199,7 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
     ...buildWebRoutes(webSettings, web),
     ...buildScheduleRoutes({ schedules: scheduleStore, service: schedules, tasks, engines }),
     ...buildResearchRoutes({ research, tasks }),
+    ...buildEditsRoutes(createEditsService({ engines, scheduler, log: log.child({ domain: "edits" }) })),
   ];
 
   let boundPort = config.port;

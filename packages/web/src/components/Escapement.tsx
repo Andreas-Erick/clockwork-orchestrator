@@ -29,6 +29,7 @@ interface Props {
   readonly onOpenBench: () => void;
   readonly onOpenWriting: () => void;
   readonly onOpenResearch: () => void;
+  readonly onOpenEditor: () => void;
   readonly onOpenWorkspaces: () => void;
   readonly onOpenConnections: () => void;
   /** Opens the latest task (or Delegate mode when there is none). */
@@ -59,6 +60,7 @@ export function Escapement({
   onOpenBench,
   onOpenWriting,
   onOpenResearch,
+  onOpenEditor,
   onOpenWorkspaces,
   onOpenConnections,
   onOpenTasks,
@@ -268,6 +270,16 @@ export function Escapement({
       >
         <span aria-hidden="true">❧</span>
         <span className="escapement__hide-narrow">Research</span>
+      </button>
+      <button
+        type="button"
+        className="btn btn--quiet"
+        onClick={onOpenEditor}
+        title="Paste or open a text and get suggested edits you accept or reject one by one"
+        aria-label="Edit with suggestions"
+      >
+        <span aria-hidden="true">¶</span>
+        <span className="escapement__hide-narrow">Edit</span>
       </button>
       <button
         type="button"

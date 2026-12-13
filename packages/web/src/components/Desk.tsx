@@ -33,6 +33,7 @@ import { IntelRadarSheet } from "./IntelRadarSheet.tsx";
 import { IntelligenceLabSheet } from "./IntelligenceLabSheet.tsx";
 import { ScheduleSheet } from "./ScheduleSheet.tsx";
 import { ResearchSheet } from "./ResearchSheet.tsx";
+import { EditorSheet } from "./EditorSheet.tsx";
 import { RegulatorBenchSheet } from "./RegulatorBenchSheet.tsx";
 import { WritingBenchSheet } from "./WritingBenchSheet.tsx";
 import { RunLedger } from "./RunLedger.tsx";
@@ -57,7 +58,8 @@ type Overlay =
   | { kind: "connections"; focus: ConnectionFocus }
   | { kind: "intel" }
   | { kind: "schedules"; goal: string }
-  | { kind: "research" };
+  | { kind: "research" }
+  | { kind: "editor" };
 
 interface Toast {
   readonly id: number;
@@ -589,6 +591,7 @@ export function Desk() {
         keywords: "pull install get new model ollama catalog",
         run: () => openCatalog(),
       },
+      { id: "editor", group: "Actions", title: "Edit with suggestions…", keywords: "edit proofread grammar rewrite improve suggestions track changes essay paper email", run: () => setOverlay({ kind: "editor" }) },
       { id: "research", group: "Actions", title: "Research report…", keywords: "research report sources citations papers literature review web search ieee", run: () => setOverlay({ kind: "research" }) },
       { id: "schedules", group: "Actions", title: "Scheduled tasks…", keywords: "schedule repeat daily morning every weekday recurring automatic timer", run: () => setOverlay({ kind: "schedules", goal: "" }) },
       { id: "workspaces", group: "Actions", title: "Project folders…", keywords: "folders workspaces delegate rag instincts rules mcp tools", run: () => setOverlay({ kind: "workspaces" }) },
@@ -660,6 +663,7 @@ export function Desk() {
         onOpenBench={() => setOverlay({ kind: "bench" })}
         onOpenWriting={() => setOverlay({ kind: "writing" })}
         onOpenResearch={() => setOverlay({ kind: "research" })}
+        onOpenEditor={() => setOverlay({ kind: "editor" })}
         onOpenWorkspaces={() => setOverlay({ kind: "workspaces" })}
         onOpenConnections={() => setOverlay({ kind: "connections", focus: null })}
         onOpenTasks={openTasks}
@@ -857,6 +861,8 @@ export function Desk() {
           />
         }
       />
+
+      <EditorSheet open={overlay.kind === "editor"} selection={selection ? { provider: selection.provider, model: selection.model } : null} onClose={close} />
 
       <ResearchSheet
         open={overlay.kind === "research"}

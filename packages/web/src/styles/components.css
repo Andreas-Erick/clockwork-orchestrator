@@ -1175,3 +1175,16 @@ dialog.drawer[open] { animation: slide-in var(--t-space) var(--ease-out); }
 .gate__outside p { margin: 0; }
 .gate__outside summary { cursor: pointer; margin-block-start: var(--s-1); color: var(--ink-2); }
 .gate__outside ul { margin: var(--s-1) 0 0; padding-inline-start: var(--s-5); max-block-size: 140px; overflow: auto; }
+
+/* ---------- Edit with suggestions ---------- */
+.editor__review { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg-well); border-radius: var(--r-sm); padding: var(--s-3); max-block-size: 58vh; overflow: auto; line-height: 1.7; font-size: var(--fs-body, 15px); }
+.editor__edit { border-radius: 4px; }
+.editor__edit[data-status="pending"] { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.editor__edit del { color: var(--danger); text-decoration-thickness: 1.5px; }
+.editor__edit ins { color: var(--ok); text-decoration: none; background: color-mix(in srgb, var(--ok) 12%, transparent); border-radius: 3px; }
+.editor__edit[data-status="accepted"] ins { background: transparent; color: inherit; border-block-end: 1px dotted var(--ok); }
+.editor__actions { display: inline-flex; gap: 2px; margin-inline: 4px; vertical-align: middle; }
+.editor__actions button, .editor__undo { border: 1px solid var(--hairline-strong); background: var(--bg-surface); color: var(--ink-1); border-radius: 4px; min-inline-size: 28px; min-block-size: 28px; padding: 0 4px; cursor: pointer; font-size: 13px; line-height: 1; }
+.editor__actions button:first-child:hover { border-color: var(--ok); color: var(--ok); }
+.editor__actions button:last-child:hover { border-color: var(--danger); color: var(--danger); }
+.editor__undo { margin-inline-start: 4px; color: var(--ink-2); min-inline-size: 24px; min-block-size: 24px; vertical-align: middle; }

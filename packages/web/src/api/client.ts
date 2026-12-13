@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { errorMessageOf } from "../lib/api-error.ts";
 import {
+  SuggestEditsEvent,
+  type SuggestEditsBody,
   ResearchGathered,
   ResearchPlan,
   ResearchReportEvent,
@@ -399,6 +401,11 @@ async function postSse<S extends z.ZodType>(
     if (signal.aborted) return;
     throw new ApiError("offline", droppedMessage, 0);
   }
+}
+
+/** Streams suggested edits for a text, part by part. */
+export function streamSuggestedEdits(body: SuggestEditsBody, onEvent: (event: SuggestEditsEvent) => void, signal: AbortSignal): Promise<void> {
+  return postSse("/api/edits/suggest", body, SuggestEditsEvent, onEvent, signal, "The connection to the server dropped while suggesting edits.");
 }
 
 /** Writes a research report from the approved sources, streaming it as it's written. */
