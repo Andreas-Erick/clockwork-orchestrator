@@ -5,7 +5,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { assessPlanRisk } from "@co/core";
 import { startFakeServer } from "../../providers/test/fake-server.ts";
-import { CREDENTIALS_FILE, EXPIRED_MESSAGE, GMAIL_SCOPE, buildDraftMime, createGmailService, htmlToText, type GmailService } from "../src/gmail.ts";
+import { CREDENTIALS_FILE, ACCESS_DENIED_MESSAGE, EXPIRED_MESSAGE, GMAIL_SCOPE, buildDraftMime, createGmailService, htmlToText, type GmailService } from "../src/gmail.ts";
 import { UNTRUSTED_EMAIL_NOTE, gmailDraft, gmailLabel, gmailRead, gmailSearch } from "../src/gmail-tools.ts";
 import { createLogger } from "../src/log.ts";
 import { dpapiSecretStore, plainSecretStore } from "../src/secret-store.ts";
@@ -195,7 +195,7 @@ describe("Gmail sign-in", () => {
     onCleanup(() => gmail.dispose());
     const { authUrl } = await gmail.beginConnect(CLIENT);
     await finishSignIn(g, authUrl, { error: "access_denied" });
-    expect(gmail.status()).toEqual({ state: "disconnected", email: null, error: "The Google sign-in was cancelled." });
+    expect(gmail.status()).toEqual({ state: "disconnected", email: null, error: ACCESS_DENIED_MESSAGE });
     expect(() => gmail.client()).toThrow(/isn't connected/);
   });
 

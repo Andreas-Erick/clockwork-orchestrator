@@ -10,7 +10,7 @@ const hint = { margin: 0, color: "var(--ink-2)", fontSize: "var(--fs-small)" } a
 /** Google's own setup pages for a personal Gmail key (Google Auth Platform). */
 const GOOGLE_STEPS = [
   { href: "https://console.cloud.google.com/apis/library/gmail.googleapis.com", label: "Turn on Gmail access", detail: "Sign in to Google, create a project if asked, then choose Enable." },
-  { href: "https://console.cloud.google.com/auth/audience", label: "Add yourself as a tester", detail: "Choose External, then add your own Gmail address under test users." },
+  { href: "https://console.cloud.google.com/auth/audience", label: "Add yourself as a tester", detail: "If Google asks, choose Get started and fill in an app name and your email, with the audience External. Then under Test users choose Add users and add the exact Gmail address you'll connect. Without this, Google shows Error 403: access_denied." },
   { href: "https://console.cloud.google.com/auth/clients/create", label: "Create your key", detail: "Pick the type Desktop app, then copy its two values (the ID ends in apps.googleusercontent.com) into the boxes below." },
 ] as const;
 

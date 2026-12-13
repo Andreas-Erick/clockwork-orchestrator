@@ -16,6 +16,10 @@ import { defaultSecretStore, type SecretStore } from "./secret-store.ts";
  * client. gmail.modify is the narrowest scope that covers reading, labelling and creating drafts. It would also
  * allow sending, but no code path here sends or deletes mail.
  */
+/** Google's access_denied covers both "you chose Cancel" and "this account isn't a test user of your key". */
+export const ACCESS_DENIED_MESSAGE =
+  "Google said access denied. Either the sign-in was cancelled, or the Gmail address you signed in with isn't a test user of your key: add it under Audience → Test users in Google Cloud, then connect again.";
+
 export const GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.modify";
 export const CREDENTIALS_FILE = "gmail-oauth.json";
 const CONNECT_WINDOW_MS = 5 * 60_000;
@@ -534,7 +538,9 @@ export async function createGmailService(opts: {
     p.handling = true;
     const code = url.searchParams.get("code");
     if (!code) {
-      lastError = url.searchParams.get("error") === "access_denied" ? "The Google sign-in was cancelled." : "Google didn't finish the sign-in.";
+      const googleError = url.searchParams.get("error");
+      lastError = googleError === "access_denied" ? ACCESS_DENIED_MESSAGE : "Google didn't finish the sign-in.";
+      log.warn("gmail_connect_failed", { reason: googleError ?? "no_code" });
       return reply(200, "Gmail wasn't connected", lastError, closePending);
     }
     try {
