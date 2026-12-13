@@ -16,7 +16,7 @@ const EDITS_SCHEMA = (() => {
 
 export const EDITOR_SYSTEM = [
   "You are a careful editor. Suggest specific edits to the user's text that carry out their instruction.",
-  "Each edit replaces one short span: `find` is copied EXACTLY from the text (a phrase or one sentence, never a whole paragraph), `replace` is the new wording, and `reason` says in a few plain words why.",
+  "Make one edit per problem, covering the fewest words that fix it (usually 1 to 6): `find` is copied EXACTLY from the text, `replace` is the new wording, and `reason` names that specific problem in a few plain words (for example 'spelling: tomorrow' or 'subject-verb agreement').",
   "Keep the author's meaning, facts, citations like [1] and their voice. Change only what the instruction asks for. Don't suggest edits that change nothing.",
   "If the text needs no changes, return an empty list.",
 ].join(" ");

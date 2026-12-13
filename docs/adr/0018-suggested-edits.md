@@ -25,6 +25,11 @@ change facts or citations.
 - `locateEdits` places each edit by its exact text (or the same words
   with different whitespace) and drops any that aren't found, change
   nothing, or overlap a kept edit. The UI says how many were dropped.
+- Small models often return a whole sentence or paragraph as one edit
+  (qwen3:8b did, even when told not to). `splitEdit` runs a word-level
+  LCS diff on each placed edit and splits it into the changed runs, so
+  the review is word by word whatever the model returns. Applying all
+  the pieces gives exactly the model's text.
 - The editor (`EditorSheet.tsx`, header button Edit) shows each
   suggestion inline: the old text struck through, the new text
   highlighted, the reason on hover, and Accept, Reject and Undo

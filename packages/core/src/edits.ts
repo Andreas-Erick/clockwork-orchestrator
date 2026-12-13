@@ -107,7 +107,63 @@ export function locateEdits(chunk: string, offset: number, proposals: ProposedEd
     kept.push({ id: `${idPrefix}-${i}`, start: at.start + offset, end: at.end + offset, original, replace: p.replace, reason: p.reason });
     cursor = at.end;
   }
-  return { edits: kept.sort((a, b) => a.start - b.start), dropped };
+  return { edits: kept.flatMap(splitEdit).sort((a, b) => a.start - b.start), dropped };
+}
+
+/** Spans of at most this many tokens are split by a word diff; longer ones are kept whole. */
+const MAX_SPLIT_TOKENS = 600;
+/** Unchanged runs shorter than this many tokens are merged into the edits around them, so "a b" → "c d" stays one edit. */
+const MIN_GAP_TOKENS = 3;
+
+const tokens = (s: string) => s.match(/\s+|[^\s]+/g) ?? [];
+
+/**
+ * Splits one edit into the smallest changed runs of words (a word-level LCS diff), each keeping the edit's reason.
+ * Models often return a whole sentence or paragraph as one edit; reviewing word by word is what the user wants.
+ */
+export function splitEdit(e: SuggestedEdit): SuggestedEdit[] {
+  const a = tokens(e.original);
+  const b = tokens(e.replace);
+  if (a.length > MAX_SPLIT_TOKENS || b.length > MAX_SPLIT_TOKENS || a.length + b.length <= 2) return [e];
+  // lcs[i][j]: length of the longest common subsequence of a[i..] and b[j..].
+  const lcs = Array.from({ length: a.length + 1 }, () => new Uint16Array(b.length + 1));
+  for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--) lcs[i]![j] = a[i] === b[j] ? lcs[i + 1]![j + 1]! + 1 : Math.max(lcs[i + 1]![j]!, lcs[i]![j + 1]!);
+  // Walk the table into hunks: [aStart, aEnd, bStart, bEnd] in tokens.
+  const hunks: [number, number, number, number][] = [];
+  let i = 0;
+  let j = 0;
+  let open: [number, number, number, number] | null = null;
+  let lastEnd: [number, number] | null = null;
+  while (i < a.length || j < b.length) {
+    if (i < a.length && j < b.length && a[i] === b[j]) {
+      if (open) (hunks.push(open), (lastEnd = [open[1], open[3]]), (open = null));
+      i++;
+      j++;
+      continue;
+    }
+    if (!open) {
+      const prev = hunks.at(-1);
+      // Reopen the previous hunk when only a few unchanged tokens separate them.
+      if (prev && lastEnd && i - prev[1] < MIN_GAP_TOKENS && j - prev[3] < MIN_GAP_TOKENS) open = hunks.pop()!;
+      else open = [i, i, j, j];
+    }
+    if (j < b.length && (i >= a.length || lcs[i]![j + 1]! >= lcs[i + 1]![j]!)) j++;
+    else i++;
+    open[1] = i;
+    open[3] = j;
+  }
+  if (open) hunks.push(open);
+  if (hunks.length === 0) return [e];
+  const offsetOf = (toks: string[], n: number) => toks.slice(0, n).join("").length;
+  return hunks.map(([as, ae0, bs, be0], k) => {
+    let ae = ae0;
+    let be = be0;
+    // "are not " → "isn't " shows as "are not" → "isn't": trailing whitespace both sides share stays outside.
+    while (ae > as && be > bs && a[ae - 1] === b[be - 1] && /^\s+$/.test(a[ae - 1]!)) (ae--, be--);
+    const start = e.start + offsetOf(a, as);
+    const original = a.slice(as, ae).join("");
+    return { id: hunks.length === 1 ? e.id : `${e.id}.${k}`, start, end: start + original.length, original, replace: b.slice(bs, be).join(""), reason: e.reason };
+  });
 }
 
 /** The text with the accepted edits applied. Edits must not overlap (locateEdits guarantees it). */
