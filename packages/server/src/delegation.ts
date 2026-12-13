@@ -32,6 +32,8 @@ import {
   type ToolSpec,
   type UsageStats,
   type Workspace,
+  dateContext,
+  gmailDayRanges,
 } from "@co/core";
 import type { EnginesService } from "./engines.ts";
 import type { GmailService } from "./gmail.ts";
@@ -143,8 +145,8 @@ export function buildPlannerSystem(opts: {
   return withRoleInstructions(system, "planner", opts.override);
 }
 
-export function buildPlannerUser(goal: string, scoutMap: string, priorContext?: string): string {
-  return [`Task: ${goal}`, priorContext ? `Context from earlier attempt:\n${priorContext}` : "", `Workspace map:\n${scoutMap}`].filter(Boolean).join("\n\n");
+export function buildPlannerUser(goal: string, scoutMap: string, priorContext?: string, today?: string): string {
+  return [`Task: ${goal}`, today ?? "", priorContext ? `Context from earlier attempt:\n${priorContext}` : "", `Workspace map:\n${scoutMap}`].filter(Boolean).join("\n\n");
 }
 
 /**
@@ -173,9 +175,12 @@ export function buildWorkerUser(opts: {
   allowedTools: readonly string[];
   instincts: readonly string[];
   feedback: string | null;
+  /** Today's date (and Gmail ranges for mail steps), so "yesterday" means the real yesterday. */
+  today?: string;
 }): string {
   return [
     `Overall task (context only): ${opts.taskGoal}`,
+    opts.today ?? "",
     opts.earlier.length ? `Earlier steps:\n${opts.earlier.join("\n")}` : "",
     opts.instincts.length ? `Workspace instincts:\n${opts.instincts.map((i) => `- ${i}`).join("\n")}` : "",
     `Your step (${opts.stepNumber} of ${opts.totalSteps}): ${opts.stepGoal}`,
@@ -187,6 +192,11 @@ export function buildWorkerUser(opts: {
 }
 
 export const REPORT_SYSTEM = 'Report the result of a finished step as JSON. Put your reasoning first. outcome is "blocked" only if the step could not be done.';
+
+/** The date line for a step, with exact Gmail ranges when the step can search mail. */
+export function todayFor(tools: readonly string[], now: Date = new Date()): string {
+  return tools.includes("gmail_search") ? `${dateContext(now)} ${gmailDayRanges(now)}` : dateContext(now);
+}
 
 export function buildReportSystem(override?: ProfileOverride | null): string {
   return withRoleInstructions(REPORT_SYSTEM, "report", override);
@@ -414,7 +424,7 @@ export function createDelegationService(deps: {
       instincts: instincts.map((i) => i.rule),
       override: deps.profiles?.getOverride(planner.model) ?? null,
     });
-    const user = buildPlannerUser(task.goal, scoutMap, priorContext);
+    const user = buildPlannerUser(task.goal, scoutMap, priorContext, dateContext(new Date()));
     task = setStage(task, "Planning · drafting steps");
 
     let lastError = "";
@@ -866,6 +876,7 @@ export function createDelegationService(deps: {
             allowedTools: sub.tools,
             instincts,
             feedback,
+            today: todayFor(sub.tools),
           }),
         },
       ];

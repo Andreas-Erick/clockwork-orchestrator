@@ -1,6 +1,7 @@
 import {
   AppError,
   MAX_PAGES_TO_READ,
+  dateContext,
   MAX_RESEARCH_STEPS,
   ResearchPlan,
   type ChatMessage,
@@ -150,6 +151,7 @@ export function createResearchService(deps: {
           ? "For each, give a short web search query (keywords, not a sentence) and a source: 'scholar' for papers, 'arxiv' for preprints, 'wikipedia' for background, 'web' for news or products. Use null as the query when the user's own files are enough."
           : "Set every query to null and every source to 'scholar': this research uses only the user's own files.",
         "Put no private details (names, emails, file contents) in a query: queries leave the computer.",
+        dateContext(new Date()),
       ].join(" ");
       const raw = await generate(body, [{ role: "system", content: system }, { role: "user", content: body.question }], { format: PLAN_SCHEMA, maxTokens: 1_200, timeoutMs: PLAN_TIMEOUT_MS }, signal);
       let json: unknown;
@@ -259,7 +261,7 @@ export function createResearchService(deps: {
 
       const steps = body.steps.map((s, i) => `${i + 1}. ${s.question}`).join("\n");
       const messages: ChatMessage[] = [
-        { role: "system", content: `${REPORT_STRUCTURE}\n\n${academicDirective(sources)}` },
+        { role: "system", content: `${REPORT_STRUCTURE} ${dateContext(new Date())}\n\n${academicDirective(sources)}` },
         { role: "user", content: `${passagesBlock}\n\nResearch question: ${body.question}\n\nSub-questions:\n${steps}` },
       ];
       emit({ type: "stage", label: "Writing the report…" });

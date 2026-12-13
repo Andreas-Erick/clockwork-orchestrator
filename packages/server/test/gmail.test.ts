@@ -406,6 +406,9 @@ describe("Gmail in chat", () => {
     const events = await ask();
     const first = requests[0]!;
     expect(first.messages[0]!.content).toContain("connected their Gmail mailbox (me@example.com)");
+    // The model is told the real date and the exact range for "yesterday", instead of guessing from its training.
+    expect(first.messages[0]!.content).toMatch(/Today is \w+day, \d{1,2} \w+ \d{4}/);
+    expect(first.messages[0]!.content).toMatch(/yesterday is `after:\d+ before:\d+`/);
     expect(first.tools?.map((t) => t.function.name).sort()).toEqual(["gmail_read", "gmail_search"]);
     // The email's text reaches the model as data, with the untrusted-content note.
     const toolTexts = requests.at(-1)!.messages.filter((m) => m.role === "tool").map((m) => m.content);

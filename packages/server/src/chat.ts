@@ -14,6 +14,7 @@ import {
   type CognitiveEffort,
   type ConversationId,
   type IntelligenceReceipt,
+  dateContext,
   type MailLookup,
   type PalCallSummary,
   type SendMessageBody,
@@ -141,6 +142,8 @@ export function createChatService(deps: {
   isSensitiveWorkspace?: (workspaceId: string) => boolean;
   /** The connected mailbox: chat may search it and read emails (read-only). */
   gmail?: GmailService;
+  /** The clock for the date line in prompts; tests fix it. */
+  now?: () => Date;
 }): ChatService {
   return {
     async send(conversationId, body, emit, clientSignal) {
@@ -352,8 +355,9 @@ export function createChatService(deps: {
             const chatTools = [...(palActive ? PAL_TOOLS : []), ...(mailActive ? mailChatToolSpecs() : [])];
             const toolsActive = chatTools.length > 0;
             const maxToolRounds = mailActive ? MAX_MAIL_ROUNDS : MAX_PAL_ROUNDS;
-            const sysParts = [SYSTEM_PROMPT];
-            const mailNote = mailDirective(mail);
+            const today = (deps.now ?? (() => new Date()))();
+            const sysParts = [SYSTEM_PROMPT, dateContext(today)];
+            const mailNote = mailDirective(mail, today);
             if (mailNote) sysParts.push(mailNote);
             if (academic) sysParts.push(academicDirective(academic.sources));
             if (effortDecision.applyConciseCot) sysParts.push(CONCISE_COT_DIRECTIVE);
