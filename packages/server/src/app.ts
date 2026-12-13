@@ -44,6 +44,8 @@ import { openTaskStore } from "./task-store.ts";
 import { openScheduleStore } from "./schedule-store.ts";
 import { buildScheduleRoutes } from "./schedule-routes.ts";
 import { createScheduleService, type ScheduleService } from "./schedules.ts";
+import { createResearchService } from "./research.ts";
+import { buildResearchRoutes } from "./research-routes.ts";
 import { createTracer, type Tracer } from "./telemetry.ts";
 
 export interface App {
@@ -180,6 +182,7 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
   });
   const golden = createGoldenService({ db: store.database, engines, scheduler, profiles, regulator, log: log.child({ domain: "golden" }) });
   const horologist = createHorologist({ golden, engines, scheduler, profiles, log: log.child({ domain: "horologist" }) });
+  const research = createResearchService({ engines, scheduler, rag, web, tasks, log: log.child({ domain: "research" }) });
   const writing = createWritingBench({ db: store.database, engines, scheduler, log: log.child({ domain: "writing" }) });
   const routes = [
     ...buildRoutes({ store, engines, chat, config, version: VERSION }),
@@ -193,6 +196,7 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
     ...buildWritingRoutes(writing),
     ...buildWebRoutes(webSettings, web),
     ...buildScheduleRoutes({ schedules: scheduleStore, service: schedules, tasks, engines }),
+    ...buildResearchRoutes({ research, tasks }),
   ];
 
   let boundPort = config.port;

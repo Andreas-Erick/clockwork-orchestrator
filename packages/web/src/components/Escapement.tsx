@@ -28,6 +28,7 @@ interface Props {
   readonly onOpenIntel: () => void;
   readonly onOpenBench: () => void;
   readonly onOpenWriting: () => void;
+  readonly onOpenResearch: () => void;
   readonly onOpenWorkspaces: () => void;
   readonly onOpenConnections: () => void;
   /** Opens the latest task (or Delegate mode when there is none). */
@@ -57,6 +58,7 @@ export function Escapement({
   onOpenIntel,
   onOpenBench,
   onOpenWriting,
+  onOpenResearch,
   onOpenWorkspaces,
   onOpenConnections,
   onOpenTasks,
@@ -256,6 +258,16 @@ export function Escapement({
       >
         <span aria-hidden="true">◷</span>
         <span className="escapement__hide-narrow">Bench</span>
+      </button>
+      <button
+        type="button"
+        className="btn btn--quiet"
+        onClick={onOpenResearch}
+        title="A cited report from your folder and, if you choose, the web. You approve each search first."
+        aria-label="Research report"
+      >
+        <span aria-hidden="true">❧</span>
+        <span className="escapement__hide-narrow">Research</span>
       </button>
       <button
         type="button"

@@ -21,7 +21,14 @@ export interface AcademicSource {
   readonly title: string | null;
   /** Pages of this source the model was shown (empty when the source has no pages, or they aren't known). */
   readonly pages: readonly number[];
-  readonly kind: "pdf" | "file" | "attachment";
+  readonly kind: "pdf" | "file" | "attachment" | "web";
+}
+
+/** A web source for a research report (ADR-0017): a page read in full, or a search result's abstract. */
+export interface WebSourceText {
+  readonly title: string;
+  readonly url: string;
+  readonly text: string;
 }
 
 const PAGE_FRAGMENT = /#page=(\d+)$/;
@@ -37,7 +44,11 @@ export function pagesInText(text: string): number[] {
  * Numbers the documents behind the retrieved passages (in order of first appearance) and, after them, an attached
  * document. Each passage is relabelled with the citation the model should use for it.
  */
-export function numberSources(passages: readonly RetrievedPassage[], attachment?: { name: string; content: string; pagesKnown: boolean }): { sources: AcademicSource[]; passagesBlock: string } {
+export function numberSources(
+  passages: readonly RetrievedPassage[],
+  attachment?: { name: string; content: string; pagesKnown: boolean },
+  web: readonly WebSourceText[] = [],
+): { sources: AcademicSource[]; passagesBlock: string } {
   const byKey = new Map<string, { n: number; title: string | null; pages: Set<number>; kind: AcademicSource["kind"] }>();
   const labelled: string[] = [];
   for (const p of passages) {
@@ -56,6 +67,11 @@ export function numberSources(passages: readonly RetrievedPassage[], attachment?
   const sources: AcademicSource[] = [...byKey.entries()].map(([key, e]) => ({ n: e.n, key, title: e.title, pages: [...e.pages].sort((a, b) => a - b), kind: e.kind }));
   if (attachment) {
     sources.push({ n: sources.length + 1, key: attachment.name, title: null, pages: attachment.pagesKnown ? pagesInText(attachment.content) : [], kind: "attachment" });
+  }
+  for (const w of web) {
+    const n = sources.length + 1;
+    sources.push({ n, key: w.url, title: w.title || null, pages: [], kind: "web" });
+    labelled.push(`<source_passage source="${n}" cite="[${n}]">\n${neutralizeTags(w.text)}\n</source_passage>`);
   }
   return { sources, passagesBlock: labelled.length ? `${UNTRUSTED_CONTEXT_NOTE}${labelled.join("\n\n")}` : "" };
 }

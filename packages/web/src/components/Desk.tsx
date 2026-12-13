@@ -32,6 +32,7 @@ import { Home } from "./Home.tsx";
 import { IntelRadarSheet } from "./IntelRadarSheet.tsx";
 import { IntelligenceLabSheet } from "./IntelligenceLabSheet.tsx";
 import { ScheduleSheet } from "./ScheduleSheet.tsx";
+import { ResearchSheet } from "./ResearchSheet.tsx";
 import { RegulatorBenchSheet } from "./RegulatorBenchSheet.tsx";
 import { WritingBenchSheet } from "./WritingBenchSheet.tsx";
 import { RunLedger } from "./RunLedger.tsx";
@@ -55,7 +56,8 @@ type Overlay =
   | { kind: "writing" }
   | { kind: "connections"; focus: ConnectionFocus }
   | { kind: "intel" }
-  | { kind: "schedules"; goal: string };
+  | { kind: "schedules"; goal: string }
+  | { kind: "research" };
 
 interface Toast {
   readonly id: number;
@@ -587,6 +589,7 @@ export function Desk() {
         keywords: "pull install get new model ollama catalog",
         run: () => openCatalog(),
       },
+      { id: "research", group: "Actions", title: "Research report…", keywords: "research report sources citations papers literature review web search ieee", run: () => setOverlay({ kind: "research" }) },
       { id: "schedules", group: "Actions", title: "Scheduled tasks…", keywords: "schedule repeat daily morning every weekday recurring automatic timer", run: () => setOverlay({ kind: "schedules", goal: "" }) },
       { id: "workspaces", group: "Actions", title: "Project folders…", keywords: "folders workspaces delegate rag instincts rules mcp tools", run: () => setOverlay({ kind: "workspaces" }) },
       { id: "connect-gmail", group: "Actions", title: gmailConnected ? "Gmail connection…" : "Connect Gmail…", keywords: "gmail email inbox mail google connect account", run: () => setOverlay({ kind: "connections", focus: "gmail" }) },
@@ -656,6 +659,7 @@ export function Desk() {
         onOpenIntel={() => setOverlay({ kind: "intel" })}
         onOpenBench={() => setOverlay({ kind: "bench" })}
         onOpenWriting={() => setOverlay({ kind: "writing" })}
+        onOpenResearch={() => setOverlay({ kind: "research" })}
         onOpenWorkspaces={() => setOverlay({ kind: "workspaces" })}
         onOpenConnections={() => setOverlay({ kind: "connections", focus: null })}
         onOpenTasks={openTasks}
@@ -852,6 +856,14 @@ export function Desk() {
             onChange={setPrefs}
           />
         }
+      />
+
+      <ResearchSheet
+        open={overlay.kind === "research"}
+        workspaces={workspaces}
+        workspaceId={workspaceId}
+        selection={selection ? { provider: selection.provider, model: selection.model } : null}
+        onClose={close}
       />
 
       <ScheduleSheet

@@ -1,0 +1,387 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  MAX_PAGES_TO_READ,
+  MAX_RESEARCH_STEPS,
+  type ProviderId,
+  type ReportSource,
+  type ResearchGathered,
+  type ResearchReportEvent,
+  type ResearchSearchSource,
+  type ResearchStep,
+  type Workspace,
+} from "@co/core";
+import { ApiError, api, streamResearchReport } from "../api/client.ts";
+import { useModalDialog } from "../lib/hooks.ts";
+import { Markdown } from "../lib/markdown.tsx";
+import { SOURCE_KIND_LABEL, defaultPicks, pagesToRead, reportSources, reportTitle, type SourcePick } from "../lib/research-view.ts";
+
+interface Props {
+  readonly open: boolean;
+  readonly workspaces: readonly Workspace[];
+  readonly workspaceId: string | null;
+  readonly selection: { readonly provider: ProviderId; readonly model: string } | null;
+  readonly onClose: () => void;
+}
+
+type Stage = "ask" | "plan" | "sources" | "report";
+type Done = Extract<ResearchReportEvent, { type: "done" }>;
+
+const hint = { margin: 0, color: "var(--ink-2)", fontSize: "var(--fs-small)" } as const;
+const SOURCES: readonly { id: ResearchSearchSource; label: string }[] = [
+  { id: "scholar", label: "Papers" },
+  { id: "arxiv", label: "Preprints" },
+  { id: "wikipedia", label: "Wikipedia" },
+  { id: "web", label: "Whole web" },
+];
+
+/** Research reports (ADR-0017): question → sub-questions and searches you approve → sources you pick → cited report. */
+export function ResearchSheet({ open, workspaces, workspaceId, selection, onClose }: Props) {
+  const ref = useModalDialog(open, onClose);
+  const [stage, setStage] = useState<Stage>("ask");
+  const [question, setQuestion] = useState("");
+  const [useFolder, setUseFolder] = useState(true);
+  const [useWeb, setUseWeb] = useState(false);
+  const [steps, setSteps] = useState<ResearchStep[]>([]);
+  const [gathered, setGathered] = useState<ResearchGathered | null>(null);
+  const [picks, setPicks] = useState<ReadonlyMap<string, SourcePick>>(new Map());
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [text, setText] = useState("");
+  const [pageNotes, setPageNotes] = useState<string[]>([]);
+  const [done, setDone] = useState<Done | null>(null);
+  const [saved, setSaved] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => () => abortRef.current?.abort(), []);
+  useEffect(() => {
+    if (!open) abortRef.current?.abort();
+  }, [open]);
+
+  const folder = workspaces.find((w) => w.id === workspaceId) ?? null;
+  const folderUsable = folder !== null && !folder.sensitive;
+  const folderForRun = useFolder && folderUsable ? folder : null;
+
+  const run = async (label: string, fn: (signal: AbortSignal) => Promise<void>) => {
+    if (busy) return;
+    const ac = new AbortController();
+    abortRef.current = ac;
+    setBusy(label);
+    setError(null);
+    try {
+      await fn(ac.signal);
+    } catch (err) {
+      if (!ac.signal.aborted) setError(err instanceof ApiError ? err.message : "Something went wrong. Try again.");
+    } finally {
+      if (abortRef.current === ac) abortRef.current = null;
+      setBusy(null);
+    }
+  };
+
+  const plan = () =>
+    run("Breaking the question into parts…", async () => {
+      if (!selection) return;
+      const result = await api.researchPlan({ question, ...selection, web: useWeb, ...(folderForRun ? { workspaceId: folderForRun.id } : {}) });
+      setSteps(result.steps);
+      setStage("plan");
+    });
+
+  const gather = () =>
+    run(useWeb ? "Searching…" : "Searching your folder…", async () => {
+      const result = await api.researchGather({ question, steps, ...(folderForRun ? { workspaceId: folderForRun.id } : {}) });
+      setGathered(result);
+      setPicks(defaultPicks(result.candidates));
+      setStage("sources");
+    });
+
+  const write = () =>
+    run("Writing the report…", async (signal) => {
+      if (!selection || !gathered) return;
+      setText("");
+      setPageNotes([]);
+      setDone(null);
+      setSaved(null);
+      setStage("report");
+      await streamResearchReport(
+        { question, ...selection, steps, passages: gathered.passages, sources: reportSources(gathered.candidates, picks) },
+        (ev) => {
+          if (ev.type === "stage") setBusy(ev.label);
+          else if (ev.type === "text") setText((t) => t + ev.delta);
+          else if (ev.type === "replace") setText(ev.text);
+          else if (ev.type === "page") setPageNotes((n) => [...n, ev.ok ? `Read ${ev.url}` : `Couldn't read ${ev.url} (${ev.detail}); used its abstract instead.`]);
+          else if (ev.type === "done") (setText(ev.report), setDone(ev));
+          else if (ev.type === "error") setError(ev.message);
+        },
+        signal,
+      );
+    });
+
+  const save = () =>
+    run("Saving…", async () => {
+      if (!folder || !done) return;
+      const res = await api.saveReport({ workspaceId: folder.id, title: reportTitle(done.report, question), markdown: withSources(done.report, done.sources) });
+      setSaved(`Saved as ${res.path} in ${res.folder}.`);
+    });
+
+  const restart = () => {
+    abortRef.current?.abort();
+    setStage("ask");
+    setSteps([]);
+    setGathered(null);
+    setText("");
+    setDone(null);
+    setSaved(null);
+    setError(null);
+  };
+
+  const editStep = (i: number, patch: Partial<ResearchStep>) => setSteps((cur) => cur.map((s, j) => (j === i ? { ...s, ...patch } : s)));
+  const outgoing = steps.filter((s) => s.query !== null && s.query.trim().length >= 2);
+  const reading = pagesToRead(picks);
+
+  return (
+    <dialog ref={ref} className="sheet" aria-labelledby="research-title" style={{ inlineSize: "min(900px, calc(100vw - 32px))" }}>
+      {open ? (
+        <div className="panel">
+          <div className="panel__head">
+            <div>
+              <h2 id="research-title">Research report</h2>
+              <p style={{ ...hint, marginBlockStart: "var(--s-1)" }}>
+                A cited report from your folder and, if you choose, the web. You see every search and page before it goes out.
+              </p>
+            </div>
+            <div style={{ display: "flex", gap: "var(--s-2)" }}>
+              {stage !== "ask" ? (
+                <button type="button" className="btn btn--quiet" onClick={restart}>
+                  Start over
+                </button>
+              ) : null}
+              <button type="button" className="btn btn--quiet" onClick={onClose}>
+                Close
+              </button>
+            </div>
+          </div>
+
+          <div className="panel__body" style={{ display: "grid", gap: "var(--s-3)" }}>
+            {stage === "ask" ? (
+              <>
+                <div className="field">
+                  <label htmlFor="research-q">Question</label>
+                  <textarea id="research-q" rows={3} maxLength={2000} value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="Does reading in chunks improve recall in long documents?" />
+                </div>
+                <label className="toggle" title={folder?.sensitive ? "This folder is marked sensitive, so it isn't searched for reports." : undefined}>
+                  <input type="checkbox" checked={useFolder && folderUsable} disabled={!folderUsable} onChange={(e) => setUseFolder(e.target.checked)} />
+                  {folder ? `Search my folder ${folder.name}${folder.sensitive ? " (sensitive, not searched)" : ""}` : "Search my folder (choose one under Project folders)"}
+                </label>
+                <label className="toggle">
+                  <input type="checkbox" checked={useWeb} onChange={(e) => setUseWeb(e.target.checked)} />
+                  Also search the web (you'll approve each search first)
+                </label>
+                <div>
+                  <button
+                    type="button"
+                    className="btn btn--primary"
+                    disabled={!selection || question.trim().length < 5 || busy !== null || (!folderForRun && !useWeb)}
+                    onClick={() => void plan()}
+                  >
+                    {!selection ? "Choose a model first" : !folderForRun && !useWeb ? "Pick a folder or the web" : "Plan the research"}
+                  </button>
+                </div>
+              </>
+            ) : null}
+
+            {stage === "plan" ? (
+              <>
+                <p style={hint}>
+                  {useWeb
+                    ? `Check the searches. Only the ${outgoing.length} search${outgoing.length === 1 ? "" : "es"} below will leave your computer, exactly as written. Nothing has been sent yet.`
+                    : "Check the parts of the question. Only your folder is searched."}
+                </p>
+                <ol style={{ margin: 0, paddingInlineStart: "var(--s-5)", display: "grid", gap: "var(--s-3)" }}>
+                  {steps.map((s, i) => (
+                    <li key={i} style={{ display: "grid", gap: "var(--s-1)" }}>
+                      <input aria-label={`Part ${i + 1}`} value={s.question} maxLength={400} onChange={(e) => editStep(i, { question: e.target.value })} />
+                      {useWeb ? (
+                        <span style={{ display: "flex", gap: "var(--s-2)", flexWrap: "wrap", alignItems: "center" }}>
+                          <input
+                            aria-label={`Web search for part ${i + 1}`}
+                            style={{ flex: 1, minInlineSize: "200px" }}
+                            value={s.query ?? ""}
+                            maxLength={300}
+                            placeholder="No web search for this part"
+                            onChange={(e) => editStep(i, { query: e.target.value === "" ? null : e.target.value })}
+                          />
+                          <select aria-label={`Where to search for part ${i + 1}`} value={s.source} onChange={(e) => editStep(i, { source: SOURCES.find((o) => o.id === e.target.value)?.id ?? "scholar" })}>
+                            {SOURCES.map((o) => (
+                              <option key={o.id} value={o.id}>
+                                {o.label}
+                              </option>
+                            ))}
+                          </select>
+                        </span>
+                      ) : null}
+                      {steps.length > 1 ? (
+                        <button type="button" className="btn btn--quiet" style={{ justifySelf: "start" }} onClick={() => setSteps((cur) => cur.filter((_, j) => j !== i))}>
+                          Remove this part
+                        </button>
+                      ) : null}
+                    </li>
+                  ))}
+                </ol>
+                <div style={{ display: "flex", gap: "var(--s-2)", flexWrap: "wrap" }}>
+                  {steps.length < MAX_RESEARCH_STEPS ? (
+                    <button type="button" className="btn btn--quiet" onClick={() => setSteps((cur) => [...cur, { question: "", query: null, source: "scholar" }])}>
+                      Add a part
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="btn btn--primary"
+                    disabled={busy !== null || steps.some((s) => s.question.trim().length < 3 || (s.query !== null && s.query.trim().length < 2))}
+                    onClick={() => void gather()}
+                  >
+                    {useWeb && outgoing.length ? `Send ${outgoing.length} search${outgoing.length === 1 ? "" : "es"}` : "Search my folder"}
+                  </button>
+                </div>
+              </>
+            ) : null}
+
+            {stage === "sources" && gathered ? (
+              <>
+                <p style={hint}>
+                  {gathered.passages.length} passage{gathered.passages.length === 1 ? "" : "s"} from your folder
+                  {gathered.candidates.length ? `, ${gathered.candidates.length} web source${gathered.candidates.length === 1 ? "" : "s"}` : ""}. Opening a page sends its
+                  address; unopened sources are used by their abstract. Up to {MAX_PAGES_TO_READ} pages.
+                </p>
+                {gathered.problems.map((p, i) => (
+                  <p key={i} style={{ ...hint, color: "var(--warn)" }}>
+                    {p}
+                  </p>
+                ))}
+                {gathered.candidates.length ? (
+                  <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "grid", gap: "var(--s-2)", maxBlockSize: "45vh", overflow: "auto" }}>
+                    {gathered.candidates.map((c) => {
+                      const p = picks.get(c.url) ?? { use: false, read: false };
+                      const set = (next: SourcePick) => setPicks((cur) => new Map(cur).set(c.url, next));
+                      return (
+                        <li key={c.url} style={{ border: "1px solid var(--hairline)", borderRadius: "var(--r-sm)", padding: "var(--s-2) var(--s-3)", display: "grid", gap: "var(--s-1)" }}>
+                          <strong style={{ overflowWrap: "anywhere" }}>{c.title}</strong>
+                          <span style={{ ...hint, overflowWrap: "anywhere" }}>
+                            {[c.authors.slice(0, 3).join(", "), c.year, c.venue].filter(Boolean).join(" · ")} · for part {c.step + 1} · {c.url}
+                          </span>
+                          {c.snippet ? <span style={{ ...hint, display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{c.snippet}</span> : null}
+                          <span style={{ display: "flex", gap: "var(--s-3)", flexWrap: "wrap" }}>
+                            <label className="toggle">
+                              <input type="checkbox" checked={p.use} onChange={(e) => set({ use: e.target.checked, read: e.target.checked && p.read })} />
+                              Use
+                            </label>
+                            <label className="toggle">
+                              <input
+                                type="checkbox"
+                                checked={p.use && p.read}
+                                disabled={!p.use || (!p.read && reading >= MAX_PAGES_TO_READ)}
+                                onChange={(e) => set({ use: true, read: e.target.checked })}
+                              />
+                              Open the page
+                            </label>
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : null}
+                <div>
+                  <button
+                    type="button"
+                    className="btn btn--primary"
+                    disabled={busy !== null || (gathered.passages.length === 0 && reportSources(gathered.candidates, picks).length === 0)}
+                    onClick={() => void write()}
+                  >
+                    {reading ? `Open ${reading} page${reading === 1 ? "" : "s"} and write the report` : "Write the report"}
+                  </button>
+                </div>
+              </>
+            ) : null}
+
+            {stage === "report" ? (
+              <>
+                {pageNotes.map((n, i) => (
+                  <p key={i} style={{ ...hint, overflowWrap: "anywhere" }}>
+                    {n}
+                  </p>
+                ))}
+                {text ? (
+                  <div style={{ maxBlockSize: "55vh", overflow: "auto", overflowWrap: "anywhere" }}>
+                    <Markdown source={text} />
+                  </div>
+                ) : null}
+                {done ? <ReportFooter done={done} /> : null}
+                {done ? (
+                  <div style={{ display: "flex", gap: "var(--s-2)", flexWrap: "wrap" }}>
+                    <button type="button" className="btn" onClick={() => void navigator.clipboard.writeText(withSources(done.report, done.sources)).then(() => setSaved("Copied."), () => setError("Couldn't copy."))}>
+                      Copy
+                    </button>
+                    {folder && !folder.readOnly ? (
+                      <button type="button" className="btn" disabled={busy !== null} onClick={() => void save()}>
+                        Save to {folder.name}
+                      </button>
+                    ) : null}
+                    {saved ? <span style={hint} role="status">{saved}</span> : null}
+                  </div>
+                ) : null}
+              </>
+            ) : null}
+
+            {busy ? (
+              <p style={hint} role="status">
+                {busy}{" "}
+                {stage === "report" || stage === "sources" ? (
+                  <button type="button" className="btn btn--quiet" onClick={() => abortRef.current?.abort()}>
+                    Stop
+                  </button>
+                ) : null}
+              </p>
+            ) : null}
+            {error ? (
+              <p role="alert" style={{ ...hint, color: "var(--danger)" }}>
+                {error}
+              </p>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+    </dialog>
+  );
+}
+
+/** The report plus where each numbered source is, so a copied or saved report can be checked later. */
+function withSources(report: string, sources: readonly ReportSource[]): string {
+  if (!sources.length) return report;
+  return `${report}\n\n---\nSources given to the model:\n${sources.map((s) => `[${s.n}] ${s.title} (${SOURCE_KIND_LABEL[s.kind]}): ${s.location}`).join("\n")}\n`;
+}
+
+function ReportFooter({ done }: { readonly done: Done }) {
+  const errors = done.citationCheck.problems.filter((p) => p.severity === "error");
+  return (
+    <div style={{ display: "grid", gap: "var(--s-1)" }}>
+      <span className={errors.length ? "pill pill--warn pill--wrap" : "pill pill--ok"} style={{ justifySelf: "start" }}>
+        {errors.length
+          ? `${errors.length} citation problem${errors.length === 1 ? "" : "s"} left`
+          : `${done.citationCheck.citationCount} citation${done.citationCheck.citationCount === 1 ? "" : "s"} checked${done.citationCheck.repaired ? " (fixed once)" : ""}`}
+      </span>
+      {done.citationCheck.problems.map((p, i) => (
+        <p key={i} style={{ ...hint, color: p.severity === "error" ? "var(--danger)" : "var(--warn)" }}>
+          {p.detail}
+        </p>
+      ))}
+      <details>
+        <summary style={hint}>Sources ({done.sources.length})</summary>
+        <ol style={{ ...hint, paddingInlineStart: "var(--s-5)" }}>
+          {done.sources.map((s) => (
+            <li key={s.n} value={s.n} style={{ overflowWrap: "anywhere" }}>
+              {s.title} · {SOURCE_KIND_LABEL[s.kind]} · {s.location}
+            </li>
+          ))}
+        </ol>
+      </details>
+    </div>
+  );
+}

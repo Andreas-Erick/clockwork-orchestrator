@@ -1,6 +1,12 @@
 import { z } from "zod";
 import { errorMessageOf } from "../lib/api-error.ts";
 import {
+  ResearchGathered,
+  ResearchPlan,
+  ResearchReportEvent,
+  type ResearchGatherBody,
+  type ResearchPlanBody,
+  type ResearchReportBody,
   Schedule,
   CreateScheduleBody,
   type UpdateScheduleBody,
@@ -188,6 +194,11 @@ export const api = {
   createSchedule: (body: z.input<typeof CreateScheduleBody>) => request("/api/schedules", z.object({ schedule: Schedule }), { method: "POST", body }),
   updateSchedule: (id: string, body: UpdateScheduleBody) => request(`/api/schedules/${id}`, z.object({ schedule: Schedule }), { method: "PATCH", body }),
   deleteSchedule: (id: string) => request(`/api/schedules/${id}`, Empty, { method: "DELETE" }),
+  researchPlan: (body: ResearchPlanBody) => request("/api/research/plan", ResearchPlan, { method: "POST", body, timeoutMs: 180_000 }),
+  /** Sends the approved searches; the server waits for every source, so allow time. */
+  researchGather: (body: ResearchGatherBody) => request("/api/research/gather", ResearchGathered, { method: "POST", body, timeoutMs: 180_000 }),
+  saveReport: (body: { workspaceId: string; title: string; markdown: string }) =>
+    request("/api/research/save", z.object({ path: z.string(), folder: z.string() }), { method: "POST", body }),
   runScheduleNow: (id: string) => request(`/api/schedules/${id}/run`, z.object({ task: Task }), { method: "POST" }),
   createTask: (body: { goal: string; workspaceId: string; provider: string; model: string; roles?: ModelRoles; webResearch?: boolean }) =>
     request("/api/tasks", z.object({ task: Task }), { method: "POST", body }),
@@ -388,6 +399,11 @@ async function postSse<S extends z.ZodType>(
     if (signal.aborted) return;
     throw new ApiError("offline", droppedMessage, 0);
   }
+}
+
+/** Writes a research report from the approved sources, streaming it as it's written. */
+export function streamResearchReport(body: ResearchReportBody, onEvent: (event: ResearchReportEvent) => void, signal: AbortSignal): Promise<void> {
+  return postSse("/api/research/report", body, ResearchReportEvent, onEvent, signal, "The connection to the server dropped while writing the report.");
 }
 
 /** Runs the golden set (or some of its cases) on one model, case by case. */
