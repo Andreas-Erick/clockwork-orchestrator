@@ -4,6 +4,7 @@ import type {
   CognitiveEffort,
   Conversation,
   ConversationId,
+  MailLookup,
   PalCallSummary,
   ProviderId,
   RagCitation,
@@ -23,6 +24,7 @@ export interface Draft {
   readonly thinking: string;
   readonly usage: UsageStats | null;
   readonly palCalls: readonly PalCallSummary[];
+  readonly mailLookups: readonly MailLookup[];
   readonly ragCitations: readonly RagCitation[];
   readonly ragMode: "fts5" | "hybrid" | null;
   readonly verificationNote: string | null;
@@ -117,6 +119,7 @@ export function useThread(conversationId: ConversationId | null, onConversationC
           thinking: "",
           usage: null,
           palCalls: [],
+          mailLookups: [],
           ragCitations: [],
           ragMode: null,
           verificationNote: null,
@@ -200,6 +203,8 @@ export function useThread(conversationId: ConversationId | null, onConversationC
                   return d ? { ...s, draft: { ...d, phase: "loading", queuePosition: 0 } } : s;
                 case "pal":
                   return d ? { ...s, draft: { ...d, phase: "streaming", palCalls: [...d.palCalls, ev.call] } } : s;
+                case "mail":
+                  return d ? { ...s, draft: { ...d, phase: "streaming", mailLookups: [...d.mailLookups, ev.lookup] } } : s;
                 case "rag":
                   return d ? { ...s, draft: { ...d, ragMode: ev.mode, ragCitations: ev.citations } } : s;
                 case "verification":

@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from "react";
-import type { ChatAttachment, CognitiveEffort, EngineStatus, IntelligenceReceipt, ReceiptTimings, StoredMessage, Workspace } from "@co/core";
+import type { ChatAttachment, CognitiveEffort, EngineStatus, IntelligenceReceipt, MailLookup, ReceiptTimings, StoredMessage, Workspace } from "@co/core";
 import { Markdown } from "../lib/markdown.tsx";
 import { formatSeconds, modKey } from "../lib/format.ts";
 import { formatDuration, promptTokensNote, timingSegments } from "../lib/receipt-timings.ts";
@@ -7,6 +7,7 @@ import { useDelayedFlag, useNow } from "../lib/hooks.ts";
 import type { ThreadState } from "../state/useThread.ts";
 import { PinCaseDialog, type PinTarget } from "./PinCaseDialog.tsx";
 import { citationLabel, citationPill, citationSummary } from "../lib/citation-view.ts";
+import { mailLookupLine, mailPillLabel } from "../lib/mail-view.ts";
 import { READINESS_LABELS, readiness, type ReadinessAction } from "../lib/readiness.ts";
 import { ApiError, api, ocrDocument } from "../api/client.ts";
 import { ATTACH_ACTION_LABELS, pdfAttachNote, type AttachAction } from "../lib/attach-note.ts";
@@ -111,6 +112,7 @@ function ReceiptBadges({ r }: { r: IntelligenceReceipt }) {
           Calculated with real math ({r.palCalls.length})
         </span>
       ) : null}
+      {r.mailLookups?.length ? <MailPill lookups={r.mailLookups} /> : null}
       {r.codeVerification && r.codeVerification.checkedBlocks > 0 ? (
         <span className="pill pill--ok">
           {r.codeVerification.repaired ? "Fixed its own code ✓" : `Checked ${r.codeVerification.checkedBlocks} code block${r.codeVerification.checkedBlocks === 1 ? "" : "s"} ✓`}
@@ -196,6 +198,16 @@ function GlassBoxReceipt({ message }: { message: StoredMessage }) {
                 {`// ${c.tool} (${c.durationMs} ms)\n${c.code}\n=> ${c.output}`}
               </pre>
             ))}
+          </div>
+        ) : null}
+        {r.mailLookups?.length ? (
+          <div className="receipt__section">
+            <strong>Looked in your Gmail:</strong>
+            <ul style={{ margin: 0, paddingInlineStart: "var(--s-5)" }}>
+              {r.mailLookups.map((m, idx) => (
+                <li key={idx}>{mailLookupLine(m)}</li>
+              ))}
+            </ul>
           </div>
         ) : null}
         {r.codeVerification?.notes.length ? (
@@ -354,7 +366,7 @@ function DraftTurn({ thread, status }: { thread: ThreadState; status: EngineStat
   }
   return (
     <article className="turn turn--assistant" aria-label="Assistant" aria-busy="true">
-      {draft.ragCitations.length > 0 || draft.palCalls.length > 0 || draft.verificationNote ? (
+      {draft.ragCitations.length > 0 || draft.palCalls.length > 0 || draft.mailLookups.length > 0 || draft.verificationNote ? (
         <div className="receipt-badges">
           {draft.ragMode ? (
             <span className="pill pill--accent" title={`${draft.ragMode === "hybrid" ? "Hybrid RAG" : "FTS5 RAG"} · ${draft.ragCitations.length} chunks`}>
@@ -366,6 +378,7 @@ function DraftTurn({ thread, status }: { thread: ThreadState; status: EngineStat
               Calculated with real math ✓
             </span>
           ))}
+          {draft.mailLookups.length > 0 ? <MailPill lookups={draft.mailLookups} /> : null}
           {draft.verificationNote ? <span className="pill pill--warn pill--wrap">{draft.verificationNote}</span> : null}
         </div>
       ) : null}
@@ -394,6 +407,15 @@ function CitationPill({ check }: { readonly check: NonNullable<IntelligenceRecei
   return (
     <span className={pill.ok ? "pill pill--ok" : "pill pill--warn"} title={citationSummary(check)}>
       {pill.label}
+    </span>
+  );
+}
+
+function MailPill({ lookups }: { readonly lookups: readonly MailLookup[] }) {
+  const ok = lookups.some((l) => l.ok);
+  return (
+    <span className={ok ? "pill pill--accent" : "pill pill--warn"} title={lookups.map(mailLookupLine).join("\n")}>
+      {mailPillLabel(lookups)}
     </span>
   );
 }

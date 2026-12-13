@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import type { ServerResponse } from "node:http";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { assessPlanRisk } from "@co/core";
+import { assessPlanRisk, type ChatStreamEvent } from "@co/core";
 import { startFakeServer } from "../../providers/test/fake-server.ts";
 import { CREDENTIALS_FILE, ACCESS_DENIED_MESSAGE, EXPIRED_MESSAGE, GMAIL_SCOPE, buildDraftMime, createGmailService, htmlToText, type GmailService } from "../src/gmail.ts";
 import { UNTRUSTED_EMAIL_NOTE, gmailDraft, gmailLabel, gmailRead, gmailSearch } from "../src/gmail-tools.ts";
@@ -11,7 +11,7 @@ import { createLogger } from "../src/log.ts";
 import { dpapiSecretStore, plainSecretStore } from "../src/secret-store.ts";
 import { isSecretFile } from "../src/path-guard.ts";
 import { TOOLS, toolCatalog, type ToolContext } from "../src/tools.ts";
-import { bootApp, createWorkspace, fakeOllama, getJson, ndjson, onCleanup, postJson, startTask, taskView, tempDir, testSecretStore, waitForTaskState } from "./harness.ts";
+import { bootApp, createWorkspace, fakeOllama, getJson, ndjson, onCleanup, postJson, readSse, startTask, taskView, tempDir, testSecretStore, waitForTaskState } from "./harness.ts";
 
 const CLIENT = { clientId: "123-abc.apps.googleusercontent.com", clientSecret: "GOCSPX-secret" };
 const b64url = (s: string) => Buffer.from(s, "utf8").toString("base64url");
@@ -364,6 +364,86 @@ describe("Gmail over the API and in a delegated run", () => {
 });
 
 // Keeps the fixture honest: writing a credentials file by hand loads like a real sign-in.
+describe("Gmail in chat", () => {
+  interface ChatBody {
+    readonly messages: { role: string; content: string }[];
+    readonly tools?: { function: { name: string } }[];
+  }
+
+  /** Boots the app with a fake Google; the model searches, then reads msg00001, then answers. */
+  async function chatApp(opts: { connect: boolean }) {
+    const g = await fakeGoogle();
+    const requests: ChatBody[] = [];
+    const { app } = await bootApp({
+      host: { gmailEndpoints: endpointsFor(g) },
+      ollama: fakeOllama({
+        chat: (_req, raw, res) => {
+          const body = JSON.parse(raw) as ChatBody;
+          requests.push(body);
+          const tools = body.messages.filter((m) => m.role === "tool").length;
+          res.writeHead(200);
+          if (!body.tools?.length || tools >= 2) return void res.end(ndjson([{ message: { content: "Alice asked about lunch tomorrow." } }, { done: true }]));
+          const call = tools === 0 ? { name: "gmail_search", arguments: { query: "in:inbox is:unread" } } : { name: "gmail_read", arguments: { id: "msg00001" } };
+          res.end(ndjson([{ message: { tool_calls: [{ function: call }] } }, { done: true }]));
+        },
+      }),
+    });
+    if (opts.connect) {
+      const started = await postJson(app, "/api/gmail/connect", CLIENT);
+      await finishSignIn(g, ((await started.json()) as { authUrl: string }).authUrl);
+    }
+    const ask = async (extra: Record<string, unknown> = {}) => {
+      const convId = ((await (await postJson(app, "/api/conversations", {})).json()) as { conversation: { id: string } }).conversation.id;
+      return readSse<ChatStreamEvent>(
+        await postJson(app, `/api/conversations/${convId}/messages`, { content: "What's new in my inbox?", provider: "ollama", model: "m", effort: "instant", ...extra }),
+      );
+    };
+    return { g, app, requests, ask };
+  }
+
+  it("tells the model the mailbox is connected and lets it search and read, never label or draft", async () => {
+    const { g, requests, ask } = await chatApp({ connect: true });
+    const events = await ask();
+    const first = requests[0]!;
+    expect(first.messages[0]!.content).toContain("connected their Gmail mailbox (me@example.com)");
+    expect(first.tools?.map((t) => t.function.name).sort()).toEqual(["gmail_read", "gmail_search"]);
+    // The email's text reaches the model as data, with the untrusted-content note.
+    const toolTexts = requests.at(-1)!.messages.filter((m) => m.role === "tool").map((m) => m.content);
+    expect(toolTexts[1]).toContain(UNTRUSTED_EMAIL_NOTE);
+    expect(toolTexts[1]).toContain("Lunch tomorrow at noon?");
+    expect(events.filter((e) => e.type === "mail").map((e) => e.type === "mail" && e.lookup.tool)).toEqual(["gmail_search", "gmail_read"]);
+    const done = events.find((e) => e.type === "done");
+    expect(done?.type === "done" && done.message.receipt?.mailLookups?.map((l) => l.ok)).toEqual([true, true]);
+    // Read-only: nothing in the mailbox changed.
+    expect(apiCalls(g).every((c) => c.method === "GET")).toBe(true);
+  });
+
+  it("refuses a mailbox-changing tool the model names anyway", async () => {
+    const { mailAccess, runMailLookup, isMailChatTool } = await import("../src/chat-mail.ts");
+    expect(isMailChatTool("gmail_label")).toBe(false);
+    expect(isMailChatTool("gmail_draft")).toBe(false);
+    const { gmail } = await connected();
+    expect(mailAccess(gmail, true, false)).toEqual({ kind: "tools", account: "me@example.com" });
+    const bad = await runMailLookup("gmail_read", { id: "../../etc" }, gmail, new AbortController().signal);
+    expect(bad.lookup.ok).toBe(false);
+    expect(bad.text).toMatch(/^Error: invalid arguments/);
+  });
+
+  it("offers no mail tools when Gmail isn't connected, or in a sensitive workspace", async () => {
+    const off = await chatApp({ connect: false });
+    await off.ask();
+    expect(off.requests[0]!.messages[0]!.content).not.toContain("Gmail");
+    expect(off.requests[0]!.tools ?? []).toEqual([]);
+
+    const on = await chatApp({ connect: true });
+    const created = await postJson(on.app, "/api/workspaces", { path: tempDir("co-ws-"), sensitive: true });
+    const ws = ((await created.json()) as { workspace: { id: string } }).workspace.id;
+    await on.ask({ workspaceId: ws });
+    expect(on.requests[0]!.messages[0]!.content).toContain("doesn't open it while a sensitive workspace is selected");
+    expect(on.requests[0]!.tools ?? []).toEqual([]);
+  });
+});
+
 describe("Gmail credentials on disk", () => {
   it("ignores a corrupt credentials file without crashing or logging its contents", async () => {
     const dataDir = tempDir("co-gmail-");

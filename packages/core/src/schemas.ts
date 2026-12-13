@@ -151,6 +151,16 @@ export const PalCallSummary = z.strictObject({
 });
 export type PalCallSummary = z.infer<typeof PalCallSummary>;
 
+/** One look into the connected Gmail mailbox from chat (read-only: search or read one email). */
+export const MailLookup = z.strictObject({
+  tool: z.enum(["gmail_search", "gmail_read"]),
+  /** The search or the email id, as the model asked for it. */
+  detail: z.string(),
+  ok: z.boolean(),
+  durationMs: z.number().nonnegative(),
+});
+export type MailLookup = z.infer<typeof MailLookup>;
+
 export const RagCitation = z.strictObject({
   source: z.string(),
   startLine: z.number().int().positive().optional(),
@@ -190,6 +200,7 @@ export const IntelligenceReceipt = z.strictObject({
   compactedTurns: z.number().int().nonnegative().optional(),
   divideAndConquerChunks: z.number().int().positive().optional(),
   palCalls: z.array(PalCallSummary).optional(),
+  mailLookups: z.array(MailLookup).optional(),
   codeVerification: z
     .strictObject({
       checkedBlocks: z.number().int().nonnegative(),
@@ -408,6 +419,7 @@ export const ChatStreamEvent = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("started") }),
   z.strictObject({ type: z.literal("notice"), code: z.string(), message: z.string() }),
   z.strictObject({ type: z.literal("pal"), call: PalCallSummary }),
+  z.strictObject({ type: z.literal("mail"), lookup: MailLookup }),
   z.strictObject({ type: z.literal("rag"), mode: z.enum(["fts5", "hybrid"]), cragStatus: z.enum(["grounded", "ambiguous", "abstained"]), citations: z.array(RagCitation) }),
   z.strictObject({ type: z.literal("verification"), status: z.enum(["checking", "repaired", "verified"]), detail: z.string() }),
   z.strictObject({ type: z.literal("text"), delta: z.string() }),

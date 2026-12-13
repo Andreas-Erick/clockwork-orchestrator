@@ -14,6 +14,7 @@ import {
   type CognitiveEffort,
   type ConversationId,
   type IntelligenceReceipt,
+  type MailLookup,
   type PalCallSummary,
   type SendMessageBody,
   type StoredMessage,
@@ -25,6 +26,8 @@ import type { Logger } from "./log.ts";
 import type { ProfileRegistry } from "./profiles.ts";
 import { academicDirective, checkIeeeCitations, citationErrors, citationRepairPrompt, numberSources } from "./academic.ts";
 import { PAL_TOOLS, executePalCall, verifyFencedCodeBlocks } from "./pal.ts";
+import { isMailChatTool, mailAccess, mailChatToolSpecs, mailDirective, runMailLookup } from "./chat-mail.ts";
+import type { GmailService } from "./gmail.ts";
 import {
   UNTRUSTED_CONTEXT_NOTE,
   buildActiveWindowHistory,
@@ -54,6 +57,8 @@ const CHARS_PER_TOKEN = 3.5;
 const PERSIST_EVERY_MS = 1_000;
 /** Sampling from [MI] p.12. */
 const MAX_PAL_ROUNDS = 3;
+/** Searching mail, then reading a few emails, takes more rounds than a calculation. */
+const MAX_MAIL_ROUNDS = 6;
 
 const SYSTEM_PROMPT =
   "You are a helpful assistant running locally on the user's own computer. Be direct and concise. Use Markdown for code and lists.";
@@ -134,6 +139,8 @@ export function createChatService(deps: {
   tracer?: Tracer;
   /** Sensitive workspaces never export content in traces. Unknown (omitted) counts as sensitive. */
   isSensitiveWorkspace?: (workspaceId: string) => boolean;
+  /** The connected mailbox: chat may search it and read emails (read-only). */
+  gmail?: GmailService;
 }): ChatService {
   return {
     async send(conversationId, body, emit, clientSignal) {
@@ -340,7 +347,14 @@ export function createChatService(deps: {
 
             // 4. Build active RULER window history & update episodic Conversation Ledger if turns rolled off.
             const palActive = caps.tools && (body.enablePal === true || (body.enablePal !== false && effortDecision.suggestPal));
+            const mail = mailAccess(deps.gmail, caps.tools, sensitive);
+            const mailActive = mail.kind === "tools";
+            const chatTools = [...(palActive ? PAL_TOOLS : []), ...(mailActive ? mailChatToolSpecs() : [])];
+            const toolsActive = chatTools.length > 0;
+            const maxToolRounds = mailActive ? MAX_MAIL_ROUNDS : MAX_PAL_ROUNDS;
             const sysParts = [SYSTEM_PROMPT];
+            const mailNote = mailDirective(mail);
+            if (mailNote) sysParts.push(mailNote);
             if (academic) sysParts.push(academicDirective(academic.sources));
             if (effortDecision.applyConciseCot) sysParts.push(CONCISE_COT_DIRECTIVE);
             if (palActive) {
@@ -373,6 +387,7 @@ export function createChatService(deps: {
             }
 
             const palCalls: PalCallSummary[] = [];
+            const mailLookups: MailLookup[] = [];
             let oscillationStopped = false;
             let oscillationReason: string | undefined;
             let budgetForcedCount = 0;
@@ -383,13 +398,14 @@ export function createChatService(deps: {
               numCtx,
               effort: effortDecision.resolved,
               palActive,
+              mailActive,
               messages: workingMessages.length,
               swapMs,
             });
 
             try {
               // 5. Main generation loop (supports PAL tool rounds, live oscillation early-exit, and s1 budget forcing).
-              for (let round = 0; round <= (palActive ? MAX_PAL_ROUNDS : 0); round++) {
+              for (let round = 0; round <= (toolsActive ? maxToolRounds : 0); round++) {
                 const streamControl = new AbortController();
                 const callSignal = AbortSignal.any([signal, streamControl.signal]);
                 let earlyExitTriggered = false;
@@ -409,7 +425,7 @@ export function createChatService(deps: {
                       messages: workingMessages,
                       numCtx,
                       keepAlive: KEEP_ALIVE,
-                      ...(palActive && round < MAX_PAL_ROUNDS ? { tools: PAL_TOOLS } : {}),
+                      ...(toolsActive && round < maxToolRounds ? { tools: chatTools } : {}),
                       ...(effectiveThink !== undefined ? { think: effectiveThink } : {}),
                       ...(effortDecision.maxOutputTokens !== undefined ? { maxTokens: effortDecision.maxOutputTokens } : {}),
                     },
@@ -515,13 +531,34 @@ export function createChatService(deps: {
                   break;
                 }
 
-                // Execute deterministic PAL tool calls if requested by the model.
-                if (palActive && roundToolCalls.length > 0) {
+                // Execute the tool calls the model asked for: PAL compute, or a read-only look into the mailbox.
+                if (toolsActive && roundToolCalls.length > 0) {
                   workingMessages.push({ role: "assistant", content: roundText, toolCalls: roundToolCalls });
                   for (const tc of roundToolCalls) {
                     const toolSpan = startToolSpan(tracer, { name: tc.name, callId: tc.id, parent: turnSpan, conversationId });
                     toolSpan.setContent({ "gen_ai.tool.call.arguments": JSON.stringify(tc.arguments) });
                     const toolStarted = performance.now();
+                    if (mailActive && deps.gmail && isMailChatTool(tc.name)) {
+                      const res = await runMailLookup(tc.name, tc.arguments, deps.gmail, signal)
+                        .catch((err: unknown) => {
+                          toolSpan.end(spanErrorFrom(err));
+                          throw err;
+                        })
+                        .finally(() => {
+                          toolMs += performance.now() - toolStarted;
+                        });
+                      toolSpan.setContent({ "gen_ai.tool.call.result": res.text });
+                      toolSpan.end(res.lookup.ok ? undefined : { type: "tool_error" });
+                      mailLookups.push(res.lookup);
+                      emit({ type: "mail", lookup: res.lookup });
+                      workingMessages.push({
+                        role: "tool",
+                        content: `<tool_output name="${tc.name}">\n${neutralizeTags(res.text)}\n</tool_output>`,
+                        toolCallId: tc.id,
+                        toolName: tc.name,
+                      });
+                      continue;
+                    }
                     const palRes = await executePalCall(tc.name, tc.arguments, signal)
                       .catch((err: unknown) => {
                         toolSpan.end(spanErrorFrom(err));
@@ -674,6 +711,7 @@ export function createChatService(deps: {
                 ...(windowHistory.nextLedger?.compactedCount ? { compactedTurns: windowHistory.nextLedger.compactedCount } : {}),
                 ...(dncChunkCount ? { divideAndConquerChunks: dncChunkCount } : {}),
                 ...(palCalls.length > 0 ? { palCalls } : {}),
+                ...(mailLookups.length > 0 ? { mailLookups } : {}),
                 ...(codeVerification ? { codeVerification } : {}),
                 ...(citationCheck ? { citationCheck } : {}),
                 ...(ragResult

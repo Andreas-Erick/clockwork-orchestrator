@@ -84,3 +84,12 @@ headers can't contain line breaks, so a model can't add a `Bcc:`.
   (shell, MCP) is gated already. Users who want every read reviewed
   can run inbox tasks from a sensitive workspace.
 - Email is never indexed for RAG.
+- Chat (2026-12-13) gets `gmail_search` and `gmail_read` too, and a
+  system-prompt line naming the connected account, so the model knows
+  it can look at mail instead of saying it can't. Chat never gets
+  `gmail_label` or `gmail_draft`, because chat has no Approval Gate. It
+  has no tool that sends data out either, so mail text read there
+  can't leave the machine. In a sensitive workspace, or with a model
+  that can't call tools, the line tells the model to point the user
+  to a task instead. The receipt lists each search and each email it
+  opened (`server/src/chat-mail.ts`).

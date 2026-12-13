@@ -141,6 +141,7 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
     ocr,
   });
   const chat = createChatService({
+    gmail,
     store,
     engines,
     scheduler,

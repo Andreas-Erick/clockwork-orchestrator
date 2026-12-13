@@ -47,6 +47,7 @@ function makeDraft(overrides: Partial<Draft> = {}): Draft {
     thinking: "",
     usage: null,
     palCalls: [],
+    mailLookups: [],
     ragCitations: [],
     ragMode: null,
     verificationNote: null,
