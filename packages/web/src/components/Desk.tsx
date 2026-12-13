@@ -31,6 +31,7 @@ import { HistoryDrawer } from "./HistoryDrawer.tsx";
 import { Home } from "./Home.tsx";
 import { IntelRadarSheet } from "./IntelRadarSheet.tsx";
 import { IntelligenceLabSheet } from "./IntelligenceLabSheet.tsx";
+import { ScheduleSheet } from "./ScheduleSheet.tsx";
 import { RegulatorBenchSheet } from "./RegulatorBenchSheet.tsx";
 import { WritingBenchSheet } from "./WritingBenchSheet.tsx";
 import { RunLedger } from "./RunLedger.tsx";
@@ -53,7 +54,8 @@ type Overlay =
   | { kind: "bench" }
   | { kind: "writing" }
   | { kind: "connections"; focus: ConnectionFocus }
-  | { kind: "intel" };
+  | { kind: "intel" }
+  | { kind: "schedules"; goal: string };
 
 interface Toast {
   readonly id: number;
@@ -585,6 +587,7 @@ export function Desk() {
         keywords: "pull install get new model ollama catalog",
         run: () => openCatalog(),
       },
+      { id: "schedules", group: "Actions", title: "Scheduled tasks…", keywords: "schedule repeat daily morning every weekday recurring automatic timer", run: () => setOverlay({ kind: "schedules", goal: "" }) },
       { id: "workspaces", group: "Actions", title: "Project folders…", keywords: "folders workspaces delegate rag instincts rules mcp tools", run: () => setOverlay({ kind: "workspaces" }) },
       { id: "connect-gmail", group: "Actions", title: gmailConnected ? "Gmail connection…" : "Connect Gmail…", keywords: "gmail email inbox mail google connect account", run: () => setOverlay({ kind: "connections", focus: "gmail" }) },
       { id: "sort-inbox", group: "Actions", title: "Sort my inbox (task)…", keywords: "gmail email inbox triage unread drafts replies", run: () => (gmailConnected ? tryInbox() : setOverlay({ kind: "connections", focus: "gmail" })) },
@@ -698,6 +701,7 @@ export function Desk() {
             workspaceId={workspaceId}
             onWorkspaceChange={(id) => setPrefs({ workspaceId: id })}
             onOpenWorkspaces={() => setOverlay({ kind: "workspaces" })}
+            onOpenSchedules={(goal) => setOverlay({ kind: "schedules", goal })}
             onDelegate={onDelegate}
             gmailConnected={gmailConnected}
             seed={composerSeed}
@@ -848,6 +852,22 @@ export function Desk() {
             onChange={setPrefs}
           />
         }
+      />
+
+      <ScheduleSheet
+        open={overlay.kind === "schedules"}
+        initialGoal={overlay.kind === "schedules" ? overlay.goal : ""}
+        workspaces={workspaces}
+        workspaceId={workspaceId}
+        planner={selection ? { provider: selection.provider, model: selection.model } : null}
+        roles={selection ? buildTaskRoles({ provider: selection.provider, model: selection.model }, { worker: prefs.workerModel, escalation: prefs.escalationModel }, installedRefs) : undefined}
+        webResearch={prefs.webResearch}
+        onOpenRun={(id) => {
+          setOverlay({ kind: "none" });
+          setActiveRunId(id);
+          void loadRuns();
+        }}
+        onClose={close}
       />
 
       <IntelligenceLabSheet

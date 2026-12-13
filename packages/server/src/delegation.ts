@@ -83,6 +83,11 @@ export interface DelegationService {
     roles?: ModelRoles | undefined;
     priorContext?: string | undefined;
     webResearch?: boolean | undefined;
+    /**
+     * Scheduled runs (ADR-0016): start the plan as soon as it's drafted. Every gated action still waits for the
+     * user. A plan with a check command waits for plan approval as usual, since the user never saw that command.
+     */
+    startWhenPlanned?: boolean | undefined;
   }): Task;
   replanFromTask(taskId: TaskId): Task;
   revertTask(taskId: TaskId): Promise<{ revertedFiles: string[]; view: TaskView }>;
@@ -1139,7 +1144,17 @@ export function createDelegationService(deps: {
   return {
     createTask(input) {
       const task = tasks.createTask({ goal: input.goal, workspaceId: input.workspace.id, provider: input.provider, model: input.model, roles: input.roles, webResearch: input.webResearch ?? false });
-      runInBackground(task.id, "plan", (signal) => plan(task.id, input.workspace, signal, input.priorContext));
+      runInBackground(task.id, input.startWhenPlanned ? "plan_and_run" : "plan", async (signal) => {
+        await plan(task.id, input.workspace, signal, input.priorContext);
+        const planned = tasks.getTask(task.id);
+        if (!input.startWhenPlanned || signal.aborted || planned?.state !== "awaiting_plan_approval") return;
+        if (planned.plan?.subtasks.some((s) => s.check.kind === "command")) {
+          setStage(planned, "This plan runs a check command, so it waits for you to look first.");
+          return;
+        }
+        searchesPreApproved.delete(task.id);
+        await execute(task.id, input.workspace, signal);
+      });
       return task;
     },
 

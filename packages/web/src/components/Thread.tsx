@@ -51,6 +51,8 @@ interface Props {
   readonly workspaceId: string | null;
   readonly onWorkspaceChange: (id: string) => void;
   readonly onOpenWorkspaces: () => void;
+  /** Opens Scheduled tasks with the composer's text as the task. */
+  readonly onOpenSchedules?: (goal: string) => void;
   readonly onDelegate: (goal: string) => Promise<boolean>;
   /** The start screen, given a way to put text into the message box. */
   readonly renderHome: (fill: (text: string) => void, actions: { readonly pickFile: () => void }) => ReactNode;
@@ -796,7 +798,18 @@ export function Thread(props: Props) {
                 <input type="checkbox" checked={props.webResearch} onChange={(e) => props.onWebResearchChange(e.target.checked)} />
                 Allow web research (asks before each search)
               </label>
-            ) : (
+            ) : null}
+            {props.mode === "delegate" && props.onOpenSchedules ? (
+              <button
+                type="button"
+                className="btn btn--quiet"
+                onClick={() => props.onOpenSchedules?.(text)}
+                title="Save this task to start on its own at a set time, for example every weekday at 08:00"
+              >
+                Repeat on a schedule…
+              </button>
+            ) : null}
+            {props.mode === "delegate" ? null : (
               <>
                 <div className="mode-switch" role="group" aria-label="Thinking">
                   {EFFORT_OPTIONS.map((opt) => (

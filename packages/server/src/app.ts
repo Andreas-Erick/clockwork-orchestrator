@@ -41,6 +41,9 @@ import { buildRoutes } from "./routes.ts";
 import { EngineScheduler } from "./scheduler.ts";
 import { openStore, type Store } from "./store.ts";
 import { openTaskStore } from "./task-store.ts";
+import { openScheduleStore } from "./schedule-store.ts";
+import { buildScheduleRoutes } from "./schedule-routes.ts";
+import { createScheduleService, type ScheduleService } from "./schedules.ts";
 import { createTracer, type Tracer } from "./telemetry.ts";
 
 export interface App {
@@ -50,6 +53,8 @@ export interface App {
   readonly store: Store;
   /** OTLP trace exporter (a no-op unless CO_OTLP_ENDPOINT is set). */
   readonly telemetry: Tracer;
+  /** Starts scheduled tasks; tests call tick() with a fixed clock. */
+  readonly schedules: ScheduleService;
   close(): Promise<void>;
 }
 
@@ -73,6 +78,8 @@ export interface HostDeps {
   readonly webAllowLoopback?: boolean;
   /** Folder for the one-click "Clockwork notes" workspace; tests use a temp folder. */
   readonly notesDir?: string;
+  /** Tests only: the clock scheduled tasks read, and no background timer (tests call schedules.tick()). */
+  readonly scheduleClock?: () => Date;
 }
 
 export async function startApp(config: ServerConfig, log: Logger, env: Readonly<Record<string, string | undefined>>, host: HostDeps = {}): Promise<App> {
@@ -140,6 +147,14 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
     gmail,
     ocr,
   });
+  const scheduleStore = openScheduleStore(store.database, host.scheduleClock);
+  const schedules = createScheduleService({
+    schedules: scheduleStore,
+    tasks,
+    delegation,
+    log: log.child({ domain: "schedules" }),
+    ...(host.scheduleClock ? { now: host.scheduleClock, timer: false } : {}),
+  });
   const chat = createChatService({
     gmail,
     store,
@@ -177,6 +192,7 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
     ...buildDocumentRoutes(ocr),
     ...buildWritingRoutes(writing),
     ...buildWebRoutes(webSettings, web),
+    ...buildScheduleRoutes({ schedules: scheduleStore, service: schedules, tasks, engines }),
   ];
 
   let boundPort = config.port;
@@ -199,7 +215,9 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
     engines,
     store,
     telemetry,
+    schedules,
     async close() {
+      schedules.dispose();
       delegation.dispose();
       gmail.dispose();
       downloads.dispose();

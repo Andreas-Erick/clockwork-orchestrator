@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { errorMessageOf } from "../lib/api-error.ts";
 import {
+  Schedule,
+  CreateScheduleBody,
+  type UpdateScheduleBody,
   BenchCaseInfo,
   BenchStreamEvent,
   CatalogEntry,
@@ -181,6 +184,11 @@ export const api = {
   reconnectGmail: () => request("/api/gmail/reconnect", GmailConnectStarted, { method: "POST" }),
   disconnectGmail: () => request("/api/gmail", Empty, { method: "DELETE" }),
   tasks: () => request("/api/tasks?limit=50", z.object({ tasks: z.array(TaskSummary) })),
+  schedules: () => request("/api/schedules", z.object({ schedules: z.array(Schedule) })),
+  createSchedule: (body: z.input<typeof CreateScheduleBody>) => request("/api/schedules", z.object({ schedule: Schedule }), { method: "POST", body }),
+  updateSchedule: (id: string, body: UpdateScheduleBody) => request(`/api/schedules/${id}`, z.object({ schedule: Schedule }), { method: "PATCH", body }),
+  deleteSchedule: (id: string) => request(`/api/schedules/${id}`, Empty, { method: "DELETE" }),
+  runScheduleNow: (id: string) => request(`/api/schedules/${id}/run`, z.object({ task: Task }), { method: "POST" }),
   createTask: (body: { goal: string; workspaceId: string; provider: string; model: string; roles?: ModelRoles; webResearch?: boolean }) =>
     request("/api/tasks", z.object({ task: Task }), { method: "POST", body }),
   /** Pins a finished run's plan as a golden test case. */

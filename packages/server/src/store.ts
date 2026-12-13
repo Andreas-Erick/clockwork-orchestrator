@@ -318,6 +318,29 @@ export const MIGRATIONS: readonly { version: number; sql: string }[] = [
       CREATE TABLE sealed_secrets (key TEXT PRIMARY KEY, store TEXT NOT NULL, sealed TEXT NOT NULL);
     `,
   },
+  {
+    // Scheduled tasks (ADR-0016).
+    version: 13,
+    sql: `
+      CREATE TABLE schedules (
+        id TEXT PRIMARY KEY,
+        goal TEXT NOT NULL,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        roles_json TEXT,
+        web_research INTEGER NOT NULL DEFAULT 0,
+        time TEXT NOT NULL,
+        days TEXT NOT NULL,
+        start_without_asking INTEGER NOT NULL DEFAULT 0,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        last_run_at TEXT,
+        last_task_id TEXT,
+        last_skip TEXT,
+        created_at TEXT NOT NULL
+      );
+    `,
+  },
 ];
 
 export interface MessagePatch {
