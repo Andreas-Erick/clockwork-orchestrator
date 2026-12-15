@@ -50,13 +50,18 @@ export const GOOGLE_ENDPOINTS: GmailEndpoints = {
   api: "https://gmail.googleapis.com",
 };
 
-const SavedCredentials = z.strictObject({
+/** One signed-in mailbox. Each keeps the key it signed in with, because a refresh token only works with its own key. */
+const SavedAccount = z.strictObject({
   clientId: z.string().min(1),
   clientSecret: z.string().min(1),
   refreshToken: z.string().min(1),
   email: z.string(),
 });
-type SavedCredentials = z.infer<typeof SavedCredentials>;
+type SavedAccount = z.infer<typeof SavedAccount>;
+const SavedKey = z.strictObject({ clientId: z.string().min(1), clientSecret: z.string().min(1) });
+type SavedKey = z.infer<typeof SavedKey>;
+/** Version 3: every account, and the key that new sign-ins use. Version 2 held one account, and loads as a list of one. */
+const SavedCredentials = z.strictObject({ key: SavedKey, accounts: z.array(SavedAccount).min(1) });
 
 const TokenResponse = z.object({ access_token: z.string().min(1), expires_in: z.number(), refresh_token: z.string().optional() });
 const TokenError = z.object({ error: z.string(), error_description: z.string().optional() });
@@ -126,14 +131,33 @@ export interface GmailClient {
   createDraft(rawMime: string, threadId: string | null, signal: AbortSignal): Promise<string>;
 }
 
+/**
+ * The mailboxes connected when this was taken, each client pinned to its sign-in: a tool call approved for one
+ * account fails closed if that account is removed or signed in again before it runs (SEC-03).
+ */
+export interface GmailMailboxes {
+  /** Connected accounts, in the order they were added. Never empty. */
+  readonly accounts: readonly string[];
+  /** The named account (any case), or the only one. Throws, naming the accounts, when several are connected and none is named. */
+  pick(account?: string): GmailClient;
+  readonly all: readonly GmailClient[];
+}
+
 export interface GmailService {
   status(): GmailStatus;
+  /** At least one account is connected and not expired. */
   isConnected(): boolean;
-  /** Throws when Gmail isn't connected. */
-  client(): GmailClient;
-  /** Starts a browser sign-in. Without a body it reuses the saved OAuth client (Reconnect). */
-  beginConnect(body?: ConnectGmailBody): Promise<{ authUrl: string }>;
-  disconnect(): Promise<void>;
+  /** Throws when no account is connected. */
+  mailboxes(): GmailMailboxes;
+  /**
+   * Starts a browser sign-in. With a body it uses that key; without one, the saved key (to add another account or
+   * reconnect one). `hint` names the account Google should offer. The account that signs in is added, or replaced.
+   */
+  beginConnect(body?: ConnectGmailBody, hint?: string): Promise<{ authUrl: string }>;
+  /** Stops waiting for a browser sign-in. Connected accounts stay. */
+  cancelSignIn(): void;
+  /** Forgets one account and asks Google to revoke its sign-in. With the last account the saved key goes too. */
+  disconnect(account: string): Promise<void>;
   dispose(): void;
 }
 
@@ -244,16 +268,27 @@ interface PendingConnect {
   readonly state: string;
   readonly verifier: string;
   readonly redirectUri: string;
-  readonly clientId: string;
-  readonly clientSecret: string;
+  readonly key: SavedKey;
   handling: boolean;
 }
 
+/** A connected account's live state. Signing the account in again makes a new Conn, so clients pinned to the old one fail closed. */
+interface Conn {
+  readonly saved: SavedAccount;
+  expired: boolean;
+  error: string | null;
+  access: { token: string; expiresAt: number } | null;
+  refreshing: Promise<string> | null;
+  labelCache: { at: number; labels: GmailLabel[] } | null;
+}
+
 /** On disk the credentials are one sealed blob; nothing in the file is readable without the keystore. */
-const CredentialsFile = z.strictObject({ version: z.literal(2), store: z.enum(["dpapi", "plain"]), sealed: z.string().min(1) });
+const CredentialsFile = z.strictObject({ version: z.union([z.literal(2), z.literal(3)]), store: z.enum(["dpapi", "plain"]), sealed: z.string().min(1) });
 
 /** A log-safe reason: an error code or class name, never a message (a JSON.parse message quotes its input). */
 const reasonOf = (err: unknown) => (err as NodeJS.ErrnoException | null)?.code ?? (err instanceof Error ? err.name : "unknown");
+
+const accountKey = (email: string) => email.trim().toLowerCase();
 
 export async function createGmailService(opts: {
   dataDir: string;
@@ -267,20 +302,22 @@ export async function createGmailService(opts: {
   const secrets = opts.secrets ?? defaultSecretStore();
   const file = opts.dataDir === ":memory:" ? null : path.join(opts.dataDir, CREDENTIALS_FILE);
 
-  let creds: SavedCredentials | null = null;
-  let expired = false;
+  /** Keyed by lower-cased address, in the order the accounts were added. */
+  const conns = new Map<string, Conn>();
+  let key: SavedKey | null = null;
   let lastError: string | null = null;
-  let access: { token: string; expiresAt: number } | null = null;
-  let refreshing: Promise<string> | null = null;
   let pending: PendingConnect | null = null;
-  let labelCache: { at: number; labels: GmailLabel[] } | null = null;
-  /**
-   * Bumped on every sign-in and disconnect. Work started under an older generation (a refresh in flight, a tool call
-   * the user approved for another account) is refused instead of landing in the new connection (SEC-03).
-   */
-  let generation = 0;
+  /** Saves and removals run one at a time, so a file write never races another change to the account list. */
+  let queue: Promise<unknown> = Promise.resolve();
+  const serial = <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = queue.then(fn, fn);
+    queue = run.catch(() => undefined);
+    return run;
+  };
 
   if (secrets.kind === "plain") log.warn("gmail_secrets_unsealed", { reason: "no_os_keystore" });
+
+  const newConn = (saved: SavedAccount): Conn => ({ saved, expired: false, error: null, access: null, refreshing: null, labelCache: null });
 
   async function load(): Promise<void> {
     if (!file) return;
@@ -294,17 +331,25 @@ export async function createGmailService(opts: {
     try {
       const stored = CredentialsFile.parse(JSON.parse(raw));
       if (stored.store === "dpapi" && secrets.kind !== "dpapi") throw new Error("keystore_mismatch");
-      const plain = stored.store === "dpapi" ? await secrets.open(stored.sealed) : stored.sealed;
-      creds = SavedCredentials.parse(JSON.parse(plain));
+      const plain: unknown = JSON.parse(stored.store === "dpapi" ? await secrets.open(stored.sealed) : stored.sealed);
+      const creds =
+        stored.version === 2
+          ? ((one) => ({ key: { clientId: one.clientId, clientSecret: one.clientSecret }, accounts: [one] }))(SavedAccount.parse(plain))
+          : SavedCredentials.parse(plain);
+      key = creds.key;
+      for (const a of creds.accounts) conns.set(accountKey(a.email), newConn(a));
     } catch (err) {
       lastError = "The saved Gmail sign-in couldn't be opened on this Windows account. Connect again.";
       log.warn("gmail_credentials_unreadable", { reason: reasonOf(err) });
     }
   }
 
-  async function save(next: SavedCredentials): Promise<void> {
+  /** Writes this account list (and key) to disk; an empty list removes the file. */
+  async function persist(accounts: readonly SavedAccount[], withKey: SavedKey | null): Promise<void> {
     if (!file) return;
-    const stored = { version: 2, store: secrets.kind, sealed: await secrets.seal(JSON.stringify(next)) };
+    if (accounts.length === 0 || !withKey) return rm(file, { force: true });
+    const plain = JSON.stringify({ key: withKey, accounts: [...accounts] } satisfies z.input<typeof SavedCredentials>);
+    const stored = { version: 3, store: secrets.kind, sealed: await secrets.seal(plain) };
     await mkdir(path.dirname(file), { recursive: true });
     const tmp = `${file}.tmp-${process.pid}`;
     await writeFile(tmp, `${JSON.stringify(stored, null, 2)}\n`, { mode: 0o600 });
@@ -316,15 +361,11 @@ export async function createGmailService(opts: {
     }
   }
 
-  function bumpGeneration(): void {
-    generation++;
-    refreshing = null;
-    labelCache = null;
-    access = null;
-  }
+  const savedAccounts = () => [...conns.values()].map((c) => c.saved);
+  const isLive = (conn: Conn) => conns.get(accountKey(conn.saved.email)) === conn;
 
   const changed = () =>
-    new AppError("conflict", "The Gmail connection changed after this was started (it was disconnected or another account signed in). Run the step again.");
+    new AppError("conflict", "That Gmail account's connection changed after this was started (it was removed or signed in again). Run the step again.");
 
   const withTimeout = (signal?: AbortSignal) => (signal ? AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]) : AbortSignal.timeout(REQUEST_TIMEOUT_MS));
 
@@ -348,61 +389,65 @@ export async function createGmailService(opts: {
     return { code, message: detail.slice(0, 300) };
   }
 
-  async function refreshAccess(gen: number): Promise<string> {
-    const c = creds;
-    if (!c) throw notConnected();
+  const expiredError = (email: string) => new AppError("forbidden", conns.size > 1 ? `${email}: ${EXPIRED_MESSAGE}` : EXPIRED_MESSAGE);
+
+  async function refreshAccess(conn: Conn): Promise<string> {
+    const c = conn.saved;
     const res = await postForm(endpoints.token, { client_id: c.clientId, client_secret: c.clientSecret, refresh_token: c.refreshToken, grant_type: "refresh_token" });
-    // The connection may have changed while Google answered: its result belongs to the old one, so drop it.
-    if (gen !== generation) throw changed();
+    // The account may have been removed or signed in again while Google answered: this result belongs to the old sign-in.
+    if (!isLive(conn)) throw changed();
     if (!res.ok) {
       const failure = await tokenFailure(res);
-      if (gen !== generation) throw changed();
+      if (!isLive(conn)) throw changed();
       if (failure.code === "invalid_grant" || failure.code === "invalid_client" || failure.code === "unauthorized_client") {
-        expired = true;
-        lastError = EXPIRED_MESSAGE;
+        conn.expired = true;
+        conn.error = EXPIRED_MESSAGE;
+        conn.access = null;
         log.warn("gmail_signin_expired", { reason: failure.code });
-        throw new AppError("forbidden", EXPIRED_MESSAGE);
+        throw expiredError(c.email);
       }
       throw new AppError("engine_error", `Google refused to refresh the Gmail sign-in: ${failure.message}`);
     }
     const parsed = TokenResponse.safeParse(await res.json().catch(() => null));
-    if (gen !== generation) throw changed();
+    if (!isLive(conn)) throw changed();
     if (!parsed.success) throw new AppError("engine_error", "Google sent a sign-in reply Clockwork couldn't read.");
-    access = { token: parsed.data.access_token, expiresAt: Date.now() + parsed.data.expires_in * 1000 };
-    return access.token;
+    conn.access = { token: parsed.data.access_token, expiresAt: Date.now() + parsed.data.expires_in * 1000 };
+    return conn.access.token;
   }
 
-  function accessToken(gen: number): Promise<string> {
-    if (gen !== generation) return Promise.reject(changed());
-    if (access && access.expiresAt > Date.now() + 60_000) return Promise.resolve(access.token);
-    if (!refreshing) {
-      const p: Promise<string> = refreshAccess(gen).finally(() => {
-        if (refreshing === p) refreshing = null;
+  function accessToken(conn: Conn): Promise<string> {
+    if (!isLive(conn)) return Promise.reject(changed());
+    if (conn.access && conn.access.expiresAt > Date.now() + 60_000) return Promise.resolve(conn.access.token);
+    if (!conn.refreshing) {
+      const p: Promise<string> = refreshAccess(conn).finally(() => {
+        if (conn.refreshing === p) conn.refreshing = null;
       });
-      refreshing = p;
+      conn.refreshing = p;
     }
-    return refreshing;
+    return conn.refreshing;
   }
 
-  const notConnected = () =>
-    new AppError("forbidden", expired ? EXPIRED_MESSAGE : "Gmail isn't connected. Open Connections, Gmail, to connect it.");
+  const notConnected = () => {
+    const anyExpired = [...conns.values()].some((c) => c.expired);
+    return new AppError("forbidden", anyExpired ? EXPIRED_MESSAGE : "Gmail isn't connected. Open Connections, Gmail, to connect it.");
+  };
 
   async function apiFailure(res: Response): Promise<AppError> {
     const parsed = GoogleApiError.safeParse(await res.json().catch(() => null));
     const detail = (parsed.success ? parsed.data.error.message : undefined)?.slice(0, 300) ?? `HTTP ${res.status}`;
-    if (res.status === 404) return new AppError("not_found", "Gmail has no email or label with that id. Use an id from gmail_search.");
+    if (res.status === 404) return new AppError("not_found", "Gmail has no email or label with that id in this account. Use an id (and its account) from gmail_search.");
     if (res.status === 429) return new AppError("engine_error", "Gmail is limiting requests right now. Try again in a minute.");
     if (res.status === 403) return new AppError("forbidden", `Gmail refused: ${detail}`);
     if (res.status === 400) return new AppError("validation_failed", `Gmail rejected the request: ${detail}`);
-    return new AppError("engine_error", `Gmail had a problem (code ${res.status}). Try again in a minute; if it keeps happening, disconnect Gmail and connect it again.`);
+    return new AppError("engine_error", `Gmail had a problem (code ${res.status}). Try again in a minute; if it keeps happening, remove the Gmail account and connect it again.`);
   }
 
-  /** One Gmail REST call for connection `gen`, retried once with a fresh access token when the old one was rejected. */
-  async function call(gen: number, method: "GET" | "POST", pathname: string, body: unknown, signal: AbortSignal): Promise<Response> {
-    if (gen !== generation) throw changed();
-    if (!creds || expired) throw notConnected();
+  /** One Gmail REST call for this sign-in, retried once with a fresh access token when the old one was rejected. */
+  async function call(conn: Conn, method: "GET" | "POST", pathname: string, body: unknown, signal: AbortSignal): Promise<Response> {
+    if (!isLive(conn)) throw changed();
+    if (conn.expired) throw expiredError(conn.saved.email);
     for (let attempt = 0; ; attempt++) {
-      const token = await accessToken(gen);
+      const token = await accessToken(conn);
       const res = await send(
         `${endpoints.api}/gmail/v1/users/me/${pathname}`,
         {
@@ -412,9 +457,9 @@ export async function createGmailService(opts: {
         },
         signal,
       );
-      if (gen !== generation) throw changed();
+      if (!isLive(conn)) throw changed();
       if (res.status === 401 && attempt === 0) {
-        access = null;
+        conn.access = null;
         continue;
       }
       if (!res.ok) throw await apiFailure(res);
@@ -422,8 +467,8 @@ export async function createGmailService(opts: {
     }
   }
 
-  async function json<S extends z.ZodType>(gen: number, schema: S, method: "GET" | "POST", pathname: string, body: unknown, signal: AbortSignal): Promise<z.output<S>> {
-    const res = await call(gen, method, pathname, body, signal);
+  async function json<S extends z.ZodType>(conn: Conn, schema: S, method: "GET" | "POST", pathname: string, body: unknown, signal: AbortSignal): Promise<z.output<S>> {
+    const res = await call(conn, method, pathname, body, signal);
     const parsed = schema.safeParse(await res.json().catch(() => null));
     if (!parsed.success) throw new AppError("engine_error", "Gmail sent a reply Clockwork couldn't read.");
     return parsed.data;
@@ -432,44 +477,65 @@ export async function createGmailService(opts: {
   const METADATA = ["From", "To", "Cc", "Subject", "Message-ID", "References"].map((h) => `metadataHeaders=${encodeURIComponent(h)}`).join("&");
   const id = (raw: string) => encodeURIComponent(raw);
 
-  /** A client pinned to one connection: if the user disconnects or switches account, its calls fail closed. */
-  function clientFor(gen: number, account: string): GmailClient {
+  /** A client pinned to one sign-in: if the account is removed or signed in again, its calls fail closed. */
+  function clientFor(conn: Conn): GmailClient {
     async function labels(signal: AbortSignal): Promise<GmailLabel[]> {
-      if (labelCache && Date.now() - labelCache.at < LABEL_CACHE_MS) return labelCache.labels;
-      const res = await json(gen, LabelList, "GET", "labels", undefined, signal);
+      if (conn.labelCache && Date.now() - conn.labelCache.at < LABEL_CACHE_MS) return conn.labelCache.labels;
+      const res = await json(conn, LabelList, "GET", "labels", undefined, signal);
       const list = (res.labels ?? []).map((l) => ({ id: l.id, name: l.name }));
-      if (gen === generation) labelCache = { at: Date.now(), labels: list };
+      conn.labelCache = { at: Date.now(), labels: list };
       return list;
     }
     const labelNames = async (signal: AbortSignal) => new Map((await labels(signal)).map((l) => [l.id, l.name]));
     async function summaries(ids: readonly string[], signal: AbortSignal): Promise<GmailSummary[]> {
       const names = await labelNames(signal);
-      const messages = await mapLimit(ids, FETCH_CONCURRENCY, (m) => json(gen, ApiMessage, "GET", `messages/${id(m)}?format=metadata&${METADATA}`, undefined, signal));
+      const messages = await mapLimit(ids, FETCH_CONCURRENCY, (m) => json(conn, ApiMessage, "GET", `messages/${id(m)}?format=metadata&${METADATA}`, undefined, signal));
       return messages.map((m) => toSummary(m, names));
     }
     return {
-      account,
+      account: conn.saved.email,
       async search(query, max, signal) {
-        const list = await json(gen, MessageList, "GET", `messages?q=${encodeURIComponent(query)}&maxResults=${max}`, undefined, signal);
+        const list = await json(conn, MessageList, "GET", `messages?q=${encodeURIComponent(query)}&maxResults=${max}`, undefined, signal);
         return summaries((list.messages ?? []).map((m) => m.id), signal);
       },
       summaries,
       async read(messageId, signal) {
-        const [m, names] = await Promise.all([json(gen, ApiMessage, "GET", `messages/${id(messageId)}?format=full`, undefined, signal), labelNames(signal)]);
+        const [m, names] = await Promise.all([json(conn, ApiMessage, "GET", `messages/${id(messageId)}?format=full`, undefined, signal), labelNames(signal)]);
         return { ...toSummary(m, names), body: messageText(m.payload), attachments: m.payload ? collectAttachments(m.payload, []) : [] };
       },
       labels,
       async createLabel(name, signal) {
-        const created = await json(gen, ApiLabel, "POST", "labels", { name, labelListVisibility: "labelShow", messageListVisibility: "show" }, signal);
-        labelCache = null;
+        const created = await json(conn, ApiLabel, "POST", "labels", { name, labelListVisibility: "labelShow", messageListVisibility: "show" }, signal);
+        conn.labelCache = null;
         return { id: created.id, name: created.name };
       },
       async modify(ids, addLabelIds, removeLabelIds, signal) {
-        await call(gen, "POST", "messages/batchModify", { ids, addLabelIds, removeLabelIds }, signal);
+        await call(conn, "POST", "messages/batchModify", { ids, addLabelIds, removeLabelIds }, signal);
       },
       async createDraft(rawMime, threadId, signal) {
         const message = { raw: Buffer.from(rawMime, "utf8").toString("base64url"), ...(threadId ? { threadId } : {}) };
-        return (await json(gen, Draft, "POST", "drafts", { message }, signal)).id;
+        return (await json(conn, Draft, "POST", "drafts", { message }, signal)).id;
+      },
+    };
+  }
+
+  function mailboxes(): GmailMailboxes {
+    const live = [...conns.values()].filter((c) => !c.expired);
+    if (live.length === 0) throw notConnected();
+    const clients = live.map(clientFor);
+    const accounts = clients.map((c) => c.account);
+    return {
+      accounts,
+      all: clients,
+      pick(account) {
+        if (account === undefined) {
+          if (clients.length === 1) return clients[0]!;
+          throw new AppError("validation_failed", `Several Gmail accounts are connected (${accounts.join(", ")}). Set account to the one this is about.`);
+        }
+        const hit = clients.find((c) => accountKey(c.account) === accountKey(account));
+        if (hit) return hit;
+        if (conns.get(accountKey(account))?.expired) throw expiredError(account);
+        throw new AppError("validation_failed", `No connected Gmail account is ${account}. Connected: ${accounts.join(", ")}.`);
       },
     };
   }
@@ -488,13 +554,12 @@ export async function createGmailService(opts: {
   }
 
   async function completeSignIn(p: PendingConnect, code: string): Promise<string> {
-    // The user can cancel (or disconnect, or start another sign-in) while Google answers; that must win.
-    const startedAt = generation;
+    // The user can cancel (or start another sign-in) while Google answers; that must win.
     const cancelled = () => new AppError("conflict", "The Gmail sign-in was cancelled in Clockwork before it finished.");
     const res = await postForm(endpoints.token, {
       code,
-      client_id: p.clientId,
-      client_secret: p.clientSecret,
+      client_id: p.key.clientId,
+      client_secret: p.key.clientSecret,
       redirect_uri: p.redirectUri,
       grant_type: "authorization_code",
       code_verifier: p.verifier,
@@ -505,31 +570,42 @@ export async function createGmailService(opts: {
     if (!tokens.data.refresh_token) {
       throw new AppError("engine_error", "Google didn't grant a lasting sign-in. Remove Clockwork at myaccount.google.com/permissions, then connect again.");
     }
+    const refreshToken = tokens.data.refresh_token;
     const profileRes = await send(`${endpoints.api}/gmail/v1/users/me/profile`, { headers: { authorization: `Bearer ${tokens.data.access_token}` } });
     if (!profileRes.ok) throw await apiFailure(profileRes);
     const profile = Profile.safeParse(await profileRes.json().catch(() => null));
     if (!profile.success) throw new AppError("engine_error", "Gmail sent a reply Clockwork couldn't read.");
-    const next = { clientId: p.clientId, clientSecret: p.clientSecret, refreshToken: tokens.data.refresh_token, email: profile.data.emailAddress };
-    if (pending !== p || generation !== startedAt) throw cancelled();
-    await save(next);
-    if (generation !== startedAt) {
-      // Cancelled while the file was being written: take it back off disk.
-      if (file) await rm(file, { force: true });
-      throw cancelled();
-    }
-    bumpGeneration();
-    creds = next;
-    expired = false;
-    lastError = null;
-    access = { token: tokens.data.access_token, expiresAt: Date.now() + tokens.data.expires_in * 1000 };
-    log.info("gmail_connected");
-    return next.email;
+    const email = profile.data.emailAddress;
+    const saved: SavedAccount = { clientId: p.key.clientId, clientSecret: p.key.clientSecret, refreshToken, email };
+
+    return serial(async () => {
+      if (pending !== p) throw cancelled();
+      const k = accountKey(email);
+      // The same account signing in again keeps its place in the list; a new one goes last.
+      const next = conns.has(k) ? savedAccounts().map((a) => (accountKey(a.email) === k ? saved : a)) : [...savedAccounts(), saved];
+      await persist(next, p.key);
+      if (pending !== p) {
+        // Cancelled while the file was being written: put the old list back on disk.
+        await persist(savedAccounts(), key);
+        throw cancelled();
+      }
+      const conn = newConn(saved);
+      conn.access = { token: tokens.data.access_token, expiresAt: Date.now() + tokens.data.expires_in * 1000 };
+      conns.set(k, conn); // replaces (and so retires) an older sign-in of this account
+      key = p.key;
+      lastError = null;
+      log.info("gmail_connected", { accounts: conns.size });
+      return email;
+    });
   }
 
   async function onCallback(p: PendingConnect, req: IncomingMessage, res: ServerResponse): Promise<void> {
     const reply = (status: number, title: string, detail: string, then?: () => void) => {
       res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" });
       res.end(callbackPage(title, detail), then);
+    };
+    const finish = () => {
+      if (pending === p) closePending();
     };
     const url = new URL(req.url ?? "/", p.redirectUri);
     if (req.method !== "GET" || url.pathname !== "/") return reply(404, "Not found", "");
@@ -541,15 +617,15 @@ export async function createGmailService(opts: {
       const googleError = url.searchParams.get("error");
       lastError = googleError === "access_denied" ? ACCESS_DENIED_MESSAGE : "Google didn't finish the sign-in.";
       log.warn("gmail_connect_failed", { reason: googleError ?? "no_code" });
-      return reply(200, "Gmail wasn't connected", lastError, closePending);
+      return reply(200, "Gmail wasn't connected", lastError, finish);
     }
     try {
       const email = await completeSignIn(p, code);
-      reply(200, "Gmail connected", `Clockwork can now work in ${email}. You can close this tab.`, closePending);
+      reply(200, "Gmail connected", `Clockwork can now work in ${email}. You can close this tab.`, finish);
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);
       log.warn("gmail_connect_failed", { reason: reasonOf(err) });
-      reply(200, "Gmail wasn't connected", lastError, closePending);
+      reply(200, "Gmail wasn't connected", lastError, finish);
     }
   }
 
@@ -557,18 +633,17 @@ export async function createGmailService(opts: {
 
   return {
     status() {
-      const state = pending ? "pending" : creds ? (expired ? "expired" : "connected") : "disconnected";
-      return { state, email: creds?.email ?? null, error: lastError };
+      return {
+        accounts: [...conns.values()].map((c) => ({ email: c.saved.email, state: c.expired ? "expired" : "connected", error: c.error })),
+        pending: pending !== null,
+        error: lastError,
+      };
     },
-    isConnected: () => creds !== null && !expired,
-    client() {
-      if (!creds || expired) throw notConnected();
-      return clientFor(generation, creds.email);
-    },
-    async beginConnect(body) {
-      const clientId = body?.clientId ?? creds?.clientId;
-      const clientSecret = body?.clientSecret ?? creds?.clientSecret;
-      if (!clientId || !clientSecret) throw new AppError("validation_failed", "Paste the key ID and key password from Google first.");
+    isConnected: () => [...conns.values()].some((c) => !c.expired),
+    mailboxes,
+    async beginConnect(body, hint) {
+      const useKey: SavedKey | null = body ? { clientId: body.clientId, clientSecret: body.clientSecret } : key;
+      if (!useKey) throw new AppError("validation_failed", "Paste the key ID and key password from Google first.");
       const state = randomBytes(16).toString("base64url");
       const verifier = randomBytes(48).toString("base64url");
       const challenge = createHash("sha256").update(verifier).digest("base64url");
@@ -593,33 +668,41 @@ export async function createGmailService(opts: {
         closePending();
       }, CONNECT_WINDOW_MS);
       timer.unref();
-      current = { server, timer, state, verifier, redirectUri, clientId, clientSecret, handling: false };
+      current = { server, timer, state, verifier, redirectUri, key: useKey, handling: false };
       pending = current;
       const url = new URL(endpoints.authorize);
       url.search = new URLSearchParams({
-        client_id: clientId,
+        client_id: useKey.clientId,
         redirect_uri: redirectUri,
         response_type: "code",
         scope: GMAIL_SCOPE,
         access_type: "offline",
-        prompt: "consent",
+        // select_account: the browser may already be signed in to another Google account; let the user pick.
+        prompt: "consent select_account",
         state,
         code_challenge: challenge,
         code_challenge_method: "S256",
+        ...(hint ? { login_hint: hint } : {}),
       }).toString();
       return { authUrl: url.toString() };
     },
-    async disconnect() {
+    cancelSignIn() {
       closePending();
-      const old = creds;
-      bumpGeneration();
-      creds = null;
-      expired = false;
       lastError = null;
-      if (file) await rm(file, { force: true });
-      // Best effort: tell Google to drop the grant too. Locally it is gone either way.
-      if (old) await postForm(endpoints.revoke, { token: old.refreshToken }).catch((err: unknown) => log.warn("gmail_revoke_failed", { reason: reasonOf(err) }));
-      log.info("gmail_disconnected");
+    },
+    disconnect(account) {
+      return serial(async () => {
+        const k = accountKey(account);
+        const old = conns.get(k);
+        if (!old) throw new AppError("not_found", `No Gmail account ${account} is connected.`);
+        const rest = savedAccounts().filter((a) => accountKey(a.email) !== k);
+        await persist(rest, rest.length ? key : null);
+        conns.delete(k); // retires every client pinned to it
+        if (conns.size === 0) key = null;
+        // Best effort: tell Google to drop the grant too. Locally it is gone either way.
+        await postForm(endpoints.revoke, { token: old.saved.refreshToken }).catch((err: unknown) => log.warn("gmail_revoke_failed", { reason: reasonOf(err) }));
+        log.info("gmail_disconnected", { accounts: conns.size });
+      });
     },
     dispose: closePending,
   };

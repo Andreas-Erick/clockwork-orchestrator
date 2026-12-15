@@ -84,6 +84,7 @@ interface FakeGoogle {
   /** The account the next sign-in belongs to, and the access token it is issued. */
   email: string;
   signInAccess: string;
+  signInRefresh: string;
   /** While set, refresh-token requests wait for it (to race a refresh against a new sign-in). */
   refreshGate: Promise<void> | null;
   /** While set, sign-in code exchanges wait for it (to race Google's callback against a cancel). */
@@ -91,7 +92,7 @@ interface FakeGoogle {
 }
 
 async function fakeGoogle(): Promise<FakeGoogle> {
-  const state: Omit<FakeGoogle, "url"> = { calls: [], failNext: [], refresh: "ok", challenge: null, email: "me@example.com", signInAccess: "at-1", refreshGate: null, signInGate: null };
+  const state: Omit<FakeGoogle, "url"> = { calls: [], failNext: [], refresh: "ok", challenge: null, email: "me@example.com", signInAccess: "at-1", signInRefresh: "rt-1", refreshGate: null, signInGate: null };
   const json = (res: ServerResponse, status: number, body: unknown) => {
     res.writeHead(status, { "content-type": "application/json" });
     res.end(JSON.stringify(body));
@@ -106,7 +107,7 @@ async function fakeGoogle(): Promise<FakeGoogle> {
         const verifier = form.get("code_verifier") ?? "";
         const pkceOk = createHash("sha256").update(verifier).digest("base64url") === state.challenge;
         if (form.get("code") !== "good-code" || !pkceOk || form.get("client_secret") !== CLIENT.clientSecret) return json(res, 400, { error: "invalid_grant" });
-        return json(res, 200, { access_token: state.signInAccess, expires_in: 3600, refresh_token: "rt-1" });
+        return json(res, 200, { access_token: state.signInAccess, expires_in: 3600, refresh_token: state.signInRefresh });
       }
       if (state.refreshGate) await state.refreshGate;
       if (state.refresh === "invalid_grant") return json(res, 400, { error: "invalid_grant", error_description: "Token has been expired or revoked." });
@@ -150,7 +151,7 @@ async function connected(): Promise<{ g: FakeGoogle; gmail: GmailService; dataDi
   onCleanup(() => gmail.dispose());
   const { authUrl } = await gmail.beginConnect(CLIENT);
   expect((await finishSignIn(g, authUrl)).status).toBe(200);
-  const ctx: ToolContext = { rootReal: dataDir, readOnly: false, signal: new AbortController().signal, gmail: gmail.client() };
+  const ctx: ToolContext = { rootReal: dataDir, readOnly: false, signal: new AbortController().signal, gmail: gmail.mailboxes() };
   return { g, gmail, dataDir, ctx };
 }
 
@@ -168,25 +169,25 @@ describe("Gmail sign-in", () => {
     expect(auth.searchParams.get("code_challenge_method")).toBe("S256");
     expect(auth.searchParams.get("access_type")).toBe("offline");
     expect(new URL(auth.searchParams.get("redirect_uri")!).hostname).toBe("127.0.0.1");
-    expect(gmail.status().state).toBe("pending");
+    expect(gmail.status().pending).toBe(true);
 
     const forged = new URL(auth.searchParams.get("redirect_uri")!);
     forged.search = new URLSearchParams({ state: "guessed", code: "good-code" }).toString();
     expect((await fetch(forged)).status).toBe(400);
-    expect(gmail.status().state).toBe("pending");
+    expect(gmail.status().pending).toBe(true);
 
     const page = await finishSignIn(g, authUrl);
     expect(await page.text()).toContain("Gmail connected");
-    expect(gmail.status()).toEqual({ state: "connected", email: "me@example.com", error: null });
+    expect(gmail.status()).toEqual({ accounts: [{ email: "me@example.com", state: "connected", error: null }], pending: false, error: null });
     // Sealed at rest: neither the refresh token nor the client secret is in the file (SEC-04).
     const onDisk = readFileSync(path.join(dataDir, CREDENTIALS_FILE), "utf8");
-    expect(JSON.parse(onDisk)).toMatchObject({ version: 2, store: "dpapi" });
+    expect(JSON.parse(onDisk)).toMatchObject({ version: 3, store: "dpapi" });
     expect(onDisk).not.toContain("rt-1");
     expect(onDisk).not.toContain(CLIENT.clientSecret);
 
     // A restart picks the sign-in up from disk.
     const again = await createGmailService({ dataDir, log: silent, endpoints: endpointsFor(g), secrets: testSecretStore });
-    expect(again.status()).toMatchObject({ state: "connected", email: "me@example.com" });
+    expect(again.status()).toEqual({ accounts: [{ email: "me@example.com", state: "connected", error: null }], pending: false, error: null });
   });
 
   it("reports a cancelled sign-in and stays disconnected", async () => {
@@ -195,8 +196,8 @@ describe("Gmail sign-in", () => {
     onCleanup(() => gmail.dispose());
     const { authUrl } = await gmail.beginConnect(CLIENT);
     await finishSignIn(g, authUrl, { error: "access_denied" });
-    expect(gmail.status()).toEqual({ state: "disconnected", email: null, error: ACCESS_DENIED_MESSAGE });
-    expect(() => gmail.client()).toThrow(/isn't connected/);
+    expect(gmail.status()).toEqual({ accounts: [], pending: false, error: ACCESS_DENIED_MESSAGE });
+    expect(() => gmail.mailboxes()).toThrow(/isn't connected/);
   });
 
   it("refreshes a rejected access token once, and marks the sign-in expired when Google revokes it", async () => {
@@ -209,16 +210,17 @@ describe("Gmail sign-in", () => {
     g.refresh = "invalid_grant";
     g.failNext.push(401);
     await expect(gmailSearch.run({ query: "in:inbox", max: 5 }, ctx)).rejects.toThrow(EXPIRED_MESSAGE);
-    expect(gmail.status().state).toBe("expired");
+    expect(gmail.status().accounts).toEqual([{ email: "me@example.com", state: "expired", error: EXPIRED_MESSAGE }]);
     expect(gmail.isConnected()).toBe(false);
   });
 
   it("disconnect forgets the sign-in locally and asks Google to revoke it", async () => {
     const { g, gmail, dataDir } = await connected();
-    await gmail.disconnect();
+    await gmail.disconnect("ME@example.com");
     expect(existsSync(path.join(dataDir, CREDENTIALS_FILE))).toBe(false);
     expect(g.calls.find((c) => c.url === "/revoke")?.body).toBe("token=rt-1");
-    expect(gmail.status().state).toBe("disconnected");
+    expect(gmail.status()).toEqual({ accounts: [], pending: false, error: null });
+    await expect(gmail.disconnect("me@example.com")).rejects.toThrow(/No Gmail account/);
   });
 
   it("keeps its credential file out of model reads", () => {
@@ -316,7 +318,7 @@ describe("Gmail tools", () => {
 describe("Gmail over the API and in a delegated run", () => {
   it("validates the OAuth client, and a reconnect needs a saved one", async () => {
     const { app } = await bootApp();
-    expect(await getJson(app, "/api/gmail")).toEqual({ state: "disconnected", email: null, error: null });
+    expect(await getJson(app, "/api/gmail")).toEqual({ accounts: [], pending: false, error: null });
     expect((await postJson(app, "/api/gmail/connect", { clientId: "not-a-client", clientSecret: "GOCSPX-secret" })).status).toBe(422);
     expect((await postJson(app, "/api/gmail/reconnect")).status).toBe(422);
   });
@@ -345,7 +347,7 @@ describe("Gmail over the API and in a delegated run", () => {
     const started = await postJson(app, "/api/gmail/connect", CLIENT);
     expect(started.status).toBe(200);
     await finishSignIn(g, ((await started.json()) as { authUrl: string }).authUrl);
-    expect(await getJson(app, "/api/gmail")).toMatchObject({ state: "connected", email: "me@example.com" });
+    expect(await getJson(app, "/api/gmail")).toEqual({ accounts: [{ email: "me@example.com", state: "connected", error: null }], pending: false, error: null });
 
     const id = await startTask(app, await createWorkspace(app, tempDir("co-ws-")), "Archive my receipts");
     await waitForTaskState(app, id, "awaiting_plan_approval");
@@ -360,6 +362,145 @@ describe("Gmail over the API and in a delegated run", () => {
     await waitForTaskState(app, id, "done");
     expect(JSON.parse(apiCalls(g).find((c) => c.url.endsWith("batchModify"))!.body)).toEqual({ ids: ["msg00002"], addLabelIds: [], removeLabelIds: ["INBOX"] });
     expect((await taskView(app, id)).toolCalls[0]?.status).toBe("done");
+  });
+});
+
+describe("several Gmail accounts (ADR-0019)", () => {
+  /** me@example.com, then work@example.com added with the saved key, each with its own tokens. */
+  async function twoAccounts() {
+    const first = await connected();
+    const { g, gmail } = first;
+    g.email = "work@example.com";
+    g.signInAccess = "at-W";
+    g.signInRefresh = "rt-W";
+    const { authUrl } = await gmail.beginConnect(); // "Add another account": no key pasted
+    expect(new URL(authUrl).searchParams.get("prompt")).toBe("consent select_account");
+    expect((await finishSignIn(g, authUrl)).status).toBe(200);
+    const ctx: ToolContext = { ...first.ctx, gmail: gmail.mailboxes() };
+    return { ...first, ctx };
+  }
+
+  it("adds a second account with the saved key, keeps both across a restart, and reconnects one by name", async () => {
+    const { g, gmail, dataDir } = await twoAccounts();
+    const both = {
+      accounts: [
+        { email: "me@example.com", state: "connected", error: null },
+        { email: "work@example.com", state: "connected", error: null },
+      ],
+      pending: false,
+      error: null,
+    };
+    expect(gmail.status()).toEqual(both);
+    const onDisk = readFileSync(path.join(dataDir, CREDENTIALS_FILE), "utf8");
+    expect(onDisk).not.toContain("rt-W");
+    const again = await createGmailService({ dataDir, log: silent, endpoints: endpointsFor(g), secrets: testSecretStore });
+    onCleanup(() => again.dispose());
+    expect(again.status()).toEqual(both);
+    // Reconnecting an account asks Google for that one, and it keeps its place in the list.
+    const { authUrl } = await again.beginConnect(undefined, "me@example.com");
+    expect(new URL(authUrl).searchParams.get("login_hint")).toBe("me@example.com");
+    g.email = "me@example.com";
+    await finishSignIn(g, authUrl);
+    expect(again.status()).toEqual(both);
+  });
+
+  it("search looks in every account and tags each result; the other tools need the account", async () => {
+    const { g, ctx } = await twoAccounts();
+    const out = await gmailSearch.run(gmailSearch.input.parse({ query: "in:inbox", max: 3 }), ctx);
+    expect(out.startsWith(UNTRUSTED_EMAIL_NOTE)).toBe(true);
+    expect(out).toContain('3 emails for "in:inbox" across me@example.com, work@example.com, newest first:');
+    expect(out).toMatch(/1\. id=msg00001 · account=(me|work)@example\.com · 2026-12-10 09:14 UTC/);
+    expect(out).toContain("account=me@example.com");
+    expect(out).toContain("account=work@example.com");
+    const searchAuth = apiCalls(g).filter((c) => c.url.includes("messages?q=")).map((c) => c.auth);
+    expect(searchAuth.sort()).toEqual(["Bearer at-1", "Bearer at-W"]);
+    expect(await gmailSearch.preview(gmailSearch.input.parse({ query: "x" }), ctx)).toMatchObject({ account: "me@example.com, work@example.com" });
+
+    await expect(gmailRead.run(gmailRead.input.parse({ id: "msg00001" }), ctx)).rejects.toThrow(/Several Gmail accounts are connected \(me@example\.com, work@example\.com\)/);
+    await expect(gmailRead.run(gmailRead.input.parse({ id: "msg00001", account: "nobody@example.com" }), ctx)).rejects.toThrow(/No connected Gmail account is nobody@example\.com/);
+    const read = await gmailRead.run(gmailRead.input.parse({ id: "msg00001", account: "WORK@example.com" }), ctx);
+    expect(read).toContain("id=msg00001 thread=thr00001 account=work@example.com");
+    expect(apiCalls(g).at(-1)?.auth).toBe("Bearer at-W");
+
+    const draft = gmailDraft.input.parse({ to: ["alice@example.com"], body: "Yes", replyTo: "msg00001", account: "work@example.com" });
+    expect(await gmailDraft.preview(draft, ctx)).toMatchObject({ kind: "email_draft", account: "work@example.com" });
+    await gmailDraft.run(draft, ctx);
+    expect(apiCalls(g).find((c) => c.url.endsWith("/drafts"))?.auth).toBe("Bearer at-W");
+    const label = gmailLabel.input.parse({ ids: ["msg00002"], remove: ["INBOX"], account: "me@example.com" });
+    expect(await gmailLabel.preview(label, ctx)).toMatchObject({ kind: "email_labels", account: "me@example.com" });
+  });
+
+  it("a search names an account that fails, and still returns the others", async () => {
+    const { g, gmail, ctx } = await twoAccounts();
+    g.refresh = "invalid_grant";
+    g.failNext.push(401); // the first account's token is rejected, and its refresh is refused
+    const out = await gmailSearch.run(gmailSearch.input.parse({ query: "in:inbox", max: 5 }), ctx);
+    expect(out).toMatch(/Not searched: (me|work)@example\.com: /);
+    expect(out).toContain("emails for");
+    expect(gmail.status().accounts.filter((a) => a.state === "expired")).toHaveLength(1);
+    expect(gmail.isConnected()).toBe(true);
+  });
+
+  it("removing one account revokes only its sign-in and retires only its approved work", async () => {
+    const { g, gmail, dataDir, ctx } = await twoAccounts();
+    await gmail.disconnect("work@example.com");
+    expect(g.calls.filter((c) => c.url === "/revoke").map((c) => c.body)).toEqual(["token=rt-W"]);
+    expect(gmail.status().accounts.map((a) => a.email)).toEqual(["me@example.com"]);
+    await expect(gmailRead.run(gmailRead.input.parse({ id: "msg00001", account: "work@example.com" }), ctx)).rejects.toThrow(/connection changed/);
+    expect(await gmailRead.run(gmailRead.input.parse({ id: "msg00001", account: "me@example.com" }), ctx)).toContain("Lunch");
+    // With one account left, account is optional again.
+    expect(await gmailRead.run(gmailRead.input.parse({ id: "msg00001" }), { ...ctx, gmail: gmail.mailboxes() })).not.toContain("account=");
+    const restarted = await createGmailService({ dataDir, log: silent, endpoints: endpointsFor(g), secrets: testSecretStore });
+    expect(restarted.status().accounts.map((a) => a.email)).toEqual(["me@example.com"]);
+  });
+
+  it("loads a one-account file from before ADR-0019", async () => {
+    const dataDir = tempDir("co-gmail-");
+    const old = { ...CLIENT, refreshToken: "rt-old", email: "me@example.com" };
+    writeFileSync(path.join(dataDir, CREDENTIALS_FILE), JSON.stringify({ version: 2, store: "dpapi", sealed: await testSecretStore.seal(JSON.stringify(old)) }));
+    const gmail = await createGmailService({ dataDir, log: silent, secrets: testSecretStore });
+    expect(gmail.status()).toEqual({ accounts: [{ email: "me@example.com", state: "connected", error: null }], pending: false, error: null });
+    // Its key is the saved key, so another account can be added without pasting it again.
+    expect(new URL((await gmail.beginConnect()).authUrl).searchParams.get("client_id")).toBe(CLIENT.clientId);
+    gmail.dispose();
+  });
+
+  it("cancelling a sign-in keeps the accounts already connected", async () => {
+    const { gmail } = await connected();
+    await gmail.beginConnect();
+    expect(gmail.status().pending).toBe(true);
+    gmail.cancelSignIn();
+    expect(gmail.status()).toEqual({ accounts: [{ email: "me@example.com", state: "connected", error: null }], pending: false, error: null });
+  });
+
+  it("over the API: add, cancel, and remove one account by address", async () => {
+    const g = await fakeGoogle();
+    const { app } = await bootApp({ host: { gmailEndpoints: endpointsFor(g) } });
+    await finishSignIn(g, ((await (await postJson(app, "/api/gmail/connect", CLIENT)).json()) as { authUrl: string }).authUrl);
+    g.email = "work@example.com";
+    g.signInRefresh = "rt-W";
+    const added = await postJson(app, "/api/gmail/reconnect", {});
+    await finishSignIn(g, ((await added.json()) as { authUrl: string }).authUrl);
+    expect((await postJson(app, "/api/gmail/reconnect", { account: "not an address" })).status).toBe(422);
+    const pending = await postJson(app, "/api/gmail/reconnect", { account: "me@example.com" });
+    expect(pending.status).toBe(200);
+    expect((await fetch(`${app.url}/api/gmail/sign-in`, { method: "DELETE" })).status).toBe(204);
+    expect((await fetch(`${app.url}/api/gmail/accounts/${encodeURIComponent("work@example.com")}`, { method: "DELETE" })).status).toBe(204);
+    expect((await fetch(`${app.url}/api/gmail/accounts/${encodeURIComponent("work@example.com")}`, { method: "DELETE" })).status).toBe(404);
+    expect(await getJson(app, "/api/gmail")).toEqual({ accounts: [{ email: "me@example.com", state: "connected", error: null }], pending: false, error: null });
+  });
+
+  it("chat and task steps name every mailbox", async () => {
+    const { mailAccess, mailDirective } = await import("../src/chat-mail.ts");
+    const { todayFor } = await import("../src/delegation.ts");
+    const { gmail } = await twoAccounts();
+    const access = mailAccess(gmail, true, false);
+    expect(access).toEqual({ kind: "tools", accounts: ["me@example.com", "work@example.com"] });
+    expect(mailDirective(access)).toContain("connected 2 Gmail mailboxes (me@example.com, work@example.com)");
+    const step = todayFor(["gmail_read"], new Date(), gmail.mailboxes().accounts);
+    expect(step).toContain("Connected Gmail accounts: me@example.com, work@example.com.");
+    expect(step).not.toContain("after:"); // date ranges only for steps that search
+    expect(todayFor(["gmail_search"], new Date(), ["me@example.com"])).not.toContain("Connected Gmail accounts");
   });
 });
 
@@ -426,7 +567,7 @@ describe("Gmail in chat", () => {
     expect(isMailChatTool("gmail_label")).toBe(false);
     expect(isMailChatTool("gmail_draft")).toBe(false);
     const { gmail } = await connected();
-    expect(mailAccess(gmail, true, false)).toEqual({ kind: "tools", account: "me@example.com" });
+    expect(mailAccess(gmail, true, false)).toEqual({ kind: "tools", accounts: ["me@example.com"] });
     const bad = await runMailLookup("gmail_read", { id: "../../etc" }, gmail, new AbortController().signal);
     expect(bad.lookup.ok).toBe(false);
     expect(bad.text).toMatch(/^Error: invalid arguments/);
@@ -454,7 +595,7 @@ describe("Gmail credentials on disk", () => {
     const lines: string[] = [];
     const log = createLogger({ level: "debug", domain: "test", write: (l) => lines.push(l) });
     const gmail = await createGmailService({ dataDir, log, secrets: testSecretStore });
-    expect(gmail.status()).toMatchObject({ state: "disconnected", error: expect.stringMatching(/couldn't be opened/) });
+    expect(gmail.status()).toMatchObject({ accounts: [], error: expect.stringMatching(/couldn't be opened/) });
     expect(lines.some((l) => l.includes("gmail_credentials_unreadable"))).toBe(true);
     expect(lines.join("\n")).not.toContain("SECRET-TOKEN");
   });
@@ -462,7 +603,7 @@ describe("Gmail credentials on disk", () => {
   it("refuses a sealed file when this machine has no keystore that can open it", async () => {
     const dataDir = tempDir("co-gmail-");
     writeFileSync(path.join(dataDir, CREDENTIALS_FILE), JSON.stringify({ version: 2, store: "dpapi", sealed: "AAAA" }));
-    expect((await createGmailService({ dataDir, log: silent, secrets: plainSecretStore })).status().state).toBe("disconnected");
+    expect((await createGmailService({ dataDir, log: silent, secrets: plainSecretStore })).status().accounts).toEqual([]);
   });
 
   it.runIf(process.platform === "win32")("seals and opens with real Windows DPAPI", async () => {
@@ -503,7 +644,7 @@ describe("Gmail security regressions (2026-12-12 audit)", () => {
     expect(assessPlanRisk(plan)).toMatchObject({ trifecta: true, egressTools: ["gmail_draft"] });
   });
 
-  it("SEC-03: a refresh that finishes after a new sign-in can't overwrite it, and approved work for the old connection fails closed", async () => {
+  it("SEC-03: a refresh that finishes after the account signs in again can't overwrite it, and approved work for the old sign-in fails closed", async () => {
     const { g, gmail, ctx: oldCtx } = await connected();
     let release!: () => void;
     g.refreshGate = new Promise<void>((r) => (release = r));
@@ -512,19 +653,20 @@ describe("Gmail security regressions (2026-12-12 audit)", () => {
     const oldSearch = gmailSearch.run({ query: "in:inbox", max: 5 }, oldCtx);
     await expect.poll(() => g.calls.some((c) => c.url === "/token" && c.body.includes("grant_type=refresh_token"))).toBe(true);
 
-    g.email = "other@example.com";
     g.signInAccess = "at-B";
-    await finishSignIn(g, (await gmail.beginConnect(CLIENT)).authUrl);
+    g.signInRefresh = "rt-B";
+    await finishSignIn(g, (await gmail.beginConnect(undefined, "me@example.com")).authUrl);
     release();
     g.refreshGate = null;
 
     await expect(oldSearch).rejects.toThrow(/connection changed/);
-    expect(gmail.status()).toEqual({ state: "connected", email: "other@example.com", error: null });
+    // The late invalid_grant belonged to the old sign-in, so the new one isn't marked expired.
+    expect(gmail.status()).toEqual({ accounts: [{ email: "me@example.com", state: "connected", error: null }], pending: false, error: null });
     const draftsBefore = apiCalls(g).filter((c) => c.url.endsWith("/drafts")).length;
     await expect(gmailDraft.run(gmailDraft.input.parse({ to: ["a@example.com"], subject: "s", body: "b" }), oldCtx)).rejects.toThrow(/connection changed/);
     expect(apiCalls(g).filter((c) => c.url.endsWith("/drafts")).length).toBe(draftsBefore);
 
-    const newCtx: ToolContext = { ...oldCtx, gmail: gmail.client() };
+    const newCtx: ToolContext = { ...oldCtx, gmail: gmail.mailboxes() };
     await gmailSearch.run({ query: "in:inbox", max: 5 }, newCtx);
     expect(apiCalls(g).at(-1)?.auth).toBe("Bearer at-B");
   });
@@ -548,7 +690,7 @@ describe("Gmail security regressions (2026-12-12 audit)", () => {
     const gmail = await createGmailService({ dataDir, log: silent, endpoints: endpointsFor(g), secrets: testSecretStore });
     onCleanup(() => gmail.dispose());
     await finishSignIn(g, (await gmail.beginConnect(CLIENT)).authUrl);
-    expect(gmail.status().state).toBe("disconnected");
+    expect(gmail.status().accounts).toEqual([]);
     expect(readdirSync(dataDir)).toEqual([CREDENTIALS_FILE]);
     expect(isSecretFile(`data/${CREDENTIALS_FILE}.tmp-1234`)).toBe(true);
   });
@@ -563,15 +705,15 @@ describe("Gmail security regressions (2026-12-12 audit)", () => {
     const page = finishSignIn(g, (await gmail.beginConnect(CLIENT)).authUrl);
     await expect.poll(() => g.calls.some((c) => c.url === "/token" && c.body.includes("grant_type=authorization_code"))).toBe(true);
 
-    await gmail.disconnect(); // the user clicks Cancel sign-in while the code exchange is in flight
+    gmail.cancelSignIn(); // the user clicks Cancel sign-in while the code exchange is in flight
     release();
     expect(await (await page).text()).toContain("cancelled in Clockwork");
 
-    expect(gmail.status().state).toBe("disconnected");
-    expect(() => gmail.client()).toThrow(/isn't connected/);
+    expect(gmail.status().accounts).toEqual([]);
+    expect(() => gmail.mailboxes()).toThrow(/isn't connected/);
     expect(existsSync(path.join(dataDir, CREDENTIALS_FILE))).toBe(false);
     const restarted = await createGmailService({ dataDir, log: silent, endpoints: endpointsFor(g), secrets: testSecretStore });
-    expect(restarted.status().state).toBe("disconnected");
+    expect(restarted.status().accounts).toEqual([]);
   });
 
   it("SEC-08: two overlapping connects leave exactly one live callback listener", async () => {

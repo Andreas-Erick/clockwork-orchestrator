@@ -1,6 +1,6 @@
 # ADR-0009: A Gmail connector that reads, labels and drafts, but never sends
 
-Status: Accepted · Date: 2026-12-12
+Status: Accepted · Date: 2026-12-12 · Several accounts: see ADR-0019
 
 ## Context
 

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { AppError, GMAIL_FORBIDDEN_LABELS, GmailMessageId, type ToolPreview } from "@co/core";
-import { buildDraftMime, type DraftParts, type GmailClient, type GmailLabel, type GmailSummary } from "./gmail.ts";
+import { buildDraftMime, type DraftParts, type GmailClient, type GmailLabel, type GmailMailboxes, type GmailSummary } from "./gmail.ts";
 import type { ToolContext, ToolDefinition } from "./tools.ts";
 
 /**
@@ -16,56 +16,81 @@ export const UNTRUSTED_EMAIL_NOTE =
 
 const define = <S extends z.ZodType>(def: ToolDefinition<S>): ToolDefinition<S> => def;
 
-function gmailOf(ctx: ToolContext): GmailClient {
+function mailboxesOf(ctx: ToolContext): GmailMailboxes {
   if (!ctx.gmail) throw new AppError("forbidden", "Gmail isn't connected. Open Connections, Gmail, to connect it.");
   return ctx.gmail;
 }
+
+/** The mailbox a call names, or the only one connected (ADR-0019). */
+const gmailOf = (ctx: ToolContext, account: string | undefined): GmailClient => mailboxesOf(ctx).pick(account);
+
+/** Which connected mailbox to use. Needed only when several are connected; ids belong to one mailbox. */
+const Account = z.email().max(320).optional().describe("The Gmail address to use, as gmail_search shows it. Needed only when several accounts are connected.");
 
 const oneLine = (s: string, max: number) => {
   const t = s.replace(/\s+/g, " ").trim();
   return t.length > max ? `${t.slice(0, max - 1)}…` : t;
 };
 
-function formatSummary(m: GmailSummary, i: number): string {
+function formatSummary(m: GmailSummary & { readonly account?: string }, i: number): string {
   const subject = oneLine(m.subject, 120) || "(no subject)";
-  return `${i + 1}. id=${m.id} · ${m.date} UTC · From: ${oneLine(m.from, 80)} · Subject: ${subject} · [${m.labels.join(", ")}]\n   ${oneLine(m.snippet, 200)}`;
+  return `${i + 1}. id=${m.id}${m.account ? ` · account=${m.account}` : ""} · ${m.date} UTC · From: ${oneLine(m.from, 80)} · Subject: ${subject} · [${m.labels.join(", ")}]\n   ${oneLine(m.snippet, 200)}`;
 }
 
 export const gmailSearch = define({
   name: "gmail_search",
   description:
-    "Search the connected Gmail mailbox with Gmail search syntax (for example 'in:inbox is:unread', 'from:alice newer_than:7d', 'subject:invoice'). Returns up to `max` emails with id, date, sender, subject, labels and a snippet. Email steps use check {\"kind\":\"none\"}.",
-  input: z.strictObject({ query: z.string().trim().min(1).max(500), max: z.number().int().min(1).max(25).default(10) }),
+    "Search the connected Gmail mailbox with Gmail search syntax (for example 'in:inbox is:unread', 'from:alice newer_than:7d', 'subject:invoice'). Returns up to `max` emails with id, date, sender, subject, labels and a snippet. When several accounts are connected it searches all of them unless `account` names one, and each result shows its account: pass that account to the other Gmail tools. Email steps use check {\"kind\":\"none\"}.",
+  input: z.strictObject({ query: z.string().trim().min(1).max(500), max: z.number().int().min(1).max(25).default(10), account: Account }),
   mutating: false,
   ingestsUntrusted: true,
   egress: false,
   // Shown at the gate in sensitive workspaces: the exact search, not just the tool name (SEC-05).
-  preview: async (args, ctx): Promise<ToolPreview> => ({ kind: "email_read", account: gmailOf(ctx).account, query: `${args.query} (up to ${args.max})`, messages: [] }),
+  preview: async (args, ctx): Promise<ToolPreview> => ({ kind: "email_read", account: searchedAccounts(args.account, ctx).join(", "), query: `${args.query} (up to ${args.max})`, messages: [] }),
   async run(args, ctx) {
-    const found = await gmailOf(ctx).search(args.query, args.max, ctx.signal);
-    if (found.length === 0) return `No emails match "${args.query}".`;
-    return `${UNTRUSTED_EMAIL_NOTE}\n${found.length} email${found.length === 1 ? "" : "s"} for "${args.query}", newest first:\n${found.map(formatSummary).join("\n")}`;
+    const boxes = mailboxesOf(ctx);
+    const targets = args.account !== undefined || boxes.all.length === 1 ? [boxes.pick(args.account)] : boxes.all;
+    if (targets.length === 1) {
+      const found = await targets[0]!.search(args.query, args.max, ctx.signal);
+      if (found.length === 0) return `No emails match "${args.query}"${boxes.all.length > 1 ? ` in ${targets[0]!.account}` : ""}.`;
+      const tagged = boxes.all.length > 1 ? found.map((m) => ({ ...m, account: targets[0]!.account })) : found;
+      return `${UNTRUSTED_EMAIL_NOTE}\n${found.length} email${found.length === 1 ? "" : "s"} for "${args.query}", newest first:\n${tagged.map(formatSummary).join("\n")}`;
+    }
+    // Every account, newest first across them, still at most `max` in all. One account failing doesn't hide the others.
+    const results = await Promise.allSettled(targets.map((c) => c.search(args.query, args.max, ctx.signal)));
+    if (ctx.signal.aborted) throw ctx.signal.reason;
+    const found = results
+      .flatMap((r, i) => (r.status === "fulfilled" ? r.value.map((m) => ({ ...m, account: targets[i]!.account })) : []))
+      .sort((a, b) => b.date.localeCompare(a.date))
+      .slice(0, args.max);
+    const failed = results.flatMap((r, i) => (r.status === "rejected" ? [`${targets[i]!.account}: ${r.reason instanceof Error ? r.reason.message : String(r.reason)}`] : []));
+    if (failed.length === targets.length) throw new AppError("engine_error", `Couldn't search any Gmail account. ${failed.join(" ")}`);
+    const notes = failed.length ? `\nNot searched: ${failed.join(" ")}` : "";
+    const where = targets.map((c) => c.account).join(", ");
+    if (found.length === 0) return `No emails match "${args.query}" in ${where}.${notes}`;
+    return `${UNTRUSTED_EMAIL_NOTE}\n${found.length} email${found.length === 1 ? "" : "s"} for "${args.query}" across ${where}, newest first:\n${found.map(formatSummary).join("\n")}${notes}`;
   },
 });
 
 export const gmailRead = define({
   name: "gmail_read",
   description: "Read one email in full (headers, text and attachment names) by the id gmail_search returned.",
-  input: z.strictObject({ id: GmailMessageId }),
+  input: z.strictObject({ id: GmailMessageId, account: Account }),
   mutating: false,
   ingestsUntrusted: true,
   egress: false,
   async preview(args, ctx): Promise<ToolPreview> {
-    const gmail = gmailOf(ctx);
+    const gmail = gmailOf(ctx, args.account);
     const [m] = await gmail.summaries([args.id], ctx.signal);
     return { kind: "email_read", account: gmail.account, query: null, messages: m ? [{ id: m.id, from: m.from, subject: m.subject }] : [] };
   },
   async run(args, ctx) {
-    const m = await gmailOf(ctx).read(args.id, ctx.signal);
+    const gmail = gmailOf(ctx, args.account);
+    const m = await gmail.read(args.id, ctx.signal);
     const body = m.body.length > MAX_BODY_CHARS ? `${m.body.slice(0, MAX_BODY_CHARS)}\n… [${m.body.length - MAX_BODY_CHARS} more characters cut]` : m.body;
     return [
       UNTRUSTED_EMAIL_NOTE,
-      `id=${m.id} thread=${m.threadId}`,
+      `id=${m.id} thread=${m.threadId}${mailboxesOf(ctx).all.length > 1 ? ` account=${gmail.account}` : ""}`,
       `From: ${m.from}`,
       ...(m.to ? [`To: ${m.to}`] : []),
       ...(m.cc ? [`Cc: ${m.cc}`] : []),
@@ -91,6 +116,7 @@ const GmailLabelInput = z
     ids: z.array(GmailMessageId).min(1).max(50),
     add: z.array(LabelName).max(10).default([]),
     remove: z.array(LabelName).max(10).default([]),
+    account: Account,
   })
   .refine((a) => a.add.length + a.remove.length > 0, "Give at least one label to add or remove. To archive, remove INBOX. To mark as read, remove UNREAD.");
 
@@ -127,7 +153,7 @@ export const gmailLabel = define({
   ingestsUntrusted: false,
   egress: false,
   async preview(args, ctx): Promise<ToolPreview> {
-    const gmail = gmailOf(ctx);
+    const gmail = gmailOf(ctx, args.account);
     const [{ add, remove }, messages] = await Promise.all([planLabels(args, gmail, ctx.signal), gmail.summaries(args.ids, ctx.signal)]);
     return {
       kind: "email_labels",
@@ -139,7 +165,7 @@ export const gmailLabel = define({
     };
   },
   async run(args, ctx) {
-    const gmail = gmailOf(ctx);
+    const gmail = gmailOf(ctx, args.account);
     const { add, remove } = await planLabels(args, gmail, ctx.signal);
     const created: GmailLabel[] = [];
     for (const name of add.missing) created.push(await gmail.createLabel(name, ctx.signal));
@@ -157,6 +183,8 @@ const GmailDraftInput = z.strictObject({
   body: z.string().min(1).max(50_000),
   /** Id of the email this answers (from gmail_search): the draft joins that conversation. */
   replyTo: GmailMessageId.optional(),
+  /** The mailbox the draft is saved in, and the one replyTo belongs to. */
+  account: Account,
 });
 
 const ADDRESS = /[^\s<>,;:"'()]+@[^\s<>,;:"'()]+/g;
@@ -207,7 +235,7 @@ export const gmailDraft = define({
   // Staged egress: the draft holds text addressed to anyone, one click from sent, so Plan Review counts it.
   egress: true,
   async preview(args, ctx): Promise<ToolPreview> {
-    const gmail = gmailOf(ctx);
+    const gmail = gmailOf(ctx, args.account);
     const { parts, original } = await composeDraft(args, gmail, ctx.signal);
     return {
       kind: "email_draft",
@@ -221,11 +249,17 @@ export const gmailDraft = define({
     };
   },
   async run(args, ctx) {
-    const gmail = gmailOf(ctx);
+    const gmail = gmailOf(ctx, args.account);
     const { parts, threadId } = await composeDraft(args, gmail, ctx.signal);
     const draftId = await gmail.createDraft(buildDraftMime(parts), threadId, ctx.signal);
     return `Saved a draft to ${parts.to.join(", ")} with subject "${parts.subject}" (draft id ${draftId}). It waits in Gmail's Drafts folder; the user sends it.`;
   },
 });
+
+/** What a search will look in: the named account, or every connected one. */
+function searchedAccounts(account: string | undefined, ctx: ToolContext): readonly string[] {
+  const boxes = mailboxesOf(ctx);
+  return account !== undefined || boxes.all.length === 1 ? [boxes.pick(account).account] : boxes.accounts;
+}
 
 export const GMAIL_TOOL_NAMES: ReadonlySet<string> = new Set([gmailSearch.name, gmailRead.name, gmailLabel.name, gmailDraft.name]);

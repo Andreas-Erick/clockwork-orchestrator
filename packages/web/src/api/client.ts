@@ -189,8 +189,11 @@ export const api = {
   gmailStatus: () => request("/api/gmail", GmailStatus),
   /** Starts the Google sign-in; open the returned URL in the browser. */
   connectGmail: (body: ConnectGmailBody) => request("/api/gmail/connect", GmailConnectStarted, { method: "POST", body }),
-  reconnectGmail: () => request("/api/gmail/reconnect", GmailConnectStarted, { method: "POST" }),
-  disconnectGmail: () => request("/api/gmail", Empty, { method: "DELETE" }),
+  /** Signs in with the saved key: another account, or `account` again after Google ended its sign-in. */
+  reconnectGmail: (account?: string) => request("/api/gmail/reconnect", GmailConnectStarted, { method: "POST", body: account ? { account } : {} }),
+  /** Stops waiting for a browser sign-in; connected accounts stay. */
+  cancelGmailSignIn: () => request("/api/gmail/sign-in", Empty, { method: "DELETE" }),
+  removeGmailAccount: (email: string) => request(`/api/gmail/accounts/${encodeURIComponent(email)}`, Empty, { method: "DELETE" }),
   tasks: () => request("/api/tasks?limit=50", z.object({ tasks: z.array(TaskSummary) })),
   schedules: () => request("/api/schedules", z.object({ schedules: z.array(Schedule) })),
   createSchedule: (body: z.input<typeof CreateScheduleBody>) => request("/api/schedules", z.object({ schedule: Schedule }), { method: "POST", body }),

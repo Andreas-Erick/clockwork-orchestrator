@@ -15,14 +15,31 @@ export const ConnectGmailBody = z.strictObject({
 });
 export type ConnectGmailBody = z.infer<typeof ConnectGmailBody>;
 
+export const GmailAccountStatus = z.strictObject({
+  email: z.string(),
+  /** expired: Google rejected this account's saved sign-in; Reconnect signs it in again. */
+  state: z.enum(["connected", "expired"]),
+  /** Why this account's last refresh failed, in plain words. */
+  error: z.string().nullable(),
+});
+export type GmailAccountStatus = z.infer<typeof GmailAccountStatus>;
+
+/** Every connected mailbox (ADR-0019: several accounts, one Google key), and the browser sign-in in progress, if any. */
 export const GmailStatus = z.strictObject({
-  /** disconnected: nothing saved. pending: waiting for the browser sign-in. expired: Google rejected the saved sign-in. */
-  state: z.enum(["disconnected", "pending", "connected", "expired"]),
-  email: z.string().nullable(),
-  /** Why the last sign-in attempt or refresh failed, in plain words. */
+  accounts: z.array(GmailAccountStatus),
+  /** A browser sign-in is waiting for Google. */
+  pending: z.boolean(),
+  /** Why the last sign-in attempt failed, in plain words. */
   error: z.string().nullable(),
 });
 export type GmailStatus = z.infer<typeof GmailStatus>;
+
+/** At least one mailbox is usable. */
+export const gmailConnected = (s: GmailStatus): boolean => s.accounts.some((a) => a.state === "connected");
+
+/** Signs in another account (or the same one again) with the saved key. `account` tells Google which one to offer. */
+export const GmailSignInBody = z.strictObject({ account: z.email().optional() });
+export type GmailSignInBody = z.infer<typeof GmailSignInBody>;
 
 export const GmailConnectStarted = z.strictObject({ authUrl: z.url() });
 export type GmailConnectStarted = z.infer<typeof GmailConnectStarted>;

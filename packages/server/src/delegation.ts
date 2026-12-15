@@ -193,9 +193,17 @@ export function buildWorkerUser(opts: {
 
 export const REPORT_SYSTEM = 'Report the result of a finished step as JSON. Put your reasoning first. outcome is "blocked" only if the step could not be done.';
 
-/** The date line for a step, with exact Gmail ranges when the step can search mail. */
-export function todayFor(tools: readonly string[], now: Date = new Date()): string {
-  return tools.includes("gmail_search") ? `${dateContext(now)} ${gmailDayRanges(now)}` : dateContext(now);
+/**
+ * The date line for a step, with exact Gmail ranges when the step can search mail, and the mailboxes by name when
+ * several are connected (ADR-0019), so the worker can tell them apart and pass the right `account`.
+ */
+export function todayFor(tools: readonly string[], now: Date = new Date(), mailAccounts: readonly string[] = []): string {
+  const ranges = tools.includes("gmail_search") ? ` ${gmailDayRanges(now)}` : "";
+  const accounts =
+    mailAccounts.length > 1 && tools.some((t) => t.startsWith("gmail_"))
+      ? ` Connected Gmail accounts: ${mailAccounts.join(", ")}. gmail_search searches all of them unless you set account; gmail_read, gmail_label and gmail_draft need the account each email came from.`
+      : "";
+  return `${dateContext(now)}${ranges}${accounts}`;
 }
 
 export function buildReportSystem(override?: ProfileOverride | null): string {
@@ -645,7 +653,7 @@ export function createDelegationService(deps: {
       rootReal: ws.path,
       readOnly: ws.readOnly,
       signal,
-      gmail: deps.gmail?.isConnected() ? deps.gmail.client() : undefined,
+      gmail: deps.gmail?.isConnected() ? deps.gmail.mailboxes() : undefined,
       ...(deps.ocr ? { ocrCache: deps.ocr.cached } : {}),
       web: task.webResearch ? deps.web : undefined,
     };
@@ -876,7 +884,7 @@ export function createDelegationService(deps: {
             allowedTools: sub.tools,
             instincts,
             feedback,
-            today: todayFor(sub.tools),
+            today: todayFor(sub.tools, new Date(), deps.gmail?.isConnected() ? deps.gmail.mailboxes().accounts : []),
           }),
         },
       ];

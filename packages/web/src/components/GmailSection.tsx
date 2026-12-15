@@ -14,7 +14,7 @@ const GOOGLE_STEPS = [
   { href: "https://console.cloud.google.com/auth/clients/create", label: "Create your key", detail: "Pick the type Desktop app, then copy its two values (the ID ends in apps.googleusercontent.com) into the boxes below." },
 ] as const;
 
-/** Connects a Gmail mailbox for tasks (ADR-0009): read and search freely, labels and drafts behind approval. */
+/** Connects Gmail mailboxes, one or several (ADR-0009, ADR-0019): read and search freely, labels and drafts behind approval. */
 export function GmailSection({
   open,
   onError,
@@ -34,7 +34,6 @@ export function GmailSection({
   const [authUrl, setAuthUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const { armed, arm, disarm, confirmable } = useArmed();
-  const disconnectArmed = armed !== null;
   const [loadFailed, setLoadFailed] = useState(false);
 
   const load = () => {
@@ -49,7 +48,7 @@ export function GmailSection({
   }, [open]);
 
   // While the browser sign-in is open, the server is the one that hears back from Google: watch it for the result.
-  const waiting = open && status?.state === "pending";
+  const waiting = open && status?.pending === true;
   useEffect(() => {
     if (!waiting) return;
     const timer = window.setInterval(() => {
@@ -68,7 +67,7 @@ export function GmailSection({
     try {
       const res = await begin();
       setAuthUrl(res.authUrl);
-      setStatus((s) => ({ state: "pending", email: s?.email ?? null, error: null }));
+      setStatus((s) => (s ? { ...s, pending: true, error: null } : s));
       window.open(res.authUrl, "_blank", "noopener,noreferrer");
       return true;
     } catch (err) {
@@ -89,50 +88,51 @@ export function GmailSection({
   // Leaves a sign-in that is waiting for Google (a mistyped key would otherwise wait out the server's 5 minutes).
   const cancelSignIn = async () => {
     try {
-      await api.disconnectGmail();
-      setStatus({ state: "disconnected", email: null, error: null });
+      await api.cancelGmailSignIn();
+      setStatus((s) => (s ? { ...s, pending: false, error: null } : s));
       setAuthUrl(null);
     } catch (err) {
       onError(err instanceof ApiError ? err.message : "Couldn't cancel the sign-in.");
     }
   };
 
-  const disconnect = async () => {
-    if (!confirmable("disconnect")) return arm("disconnect");
+  const remove = async (email: string) => {
+    const key = `remove:${email}`;
+    if (!confirmable(key)) return arm(key);
     disarm();
     try {
-      await api.disconnectGmail();
-      setStatus({ state: "disconnected", email: null, error: null });
-      setAuthUrl(null);
+      await api.removeGmailAccount(email);
+      setStatus((s) => (s ? { ...s, accounts: s.accounts.filter((a) => a.email !== email) } : s));
     } catch (err) {
-      onError(err instanceof ApiError ? err.message : "Couldn't disconnect Gmail.");
+      onError(err instanceof ApiError ? err.message : "Couldn't remove that Gmail account.");
     }
   };
 
-  const state = status?.state ?? null;
+  const accounts = status?.accounts ?? [];
+  const pending = status?.pending === true;
+  const expiredCount = accounts.filter((a) => a.state === "expired").length;
   const summary =
-    state === null
+    status === null
       ? loadFailed
         ? "couldn't check"
         : "checking…"
-      : state === "connected" ? `connected as ${status?.email}` : state === "expired" ? "sign in again" : state === "pending" ? "waiting for sign-in" : "not connected";
-  const disconnectButton = (
-    <button
-      type="button"
-      className={disconnectArmed ? "btn btn--danger" : "btn btn--quiet"}
-      onClick={() => void disconnect()}
-      title="Clockwork forgets this Gmail sign-in. To connect again you'll paste your key again."
-    >
-      <TwoStepLabel armed={disconnectArmed} idle="Disconnect" confirm="Confirm disconnect" />
-    </button>
-  );
+      : accounts.length === 0
+        ? pending
+          ? "waiting for sign-in"
+          : "not connected"
+        : accounts.length === 1
+          ? expiredCount
+            ? "sign in again"
+            : `connected as ${accounts[0]!.email}`
+          : `${accounts.length} accounts${expiredCount ? ` · ${expiredCount} to sign in again` : ""}`;
+  const last = accounts.length === 1;
 
   return (
     <details className="receipt receipt--section" open={defaultOpen || undefined}>
       <summary>
         <span>Gmail · {summary}</span>
         <span style={{ color: "var(--ink-2)", fontSize: "var(--fs-small)", marginInlineStart: "var(--s-2)" }}>
-          {state === "disconnected" ? "Let the AI sort your inbox and draft replies · one-time setup, about 10 minutes" : "Let the AI sort your inbox and draft replies"}
+          {status !== null && accounts.length === 0 && !pending ? "Let the AI sort your inbox and draft replies · one-time setup, about 10 minutes" : "Let the AI sort your inbox and draft replies"}
         </span>
       </summary>
       <div className="receipt__body">
@@ -141,7 +141,7 @@ export function GmailSection({
           email: you send drafts yourself from Gmail.
         </p>
 
-        {state === null ? (
+        {status === null ? (
           loadFailed ? (
             <p style={hint}>
               Couldn't check whether Gmail is connected.{" "}
@@ -162,30 +162,67 @@ export function GmailSection({
           </div>
         ) : null}
 
-        {state === "connected" ? (
+        {accounts.length > 0 ? (
+          <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "grid", gap: "var(--s-2)" }} aria-label="Connected Gmail accounts">
+            {accounts.map((a) => {
+              const removeArmed = armed === `remove:${a.email}`;
+              return (
+                <li key={a.email} style={{ display: "flex", gap: "var(--s-2)", alignItems: "center", flexWrap: "wrap" }}>
+                  {a.state === "connected" ? <span className="pill pill--ok">Connected</span> : <span className="pill pill--warn">Sign in again</span>}
+                  <span style={{ overflowWrap: "anywhere" }}>{a.email}</span>
+                  {a.state === "expired" ? (
+                    <button type="button" className="btn btn--primary" disabled={busy || pending} onClick={() => void startSignIn(() => api.reconnectGmail(a.email))}>
+                      {busy ? "Opening…" : "Reconnect"}
+                    </button>
+                  ) : null}
+                  <span style={{ marginInlineStart: "auto" }}>
+                    <button
+                      type="button"
+                      className={removeArmed ? "btn btn--danger" : "btn btn--quiet"}
+                      onClick={() => void remove(a.email)}
+                      aria-label={removeArmed ? `Confirm removing ${a.email}` : `Remove ${a.email}`}
+                      title={
+                        last
+                          ? "Clockwork forgets this Gmail sign-in and your key. To connect again you'll paste your key again."
+                          : "Clockwork forgets this account's sign-in. Your other accounts stay connected."
+                      }
+                    >
+                      <TwoStepLabel armed={removeArmed} idle="Remove" confirm="Confirm remove" />
+                    </button>
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        ) : null}
+
+        {accounts.length > 0 && !pending ? (
           <div style={{ display: "flex", gap: "var(--s-2)", alignItems: "center", flexWrap: "wrap" }}>
-            <span className="pill pill--ok">Connected</span>
-            <span style={{ overflowWrap: "anywhere" }}>{status?.email}</span>
-            {onTryInbox ? (
+            <button
+              type="button"
+              className="btn btn--quiet"
+              disabled={busy}
+              onClick={() => void startSignIn(() => api.reconnectGmail())}
+              title="Signs in another Gmail address with the same key. Google lets you pick the account."
+            >
+              {busy ? "Opening…" : "Add another account"}
+            </button>
+            {onTryInbox && accounts.length > expiredCount ? (
               <button type="button" className="btn btn--primary" onClick={onTryInbox} title="Starts a task that goes through your unread mail. You approve the plan and every change.">
                 Try it: sort my unread mail
               </button>
             ) : null}
-            <span style={{ marginInlineStart: "auto" }}>{disconnectButton}</span>
+            <p style={{ ...hint, flex: "1 1 100%" }}>
+              Before adding another address, add it under{" "}
+              <a href={GOOGLE_STEPS[1].href} target="_blank" rel="noopener noreferrer">
+                Test users ↗
+              </a>{" "}
+              in Google Cloud, or Google says access denied. With several accounts, the AI searches all of them unless you name one.
+            </p>
           </div>
         ) : null}
 
-        {state === "expired" ? (
-          <div style={{ display: "flex", gap: "var(--s-2)", alignItems: "center", flexWrap: "wrap" }}>
-            <span className="pill pill--warn">Sign in again</span>
-            <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void startSignIn(api.reconnectGmail)}>
-              {busy ? "Opening…" : "Reconnect"}
-            </button>
-            <span style={{ marginInlineStart: "auto" }}>{disconnectButton}</span>
-          </div>
-        ) : null}
-
-        {state === "pending" ? (
+        {pending ? (
           <div style={{ display: "flex", gap: "var(--s-2)", alignItems: "center", flexWrap: "wrap" }}>
             <p role="status" style={{ margin: 0, flex: "1 1 32ch" }}>
               Finish signing in to Google in your browser. This updates by itself when you're done. If Google says it hasn't verified the app, that's
@@ -203,18 +240,14 @@ export function GmailSection({
               type="button"
               className="btn btn--quiet"
               onClick={() => void cancelSignIn()}
-              title={
-                status?.email
-                  ? "Stops waiting for Google. Clockwork forgets this Gmail sign-in, so you'll paste your key again."
-                  : "Stops waiting for Google, so you can fix the key and try again."
-              }
+              title={accounts.length ? "Stops waiting for Google. Accounts already connected stay." : "Stops waiting for Google, so you can fix the key and try again."}
             >
               Cancel sign-in
             </button>
           </div>
         ) : null}
 
-        {state === "disconnected" ? (
+        {status !== null && accounts.length === 0 && !pending ? (
           <>
             <p style={hint}>Google asks you to make your own private key, so no company sits between you and your mail. Each step opens in your browser:</p>
             <ol style={{ ...hint, paddingInlineStart: "var(--s-5)" }}>

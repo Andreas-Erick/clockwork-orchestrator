@@ -13,7 +13,7 @@ import type {
   TaskSummary,
   Workspace,
 } from "@co/core";
-import { estimateLoadMs, isTerminalTask, pickFastModel, pickMainModel } from "@co/core";
+import { estimateLoadMs, gmailConnected as anyMailboxConnected, isTerminalTask, pickFastModel, pickMainModel } from "@co/core";
 import { ApiError, api, subscribeDownloads, subscribeEngineStatus } from "../api/client.ts";
 import { desktop } from "../desktop-bridge.ts";
 import { formatBytes, formatSeconds, modKey } from "../lib/format.ts";
@@ -451,7 +451,7 @@ export function Desk() {
     if (overlay.kind !== "none") return;
     void api
       .gmailStatus()
-      .then((g) => setGmailConnected(g.state === "connected"))
+      .then((g) => setGmailConnected(anyMailboxConnected(g)))
       .catch(() => undefined);
   }, [overlay.kind]);
 
@@ -595,7 +595,7 @@ export function Desk() {
       { id: "research", group: "Actions", title: "Research report…", keywords: "research report sources citations papers literature review web search ieee", run: () => setOverlay({ kind: "research" }) },
       { id: "schedules", group: "Actions", title: "Scheduled tasks…", keywords: "schedule repeat daily morning every weekday recurring automatic timer", run: () => setOverlay({ kind: "schedules", goal: "" }) },
       { id: "workspaces", group: "Actions", title: "Project folders…", keywords: "folders workspaces delegate rag instincts rules mcp tools", run: () => setOverlay({ kind: "workspaces" }) },
-      { id: "connect-gmail", group: "Actions", title: gmailConnected ? "Gmail connection…" : "Connect Gmail…", keywords: "gmail email inbox mail google connect account", run: () => setOverlay({ kind: "connections", focus: "gmail" }) },
+      { id: "connect-gmail", group: "Actions", title: gmailConnected ? "Gmail accounts…" : "Connect Gmail…", keywords: "gmail email inbox mail google connect account", run: () => setOverlay({ kind: "connections", focus: "gmail" }) },
       { id: "sort-inbox", group: "Actions", title: "Sort my inbox (task)…", keywords: "gmail email inbox triage unread drafts replies", run: () => (gmailConnected ? tryInbox() : setOverlay({ kind: "connections", focus: "gmail" })) },
       { id: "web-research", group: "Actions", title: "Web research settings…", keywords: "web internet online search brave scholar papers arxiv wikipedia", run: () => setOverlay({ kind: "connections", focus: "web" }) },
       { id: "task-models", group: "Actions", title: "Use a faster model for task steps…", keywords: "worker escalation gear train roles small large model", run: () => setOverlay({ kind: "workspaces" }) },
