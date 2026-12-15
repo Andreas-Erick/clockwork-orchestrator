@@ -218,6 +218,20 @@ export const IntelligenceReceipt = z.strictObject({
       repaired: z.boolean(),
     })
     .optional(),
+  /** Writing checks (ADR-0020): the limits the user stated, and a summary's figures against the attached document. */
+  writingCheck: z
+    .strictObject({
+      /** The kind of writing the request was read as; null when only a writing style (academic) applied. */
+      kind: z.enum(["email", "summary", "prose"]).nullable(),
+      /** The limits found in the request, in plain words ("at most 120 words"). */
+      constraints: z.array(z.string()),
+      /** Figures and page references were checked against the attached document. */
+      sourceChecked: z.boolean(),
+      /** Problems still in the final reply, in plain words. */
+      problems: z.array(z.string()),
+      repaired: z.boolean(),
+    })
+    .optional(),
   rag: z
     .strictObject({
       mode: z.enum(["fts5", "hybrid"]),
@@ -401,7 +415,6 @@ export const SendMessageBody = z.strictObject({
   verifyCode: z.boolean().optional(),
   workspaceId: z.string().uuid().optional(),
   attachment: ChatAttachment.optional(),
-  /** academic_ieee: cite only the given sources in IEEE style, checked after the reply (ADR-0012). */
   /** academic_ieee: cite only the given sources in IEEE style, checked after the reply (ADR-0012). */
   writingMode: z.enum(["academic_ieee"]).optional(),
 });

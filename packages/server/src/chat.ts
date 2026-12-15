@@ -25,7 +25,8 @@ import {
 import type { EnginesService } from "./engines.ts";
 import type { Logger } from "./log.ts";
 import type { ProfileRegistry } from "./profiles.ts";
-import { academicDirective, checkIeeeCitations, citationErrors, citationRepairPrompt, numberSources } from "./academic.ts";
+import { academicDirective, checkIeeeCitations, citationErrors, citationRepairPrompt, numberSources, withoutReferences } from "./academic.ts";
+import { checkAgainstSource, checkConstraints, describeConstraints, detectWritingKind, hasConstraints, parseConstraints, writingDirective, writingRepairPrompt } from "./writing-checks.ts";
 import { PAL_TOOLS, executePalCall, verifyFencedCodeBlocks } from "./pal.ts";
 import { isMailChatTool, mailAccess, mailChatToolSpecs, mailDirective, runMailLookup } from "./chat-mail.ts";
 import type { GmailService } from "./gmail.ts";
@@ -360,6 +361,9 @@ export function createChatService(deps: {
             const mailNote = mailDirective(mail, today);
             if (mailNote) sysParts.push(mailNote);
             if (academic) sysParts.push(academicDirective(academic.sources));
+            // A writing request without a chosen style gets guidance for its kind (ADR-0020); a style brings its own.
+            const writingKind = body.writingMode ? null : detectWritingKind(body.content, body.attachment !== undefined);
+            if (writingKind) sysParts.push(writingDirective(writingKind));
             if (effortDecision.applyConciseCot) sysParts.push(CONCISE_COT_DIRECTIVE);
             if (palActive) {
               sysParts.push(
@@ -644,6 +648,47 @@ export function createChatService(deps: {
                 }
               }
 
+              // 6a. Writing checks (ADR-0020): the limits the user stated, and a summary's figures and pages against the
+              // attached document. One repair pass, kept only when it leaves fewer problems.
+              let writingCheck: IntelligenceReceipt["writingCheck"];
+              const constraints = writingKind || body.writingMode ? parseConstraints(body.content) : {};
+              const sourceText = writingKind === "summary" && body.attachment ? body.attachment.content : null;
+              if (content.trim() && (hasConstraints(constraints) || sourceText)) {
+                const problemsIn = (text: string) => [
+                  ...checkConstraints(academic ? withoutReferences(text) : text, constraints),
+                  ...(sourceText ? checkAgainstSource(text, sourceText, body.content) : []),
+                ];
+                let problems = problemsIn(content);
+                let repaired = false;
+                if (problems.length > 0) {
+                  emit({ type: "verification", status: "checking", detail: `Fixing ${problems.length} writing problem${problems.length === 1 ? "" : "s"} (${problems.map((p) => p.kind.replace(/_/g, " ")).join(", ")})` });
+                  let fixed = "";
+                  for await (const ev of traced("repair")(
+                    {
+                      model: body.model,
+                      messages: [...workingMessages, { role: "assistant", content }, { role: "user", content: writingRepairPrompt(problems) }],
+                      numCtx,
+                      keepAlive: KEEP_ALIVE,
+                      ...(caps.thinking ? { think: false } : {}),
+                    },
+                    signal,
+                  )) {
+                    if (ev.type === "text") fixed += ev.delta;
+                    else if (ev.type === "usage") usage = mergeUsage(usage, ev.usage);
+                  }
+                  const after = fixed.trim() ? problemsIn(fixed.trim()) : null;
+                  if (after && after.length < problems.length) {
+                    content = fixed.trim();
+                    problems = after;
+                    repaired = true;
+                    emit({ type: "verification", status: "repaired", detail: "Fixed the reply to match the request" });
+                  }
+                } else {
+                  emit({ type: "verification", status: "verified", detail: sourceText ? "Figures and pages match the document" : "Matches the length and format asked for" });
+                }
+                writingCheck = { kind: writingKind, constraints: describeConstraints(constraints), sourceChecked: sourceText !== null, problems: problems.map((p) => p.detail), repaired };
+              }
+
               // 6b. Academic mode: deterministic citation check against the numbered sources, and 1 repair pass.
               let citationCheck: IntelligenceReceipt["citationCheck"];
               if (academic) {
@@ -718,6 +763,7 @@ export function createChatService(deps: {
                 ...(mailLookups.length > 0 ? { mailLookups } : {}),
                 ...(codeVerification ? { codeVerification } : {}),
                 ...(citationCheck ? { citationCheck } : {}),
+                ...(writingCheck ? { writingCheck } : {}),
                 ...(ragResult
                   ? {
                       rag: {

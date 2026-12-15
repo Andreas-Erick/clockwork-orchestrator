@@ -200,6 +200,12 @@ export function checkIeeeCitations(answer: string, sources: readonly AcademicSou
   return { cited: [...cited].sort((a, b) => a - b), citationCount, problems };
 }
 
+/** The reply without its References section, for checks that concern the text itself (such as a word limit). */
+export function withoutReferences(answer: string): string {
+  const heading = REFERENCES_HEADING.exec(answer);
+  return heading ? answer.slice(0, heading.index) : answer;
+}
+
 export const citationErrors = (c: CitationCheck): CitationProblem[] => c.problems.filter((p) => p.severity === "error");
 
 /** The repair request: what's wrong, and the sources that may be cited. */

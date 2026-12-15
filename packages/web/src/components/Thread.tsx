@@ -8,6 +8,7 @@ import type { ThreadState } from "../state/useThread.ts";
 import { PinCaseDialog, type PinTarget } from "./PinCaseDialog.tsx";
 import { citationLabel, citationPill, citationSummary } from "../lib/citation-view.ts";
 import { mailLookupLine, mailPillLabel } from "../lib/mail-view.ts";
+import { writingPill, writingSummary } from "../lib/writing-check-view.ts";
 import { READINESS_LABELS, readiness, type ReadinessAction } from "../lib/readiness.ts";
 import { ApiError, api, ocrDocument } from "../api/client.ts";
 import { ATTACH_ACTION_LABELS, pdfAttachNote, type AttachAction } from "../lib/attach-note.ts";
@@ -121,6 +122,7 @@ function ReceiptBadges({ r }: { r: IntelligenceReceipt }) {
         </span>
       ) : null}
       {r.citationCheck ? <CitationPill check={r.citationCheck} /> : null}
+      {r.writingCheck ? <WritingPill check={r.writingCheck} /> : null}
       {r.rag && r.rag.retrieved > 0 ? (
         <span className="pill pill--accent" title={`${r.rag.mode === "hybrid" ? "Hybrid RAG" : "FTS5 RAG"} · ${r.rag.retrieved} chunk${r.rag.retrieved === 1 ? "" : "s"}`}>
           Used {r.rag.retrieved} passage{r.rag.retrieved === 1 ? "" : "s"} from your files
@@ -223,6 +225,18 @@ function GlassBoxReceipt({ message }: { message: StoredMessage }) {
             {r.citationCheck.problems.length ? (
               <ul className="gate__list">
                 {r.citationCheck.problems.map((p, i) => (
+                  <li key={i}>{p}</li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        ) : null}
+        {r.writingCheck ? (
+          <div>
+            <strong>Writing check:</strong> {writingSummary(r.writingCheck)}
+            {r.writingCheck.problems.length ? (
+              <ul className="gate__list">
+                {r.writingCheck.problems.map((p, i) => (
                   <li key={i}>{p}</li>
                 ))}
               </ul>
@@ -408,6 +422,15 @@ function CitationPill({ check }: { readonly check: NonNullable<IntelligenceRecei
   const pill = citationPill(check);
   return (
     <span className={pill.ok ? "pill pill--ok" : "pill pill--warn"} title={citationSummary(check)}>
+      {pill.label}
+    </span>
+  );
+}
+
+function WritingPill({ check }: { readonly check: NonNullable<IntelligenceReceipt["writingCheck"]> }) {
+  const pill = writingPill(check);
+  return (
+    <span className={pill.ok ? "pill pill--ok" : "pill pill--warn"} title={writingSummary(check)}>
       {pill.label}
     </span>
   );
