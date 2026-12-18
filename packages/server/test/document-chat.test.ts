@@ -154,8 +154,8 @@ describe("claim check in chat (ADR-0022)", () => {
     const asked = seen.filter((b) => b.logprobs);
     expect(asked).toHaveLength(3); // two sentences, then only the changed one
     expect(asked[0]!.options?.num_predict).toBe(1);
-    // It reuses the cached document, and shows the passage before the claim.
-    expect(asked[0]!.messages.slice(0, 3)).toEqual(seen[0]!.messages.slice(0, 3));
+    // Only the passage goes along, before the claim: the whole document in front made models doubt true statements.
+    expect(asked[0]!.messages).toHaveLength(1);
     expect(asked[1]!.messages.at(-1)!.content).toMatch(/covers English text only[\s\S]*Claim: The study covers English and Dutch/);
   });
 

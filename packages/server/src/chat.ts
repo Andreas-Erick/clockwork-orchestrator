@@ -341,19 +341,13 @@ export function createChatService(deps: {
             const priorStored = deps.store.listMessages(conversationId).filter((m) => m.id !== assistant.id);
             const earlier = priorStored.filter((m) => m.id !== userMessage.id && m.status !== "error" && m.content.trim());
             const writingKind = body.writingMode ? null : detectWritingKind(body.content, activeDoc !== null);
-            const canThink = caps.thinking;
 
             // 2. The attached document (ADR-0021). One that fits is sent whole ahead of the conversation and stays cached.
             const sentWhole = activeDoc !== null && switches.wholeDocument && readsWhole(activeDoc.content, numCtx, rulerSafeCtx);
             const wholeReading = activeDoc && sentWhole ? await read(activeDoc, sanitized.text, false) : null;
-            // Helper calls start with the same messages as the reply, so they reuse its cache instead of evicting it.
-            const helper = {
-              model: body.model,
-              numCtx,
-              keepAlive: KEEP_ALIVE,
-              canThink,
-              prefix: wholeReading ? [{ role: "system" as const, content: baseSystem.join(" ") }, ...wholeReading.prefix] : [],
-            };
+            // Small side questions (rewriting, relevance, claims). They see only their own passage: with the whole document in
+            // front, models doubted statements the passage plainly supports. The same context size keeps the model loaded.
+            const helper = { model: body.model, numCtx, keepAlive: KEEP_ALIVE, canThink: caps.thinking };
 
             // 3. A follow-up is turned into a standalone question before anything is searched with it.
             let searchedAs: string | null = null;

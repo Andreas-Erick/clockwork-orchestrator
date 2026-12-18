@@ -62,10 +62,10 @@ function toRecord<T extends string>(options: readonly T[], value: (o: T) => numb
 /** P(yes) for a question about a passage. The passage comes first, so several questions about it share the cache. */
 export async function readYes(
   chat: ChatCall,
-  request: { model: string; prefix?: readonly ChatMessage[]; prompt: string; numCtx?: number; keepAlive?: string; canThink: boolean },
+  request: { model: string; prompt: string; numCtx?: number; keepAlive?: string; canThink: boolean },
   signal: AbortSignal,
 ): Promise<number | null> {
-  const { prefix = [], prompt, ...rest } = request;
-  const reading = await readOption(chat, { ...rest, messages: [...prefix, { role: "user", content: prompt }] }, ["yes", "no"], signal);
+  const { prompt, ...rest } = request;
+  const reading = await readOption(chat, { ...rest, messages: [{ role: "user", content: prompt }] }, ["yes", "no"], signal);
   return reading ? reading.probabilities.yes : null;
 }

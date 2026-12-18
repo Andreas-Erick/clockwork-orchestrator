@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ChatEvent, ChatRequest } from "@co/core";
 import { readOption } from "../src/answer-probability.ts";
-import { evidenceFor, splitClaims } from "../src/claim-check.ts";
+import { claimPrompt, evidenceFor, splitClaims } from "../src/claim-check.ts";
 import { bestPassages, rankByKeywords, splitPassages } from "../src/passages.ts";
 import { rewriteFollowUp } from "../src/query-rewrite.ts";
 import { extractSearchTerms, inDocumentOrder } from "../src/rag.ts";
@@ -49,10 +49,40 @@ describe("splitting a reply into claims", () => {
       { source: 1, page: 6, text: "Costs fell." },
       { source: 2, page: 6, text: "Unrelated." },
     ];
-    expect(evidenceFor({ text: "x", sources: [1], pages: [6] }, corpus)).toMatchObject({ source: 1, page: 6, text: "Costs fell." });
+    const cited = evidenceFor({ text: "x", sources: [1], pages: [6] }, corpus)!;
+    expect(cited).toMatchObject({ source: 1, page: 6 });
+    expect(cited.text).toContain("Costs fell.");
+    expect(cited.text).not.toContain("Unrelated."); // another source, though the page number is the same
     expect(evidenceFor({ text: "x", sources: [9], pages: [] }, corpus)).toBeNull();
     const long = [{ source: null, page: 1, text: "apple ".repeat(900) }, { source: null, page: 2, text: "The zebra cohort was small." }];
     expect(evidenceFor({ text: "The zebra cohort was small", sources: [], pages: [] }, long)?.page).toBe(2);
+  });
+
+  it("adds the best matching passages beside the cited page, since a sentence often joins neighbouring pages", () => {
+    const filler = " filler".repeat(150);
+    const corpus = [1, 2, 3, 4, 5, 6, 7, 8].map((page) => ({ source: null, page, text: `${page === 2 ? "Cooling fans failed." : page === 3 ? "The zebra cohort lost 12 animals." : "Other matters."}${filler}` }));
+    const e = evidenceFor({ text: "Fans failed and the zebra cohort lost 12 animals", sources: [], pages: [2] }, corpus)!;
+    expect(e.page).toBe(2);
+    expect(e.text).toContain("Cooling fans failed.");
+    expect(e.text).toContain("lost 12 animals");
+    expect(e.text).not.toContain("Other matters.");
+    // Never more than the budget, however many pages are cited.
+    const big = corpus.map((c) => ({ ...c, text: "zebra ".repeat(400) }));
+    expect(evidenceFor({ text: "zebra", sources: [], pages: [1, 2, 3, 4, 5, 6, 7, 8] }, big)!.text.length).toBeLessThanOrEqual(9_000);
+  });
+
+  it("reads lists and ranges of pages in every way models write them", () => {
+    const pages = (mark: string) => splitClaims(`A statement with enough words ${mark}.`)[0]!.pages;
+    expect(pages("[page 1, page 2]")).toEqual([1, 2]);
+    expect(pages("[page 18]–[page 21]")).toEqual([18, 19, 20, 21]);
+    expect(pages("[pages 3-5]")).toEqual([3, 4, 5]);
+    expect(splitClaims("A statement with enough words [2, p. 6].")[0]).toMatchObject({ sources: [2], pages: [6] });
+  });
+
+  it("asks about the statement itself, without Markdown or the topic a bullet starts with", () => {
+    const prompt = claimPrompt("**Thermal Limits:** The `core` shuts down at 96 °C [page 2].".replace(/\*\*/g, ""), { source: null, page: 2, text: "x" });
+    expect(prompt).toContain("Claim: The core shuts down at 96 °C");
+    expect(prompt).not.toMatch(/Thermal Limits|page 2/);
   });
 });
 

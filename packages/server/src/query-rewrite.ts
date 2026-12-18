@@ -1,4 +1,4 @@
-import type { ChatMessage, StoredMessage } from "@co/core";
+import type { StoredMessage } from "@co/core";
 import { z } from "zod";
 import type { ChatCall } from "./answer-probability.ts";
 
@@ -29,7 +29,7 @@ export function rewritePrompt(history: readonly Pick<StoredMessage, "role" | "co
 
 export async function rewriteFollowUp(
   chat: ChatCall,
-  request: { model: string; prefix?: readonly ChatMessage[]; history: readonly Pick<StoredMessage, "role" | "content">[]; message: string; numCtx?: number; keepAlive?: string; canThink: boolean },
+  request: { model: string; history: readonly Pick<StoredMessage, "role" | "content">[]; message: string; numCtx?: number; keepAlive?: string; canThink: boolean },
   signal: AbortSignal,
 ): Promise<string | null> {
   if (request.history.length === 0 || request.message.length > 1_000) return null;
@@ -38,7 +38,7 @@ export async function rewriteFollowUp(
     for await (const ev of chat(
       {
         model: request.model,
-        messages: [...(request.prefix ?? []), { role: "user", content: rewritePrompt(request.history, request.message) }],
+        messages: [{ role: "user", content: rewritePrompt(request.history, request.message) }],
         format: SCHEMA,
         temperature: 0.2,
         maxTokens: 120,
