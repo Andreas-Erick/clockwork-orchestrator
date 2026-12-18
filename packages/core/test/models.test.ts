@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { estimateLoadMs, fitsInVram, pickFastModel, pickMainModel } from "../src/index.ts";
+import { embeddingPrompts, embeddingTag, estimateLoadMs, isChatModel, fitsInVram, pickFastModel, pickMainModel } from "../src/index.ts";
 
 const m = (model: string, sizeBytes?: number) => ({ provider: "ollama", model, sizeBytes });
 const RTX_5090_LAPTOP_MB = 24_463;
@@ -28,5 +28,21 @@ describe("model sizing", () => {
     expect(estimateLoadMs(5_225_388_164)).toBeLessThan(5_000);
     expect(estimateLoadMs(17_741_872_154)).toBeGreaterThan(7_500);
     expect(estimateLoadMs(17_741_872_154)).toBeLessThan(10_000);
+  });
+});
+
+describe("which models can chat", () => {
+  it("leaves out search, sorting, page-reading and decision models, however small", () => {
+    const candidates = ["glm-ocr:latest", "tev1:latest", "qwen3-reranker-0.6b", "embeddinggemma-2:270m", "qwen3:8b", "qwen3.8:27b"].map((model, i) => ({ provider: "ollama", model, sizeBytes: (i + 1) * 1e9 }));
+    expect(candidates.filter((c) => isChatModel(c.model)).map((c) => c.model)).toEqual(["qwen3:8b", "qwen3.8:27b"]);
+    expect(pickFastModel(candidates)?.model).toBe("qwen3:8b");
+    expect(isChatModel("anything", ["decision"])).toBe(false);
+  });
+
+  it("formats search text the way each embedding family was trained", () => {
+    expect(embeddingPrompts("qwen3-embedding:0.6b").query("cats")).toBe("Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:cats");
+    expect(embeddingPrompts("embeddinggemma-2:270m").document("text")).toBe("title: none | text: text");
+    expect(embeddingPrompts("bge-m3").query("cats")).toBe("cats");
+    expect(embeddingTag("bge-m3")).not.toBe(embeddingTag("qwen3-embedding:0.6b"));
   });
 });

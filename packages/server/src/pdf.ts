@@ -26,12 +26,52 @@ export interface PdfText {
   readonly pages: readonly string[];
   /** 1-based numbers of pages with no usable text layer. */
   readonly scannedPages: readonly number[];
+  /** 1-based numbers of pages that seem to hold a table, whose columns plain text extraction loses. */
+  readonly tablePages: readonly number[];
   readonly title: string | null;
   /** True when the page or character cap stopped extraction early. */
   readonly truncated: boolean;
 }
 
-const WORKER_SOURCE = `
+/**
+ * Rows of a table share column positions. Text items on one line are joined into cells wherever the gap is wide, and
+ * a page counts as having a table when at least four nearby lines have three or more cells that line up.
+ */
+const TABLE_DETECTOR = `
+function looksLikeTable(items) {
+  const lines = [];
+  for (const it of items) {
+    if (typeof it.str !== "string" || !it.str.trim()) continue;
+    const x = it.transform[4], y = it.transform[5], size = Math.abs(it.transform[3]) || Math.abs(it.transform[0]) || 10;
+    let line = lines.find((l) => Math.abs(l.y - y) < size * 0.4);
+    if (!line) lines.push((line = { y, size, parts: [] }));
+    line.parts.push({ x, end: x + (it.width || 0) });
+  }
+  lines.sort((a, b) => b.y - a.y);
+  const rows = lines.map((l) => {
+    const cells = [];
+    for (const p of l.parts.sort((a, b) => a.x - b.x)) {
+      const last = cells[cells.length - 1];
+      if (last && p.x - last.end < l.size * 1.2) last.end = Math.max(last.end, p.end);
+      else cells.push({ x: p.x, end: p.end });
+    }
+    return cells;
+  });
+  const aligned = (a, b) => b.filter((c) => a.some((d) => Math.abs(c.x - d.x) < 4 || Math.abs(c.end - d.end) < 4)).length;
+  let run = 1, gap = 0, previous = null;
+  for (const cells of rows) {
+    if (cells.length >= 3) {
+      if (previous && aligned(previous, cells) >= 3) { if (++run >= 4) return true; }
+      else run = 1;
+      previous = cells;
+      gap = 0;
+    } else if (++gap > 2) { previous = null; run = 1; }
+  }
+  return false;
+}
+`;
+
+const WORKER_SOURCE = `${TABLE_DETECTOR}
 const { parentPort, workerData } = require("node:worker_threads");
 (async () => {
   try {
@@ -50,6 +90,7 @@ const { parentPort, workerData } = require("node:worker_threads");
     const doc = await task.promise;
     const pages = [];
     const scanned = [];
+    const tables = [];
     let total = 0;
     let truncated = doc.numPages > workerData.maxPages;
     for (let n = 1; n <= Math.min(doc.numPages, workerData.maxPages); n++) {
@@ -63,6 +104,7 @@ const { parentPort, workerData } = require("node:worker_threads");
       }
       text = text.split("\\n").map((l) => l.trimEnd()).join("\\n").trim();
       if (text.replace(/\\s+/g, "").length < workerData.scannedChars) scanned.push(n);
+      else if (looksLikeTable(content.items)) tables.push(n);
       pages.push(text);
       page.cleanup();
       total += text.length;
@@ -77,7 +119,7 @@ const { parentPort, workerData } = require("node:worker_threads");
       const t = meta && meta.info && meta.info.Title;
       title = typeof t === "string" && t.trim() ? t.trim().slice(0, 300) : null;
     } catch {}
-    parentPort.postMessage({ ok: true, numPages: doc.numPages, pages, scanned, title, truncated });
+    parentPort.postMessage({ ok: true, numPages: doc.numPages, pages, scanned, tables, title, truncated });
     await doc.destroy();
   } catch (err) {
     parentPort.postMessage({ ok: false, name: err && err.name ? String(err.name) : "Error", message: String((err && err.message) || err) });
@@ -181,7 +223,7 @@ async function runPdfWorker<R extends WorkerReply>(source: string, bytes: Uint8A
 export const pdfHash = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
 
 export async function extractPdfText(bytes: Uint8Array, opts: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<PdfText> {
-  const reply = await runPdfWorker<WorkerReply & { numPages?: number; pages?: string[]; scanned?: number[]; title?: string | null; truncated?: boolean }>(
+  const reply = await runPdfWorker<WorkerReply & { numPages?: number; pages?: string[]; scanned?: number[]; tables?: number[]; title?: string | null; truncated?: boolean }>(
     WORKER_SOURCE,
     bytes,
     { maxPages: MAX_PAGES, maxChars: MAX_CHARS, scannedChars: SCANNED_PAGE_CHARS },
@@ -193,6 +235,7 @@ export async function extractPdfText(bytes: Uint8Array, opts: { timeoutMs?: numb
     numPages: reply.numPages ?? 0,
     pages: reply.pages ?? [],
     scannedPages: reply.scanned ?? [],
+    tablePages: reply.tables ?? [],
     title: reply.title ?? null,
     truncated: reply.truncated ?? false,
   };
@@ -202,6 +245,13 @@ export async function extractPdfText(bytes: Uint8Array, opts: { timeoutMs?: numb
 export async function renderPdfPages(bytes: Uint8Array, pages: readonly number[], opts: { signal?: AbortSignal } = {}): Promise<Map<number, string>> {
   const reply = await runPdfWorker<WorkerReply & { images?: Record<string, string> }>(RENDER_SOURCE, bytes, { pages: [...pages], maxSide: RENDER_MAX_SIDE }, RENDER_TIMEOUT_MS, opts.signal);
   return new Map(Object.entries(reply.images ?? {}).map(([n, b64]) => [Number(n), b64]));
+}
+
+/** Marks numbers an image reading has that the page's text layer doesn't: likely misread digits. */
+export function markUnmatchedNumbers(reading: string, textLayer: string): string {
+  const plain = (n: string) => n.replace(/,(?=\d{3})/g, "");
+  const known = new Set([...textLayer.matchAll(/\d[\d.,]*\d|\d/g)].map((m) => plain(m[0])));
+  return reading.replace(/\d[\d.,]*\d|\d/g, (n) => (known.has(plain(n)) ? n : `${n}(?)`));
 }
 
 const pageList = (pages: readonly number[]) => (pages.length > 12 ? `${pages.slice(0, 12).join(", ")} and ${pages.length - 12} more` : pages.join(", "));
@@ -214,7 +264,7 @@ export const unreadScans = (r: PdfText, ocr: ReadonlyMap<number, string> = new M
  * OCR is marked as such (a vision model's reading can be wrong in numbers and names). Scanned pages nobody has read
  * yet, and a document cut short, get a plain note instead of silently missing.
  */
-export function formatPdfText(r: PdfText, ocr: ReadonlyMap<number, string> = new Map()): string {
+export function formatPdfText(r: PdfText, ocr: ReadonlyMap<number, string> = new Map(), tables: ReadonlyMap<number, string> = new Map()): string {
   const notes: string[] = [];
   const missing = unreadScans(r, ocr);
   if (missing.length === r.numPages && r.numPages > 0) notes.push(
@@ -232,7 +282,9 @@ export function formatPdfText(r: PdfText, ocr: ReadonlyMap<number, string> = new
     .map((p) => {
       const read = ocr.get(p.n);
       if (read !== undefined && r.scannedPages.includes(p.n)) return `[page ${p.n} · scanned, read by OCR]\n${read}`;
-      return !r.scannedPages.includes(p.n) || p.text ? `[page ${p.n}]\n${p.text}` : "";
+      const table = tables.get(p.n);
+      const readTable = table ? `\n\n(Tables on page ${p.n}, read from the page image. (?) marks a number that isn't in the page's own text.)\n${markUnmatchedNumbers(table, p.text)}` : "";
+      return !r.scannedPages.includes(p.n) || p.text ? `[page ${p.n}]\n${p.text}${readTable}` : "";
     })
     .filter(Boolean)
     .join("\n\n");

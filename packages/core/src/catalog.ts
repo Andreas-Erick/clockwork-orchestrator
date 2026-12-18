@@ -5,7 +5,7 @@ import { OS_HEADROOM_MB } from "./models.ts";
  * Curated 2026 Local AI Model Catalog ([MS] p.21–25; [MI] p.3–7).
  * Replaces blind tag-guessing with hardware-fitted, license-audited recommendations.
  */
-export const ModelRole = z.enum(["generalist", "moe_speed", "fast_tool", "coding", "reasoning", "embedding", "vision"]);
+export const ModelRole = z.enum(["generalist", "moe_speed", "fast_tool", "coding", "reasoning", "embedding", "reranker", "ocr", "vision"]);
 export type ModelRole = z.infer<typeof ModelRole>;
 
 export const CatalogEntry = z.strictObject({
@@ -20,6 +20,8 @@ export const CatalogEntry = z.strictObject({
   rulerSafeCtx: z.number().int().positive(),
   summary: z.string(),
   caution: z.string().optional(),
+  /** For a model Ollama can't download or run: where to get the file. */
+  manualUrl: z.string().url().optional(),
 });
 export type CatalogEntry = z.infer<typeof CatalogEntry>;
 
@@ -37,16 +39,17 @@ export const CURATED_CATALOG: readonly CatalogEntry[] = [
     summary: "Top dense 24 GB workstation generalist for coding, multimodal, extraction and planning (89.2% GPQA, 90.3% LiveCodeBench v6).",
   },
   {
-    id: "qwen3:30b-a3b",
-    title: "Qwen 3 30B-A3B (Sparse MoE)",
+    id: "gemma4:26b-a4b",
+    title: "Gemma 4 26B-A4B (Sparse MoE)",
     role: "moe_speed",
-    roleLabel: "Ultra-Fast MoE (3.3B Active)",
-    sizeGb: 18.5,
-    minVramMb: 22_000,
+    roleLabel: "Fast MoE (4B Active)",
+    sizeGb: 18,
+    minVramMb: 21_500,
     quantization: "Q4_K_M",
     license: "Apache-2.0",
     rulerSafeCtx: 32_768,
-    summary: "30B parameter knowledge while activating only 3.3B parameters per token for 3–5x faster decode throughput and instant /no_think switching.",
+    summary: "A 26B model that uses about 4B of its parameters per word, so it answers much faster than a full model of its size. Reads images too.",
+    caution: "Weaker than Qwen 3.8 27B on very long texts. Use that one for long documents.",
   },
   {
     id: "qwen3:14b",
@@ -82,7 +85,8 @@ export const CURATED_CATALOG: readonly CatalogEntry[] = [
     quantization: "Q4_K_M",
     license: "Apache-2.0",
     rulerSafeCtx: 16_384,
-    summary: "Fast everyday chat, summarization, and hybrid thinking switch (/think + /no_think) on 8 GB+ GPUs.",
+    summary: "Fast everyday chat and short texts, with a hybrid thinking switch (/think + /no_think) on 8 GB+ GPUs.",
+    caution: "Mixes up figures in long documents more often than larger models.",
   },
   {
     id: "gemma4:12b",
@@ -110,6 +114,18 @@ export const CURATED_CATALOG: readonly CatalogEntry[] = [
     summary: "Unlocks Gear-2 Hybrid BM25 + Vector RAG across 100+ languages in ~600 MB without heavy VRAM overhead.",
   },
   {
+    id: "embeddinggemma-2:270m",
+    title: "EmbeddingGemma 2 270M",
+    role: "embedding",
+    roleLabel: "Folder search (smallest)",
+    sizeGb: 0.3,
+    minVramMb: 800,
+    quantization: "Q8_0",
+    license: "Apache-2.0",
+    rulerSafeCtx: 8_192,
+    summary: "The smallest way to search folders by meaning instead of only by exact words. Qwen 3 Embedding scores a little higher.",
+  },
+  {
     id: "bge-m3",
     title: "BGE-M3 Embedder",
     role: "embedding",
@@ -120,6 +136,33 @@ export const CURATED_CATALOG: readonly CatalogEntry[] = [
     license: "MIT",
     rulerSafeCtx: 8_192,
     summary: "MIT-licensed 568M multilingual embedding checkpoint for high-precision technical and financial Workspace RAG.",
+  },
+  {
+    id: "qwen3-reranker-0.6b",
+    title: "Qwen 3 Reranker 0.6B",
+    role: "reranker",
+    roleLabel: "Sorts folder results (llama.cpp)",
+    sizeGb: 0.7,
+    minVramMb: 1_500,
+    quantization: "Q8_0",
+    license: "Apache-2.0",
+    rulerSafeCtx: 8_192,
+    summary: "Re-reads the passages folder search finds and puts the ones that answer the question first. Start it with llama.cpp's Reranker preset.",
+    caution: "Ollama can't run this kind of model.",
+    manualUrl: "https://huggingface.co/ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF",
+  },
+  {
+    id: "glm-ocr",
+    title: "GLM-OCR",
+    role: "ocr",
+    roleLabel: "Reads scans and tables",
+    sizeGb: 2.7,
+    minVramMb: 4_000,
+    quantization: "BF16",
+    license: "MIT",
+    rulerSafeCtx: 8_192,
+    summary: "A small model made only for reading page pictures and tables in PDFs. Used instead of a larger image model when it's installed.",
+    caution: "It can still misread digits, so check numbers against the PDF.",
   },
   {
     id: "qwen3-vl:8b",

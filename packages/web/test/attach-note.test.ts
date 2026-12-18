@@ -5,7 +5,7 @@ import { pdfAttachNote } from "../src/lib/attach-note.ts";
 const doc = (over: Partial<ExtractedDocument>): ExtractedDocument => ({
   text: "[page 1]\nhi",
   numPages: 3,
-  scannedPages: [],
+  scannedPages: [], tablePages: [],
   truncated: false,
   title: null,
   ocrPages: [],
@@ -49,5 +49,14 @@ describe("pdfAttachNote", () => {
     });
     // the model download matters more than the folder when both apply
     expect(pdfAttachNote("mixed.pdf", doc({ scannedPages: [3], truncated: true })).action).toBe("get-image-model");
+  });
+});
+
+describe("tables in a PDF", () => {
+  it("offers to read them from the page image only when a model can, and after more urgent notes", () => {
+    const withTable = doc({ numPages: 9, tablePages: [4], ocrModel: "glm-ocr" });
+    expect(pdfAttachNote("a.pdf", withTable)).toMatchObject({ attach: true, action: "read-tables", message: expect.stringContaining("Page 4 seems to have a table") });
+    expect(pdfAttachNote("a.pdf", { ...withTable, ocrModel: null })).toMatchObject({ message: null, action: null });
+    expect(pdfAttachNote("a.pdf", { ...withTable, truncated: true }).action).toBe("add-folder");
   });
 });

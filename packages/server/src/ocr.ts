@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { AppError, isAbortError, type ModelRef, type ProviderStatus } from "@co/core";
+import { AppError, isAbortError, isOcrModelName, type ModelRef, type ProviderStatus } from "@co/core";
 import type { EnginesService } from "./engines.ts";
 import type { Logger } from "./log.ts";
 import { renderPdfPages } from "./pdf.ts";
@@ -23,7 +23,22 @@ export const OCR_PROMPT = [
   `If the page has no text, reply with ${NO_TEXT}.`,
 ].join(" ");
 
-const VISION_NAME = /(^|[-_:/.])(vl|vision|llava|minicpm-v|pixtral|moondream)([-_:/.]|\d|$)/i;
+export const TABLE_PROMPT = [
+  "Transcribe every table on this page as a Markdown table, with its caption above it.",
+  "Keep every row and column, and leave a cell empty when it is empty on the page. Copy numbers exactly.",
+  "Leave out all other text. Do not summarise, correct or add commentary.",
+  `If the page has no table, reply with ${NO_TEXT}.`,
+].join(" ");
+
+export type OcrKind = "page" | "table";
+
+/** GLM-OCR answers only its own short task prompts (model card); other vision models need the job described. */
+export function ocrPrompt(model: string, kind: OcrKind): string {
+  if (/glm-?ocr/i.test(model)) return kind === "table" ? "Table Recognition:" : "Text Recognition:";
+  return kind === "table" ? TABLE_PROMPT : OCR_PROMPT;
+}
+
+const VISION_NAME = /(^|[-_:/.])([a-z0-9]*ocr|vl|vision|llava|minicpm-v|pixtral|moondream)([-_:/.]|\d|$)/i;
 
 /** A vision-capable installed model: the engine's own capability flag first, a name hint for engines that don't report one. */
 export function pickVisionModel(scan: readonly ProviderStatus[]): ModelRef | null {
@@ -34,8 +49,9 @@ export function pickVisionModel(scan: readonly ProviderStatus[]): ModelRef | nul
         .filter((m) => !m.isEmbeddingOnly && (m.capabilities ? m.capabilities.includes("vision") : VISION_NAME.test(m.id)))
         .map((m) => ({ provider: e.id, model: m.id, size: m.sizeBytes ?? Number.MAX_SAFE_INTEGER })),
     );
-  // The smallest one: OCR is many short calls, and a dedicated small VL model reads print about as well as a large one.
-  candidates.sort((a, b) => a.size - b.size);
+  // A model made for reading pages first. Otherwise the smallest: OCR is many short calls, and a small VL model
+  // reads print about as well as a large one.
+  candidates.sort((a, b) => Number(isOcrModelName(b.model)) - Number(isOcrModelName(a.model)) || a.size - b.size);
   const best = candidates[0];
   return best ? { provider: best.provider, model: best.model } : null;
 }
@@ -59,8 +75,10 @@ export interface OcrResult {
 export interface OcrService {
   model(): ModelRef | null;
   /** Readings already made for this file, by page. */
-  cached(sha256: string): Map<number, string>;
+  cached(sha256: string, kind?: OcrKind): Map<number, string>;
   read(input: {
+    /** "table": transcribe only the tables, for pages whose text layer lost their layout. */
+    kind?: OcrKind;
     bytes: Uint8Array;
     sha256: string;
     pages: readonly number[];
@@ -73,16 +91,19 @@ export interface OcrService {
 
 export function createOcrService(deps: { db: DatabaseSync; engines: EnginesService; scheduler: EngineScheduler; log: Logger }): OcrService {
   const { db, engines, scheduler, log } = deps;
-  const selectAll = db.prepare("SELECT page, text FROM ocr_pages WHERE sha256 = ?");
-  const upsert = db.prepare(
-    "INSERT INTO ocr_pages (sha256, page, model, text, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (sha256, page) DO UPDATE SET model = excluded.model, text = excluded.text, created_at = excluded.created_at",
-  );
+  const statements = (table: "ocr_pages" | "ocr_tables") => ({
+    selectAll: db.prepare(`SELECT page, text FROM ${table} WHERE sha256 = ?`),
+    upsert: db.prepare(
+      `INSERT INTO ${table} (sha256, page, model, text, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (sha256, page) DO UPDATE SET model = excluded.model, text = excluded.text, created_at = excluded.created_at`,
+    ),
+  });
+  const stored = { page: statements("ocr_pages"), table: statements("ocr_tables") } as const;
 
-  function cached(sha256: string): Map<number, string> {
-    return new Map((selectAll.all(sha256) as { page: number; text: string }[]).map((r) => [r.page, r.text]));
+  function cached(sha256: string, kind: OcrKind = "page"): Map<number, string> {
+    return new Map((stored[kind].selectAll.all(sha256) as { page: number; text: string }[]).map((r) => [r.page, r.text]));
   }
 
-  async function readPage(ref: ModelRef, png: string, signal: AbortSignal): Promise<string> {
+  async function readPage(ref: ModelRef, kind: OcrKind, png: string, signal: AbortSignal): Promise<string> {
     const provider = engines.provider(ref.provider);
     if (!provider) throw new AppError("validation_failed", `Unknown engine "${ref.provider}".`);
     const caps = provider.capabilities(ref.model);
@@ -95,7 +116,7 @@ export function createOcrService(deps: { db: DatabaseSync; engines: EnginesServi
         for await (const ev of provider.chat(
           {
             model: ref.model,
-            messages: [{ role: "user", content: OCR_PROMPT, images: [png] }],
+            messages: [{ role: "user", content: ocrPrompt(ref.model, kind), images: [png] }],
             temperature: 0,
             maxTokens: 3_000,
             numCtx: 8_192,
@@ -114,8 +135,8 @@ export function createOcrService(deps: { db: DatabaseSync; engines: EnginesServi
   return {
     model: () => pickVisionModel(engines.lastScan()),
     cached,
-    async read({ bytes, sha256, pages, signal, maxPages, onProgress }) {
-      const texts = cached(sha256);
+    async read({ kind = "page", bytes, sha256, pages, signal, maxPages, onProgress }) {
+      const texts = cached(sha256, kind);
       const ref = pickVisionModel(engines.lastScan());
       const todo = pages.filter((n) => !texts.has(n));
       const batch = maxPages === undefined ? todo : todo.slice(0, maxPages);
@@ -131,8 +152,8 @@ export function createOcrService(deps: { db: DatabaseSync; engines: EnginesServi
           const png = images.get(n);
           try {
             if (!png) throw new Error("page could not be rendered");
-            const text = await readPage(ref, png, signal);
-            upsert.run(sha256, n, ref.model, text, new Date().toISOString());
+            const text = await readPage(ref, kind, png, signal);
+            stored[kind].upsert.run(sha256, n, ref.model, text, new Date().toISOString());
             texts.set(n, text);
           } catch (err) {
             if (signal.aborted || isAbortError(err)) throw err;

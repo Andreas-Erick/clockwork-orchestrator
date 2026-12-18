@@ -484,6 +484,8 @@ export function Thread(props: Props) {
   const [ocrStop, setOcrStop] = useState<AbortController | null>(null);
   // One document read at a time, whichever button started it (CB-B2); a running page read stops with the composer (CB-B3).
   const readingRef = useRef(false);
+  /** The PDF last attached, for reading its tables on request. */
+  const pdfRef = useRef<File | null>(null);
   const ocrRef = useRef<AbortController | null>(null);
   useEffect(() => () => ocrRef.current?.abort(), []);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -570,6 +572,7 @@ export function Thread(props: Props) {
         setAttachNote(stopped ? `You stopped reading the page pictures, so they're left out. ${note.attach ? "" : note.message ?? ""}`.trim() : note.message);
         setAttachAction(stopped ? null : note.action);
         if (note.attach) {
+          pdfRef.current = file;
           setAttachment({ name: file.name, content: doc.text });
           // A first prompt for the most common job, only when the user hasn't started typing (read live: OCR can take minutes).
           if (!inputRef.current?.value.trim()) fillComposer("Summarise this PDF in 5 bullet points, with page numbers.");
@@ -591,6 +594,31 @@ export function Thread(props: Props) {
       else setAttachNote(`${file.name} is empty, so there's nothing to attach.`);
     } catch {
       setAttachNote(`Couldn't read ${file.name}.`);
+    }
+  };
+
+  const readTables = async () => {
+    const file = pdfRef.current;
+    if (!file || readingRef.current) return;
+    readingRef.current = true;
+    const stop = new AbortController();
+    ocrRef.current = stop;
+    setOcrStop(stop);
+    setAttachNote(null);
+    setReadingFile(`Reading tables in ${file.name}…`);
+    try {
+      const doc = await ocrDocument(file, (done, total, model) => setReadingFile(`Reading tables in ${file.name} with ${model}: ${done} of ${total}`), stop.signal, "table");
+      if (doc) {
+        setAttachment({ name: file.name, content: doc.text });
+        setAttachNote("Tables added from the page images. Numbers marked (?) aren't in the page's own text, so check those.");
+      }
+    } catch (err) {
+      setAttachNote(err instanceof ApiError ? err.message : "Couldn't read the tables.");
+    } finally {
+      readingRef.current = false;
+      ocrRef.current = null;
+      setOcrStop(null);
+      setReadingFile(null);
     }
   };
 
@@ -741,6 +769,7 @@ export function Thread(props: Props) {
                   className="btn"
                   onClick={() => {
                     if (attachAction === "get-image-model") props.onGetImageModel();
+                    else if (attachAction === "read-tables") void readTables();
                     else props.onOpenWorkspaces();
                     setAttachAction(null);
                   }}

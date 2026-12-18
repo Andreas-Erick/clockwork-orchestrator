@@ -437,6 +437,8 @@ export const ExtractedDocument = z.strictObject({
   scannedPages: z.array(z.number().int().positive()),
   truncated: z.boolean(),
   title: z.string().nullable(),
+  /** Pages that seem to hold a table whose layout the text layer lost, and that haven't been read as tables yet. */
+  tablePages: z.array(z.number().int().positive()),
   /** Scanned pages whose text came from OCR (a vision model's reading: check numbers and names). */
   ocrPages: z.array(z.number().int().positive()),
   /** The installed vision model OCR would use, or null when none is installed. */

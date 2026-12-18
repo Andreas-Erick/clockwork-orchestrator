@@ -375,6 +375,20 @@ export const MIGRATIONS: readonly { version: number; sql: string }[] = [
       CREATE INDEX claim_verdicts_model ON claim_verdicts(provider, model);
     `,
   },
+  {
+    // Tables read from page images on request, beside the page's own text (ADR-0010).
+    version: 16,
+    sql: `
+      CREATE TABLE ocr_tables (
+        sha256 TEXT NOT NULL,
+        page INTEGER NOT NULL,
+        model TEXT NOT NULL,
+        text TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (sha256, page)
+      );
+    `,
+  },
 ];
 
 export interface MessagePatch {

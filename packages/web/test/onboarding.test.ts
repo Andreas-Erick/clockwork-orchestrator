@@ -50,16 +50,16 @@ describe("the one recommended model", () => {
 
   it("is the smallest chat model when the GPU is unknown or too small for any generalist", () => {
     const smallestChat = recommendCatalogForGpu(null, [])
-      .filter((i) => i.entry.role !== "embedding" && i.entry.role !== "vision")
+      .filter((i) => !["embedding", "reranker", "ocr", "vision"].includes(i.entry.role))
       .sort((a, b) => a.entry.minVramMb - b.entry.minVramMb)[0]!.entry.id;
     expect(ids(null)).toBe(smallestChat);
     expect(ids(2_048)).toBe(smallestChat);
   });
 
-  it("is never an embedding or vision model", () => {
+  it("is never a search, sorting, page-reading or vision model", () => {
     for (const mb of [null, 4_096, 8_192, 12_288, 24_463, 49_152]) {
       const pick = recommendModel(recommendCatalogForGpu(mb, []), mb !== null);
-      expect(["embedding", "vision"]).not.toContain(pick?.entry.role);
+      expect(["embedding", "reranker", "ocr", "vision"]).not.toContain(pick?.entry.role);
     }
   });
 

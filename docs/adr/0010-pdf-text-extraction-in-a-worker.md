@@ -64,3 +64,9 @@ file.
 - `pdfjs-dist` adds about 37 MB to `node_modules`, plus a prebuilt
   `@napi-rs/canvas` binary used to render pages for OCR. Neither runs an
   install script.
+
+## Update 2026-12-18: tables and dedicated OCR models
+
+- Text extraction loses a table's columns: an empty cell disappears and the values after it shift. Pages that seem to hold a table are found from the positions of their text, and the composer offers to read those from the page image. It isn't automatic, because it takes time and image readings can get digits wrong.
+- The reading is added below the page's own text. Any number in it that the text layer doesn't have is marked `(?)`.
+- A model made for reading pages (GLM-OCR) is preferred over a smaller general one, and gets its own short prompts.

@@ -2,7 +2,10 @@
  * Builds a small, valid PDF in memory: one page per entry, each line drawn as text, or an empty page (no text
  * layer, like a scan) for null. Offsets in the xref table are computed, so pdf.js parses it without repairs.
  */
-export function makePdf(pages: readonly (readonly string[] | null)[], opts: { title?: string } = {}): Buffer {
+/** Text at fixed x positions on one line, as a table row is drawn. */
+export type PdfLine = string | readonly { readonly x: number; readonly text: string }[];
+
+export function makePdf(pages: readonly (readonly PdfLine[] | null)[], opts: { title?: string } = {}): Buffer {
   const objects: string[] = [];
   const add = (body: string) => objects.push(body) - 1 + 1; // 1-based object number
   const esc = (s: string) => s.replace(/[\\()]/g, (c) => `\\${c}`);
@@ -12,7 +15,7 @@ export function makePdf(pages: readonly (readonly string[] | null)[], opts: { ti
   const info = opts.title ? add(`<< /Title (${esc(opts.title)}) >>`) : null;
   const kids: number[] = [];
   for (const lines of pages) {
-    const ops = lines ? ["BT", "/F1 12 Tf", "14 TL", "72 720 Td", ...lines.map((l) => `(${esc(l)}) Tj T*`), "ET"].join("\n") : "";
+    const ops = lines ? ["BT", "/F1 12 Tf", "14 TL", "72 720 Td", ...lines.map((l) => (typeof l === "string" ? `(${esc(l)}) Tj T*` : `${l.map((c, i) => `${c.x - (l[i - 1]?.x ?? 0)} 0 Td (${esc(c.text)}) Tj`).join(" ")} ${-(l.at(-1)?.x ?? 0)} 0 Td T*`)), "ET"].join("\n") : "";
     const content = add(`<< /Length ${Buffer.byteLength(ops)} >>\nstream\n${ops}\nendstream`);
     kids.push(add(`<< /Type /Page /Parent ${pagesObj} 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 ${font} 0 R >> >> /Contents ${content} 0 R >>`));
   }

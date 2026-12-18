@@ -3,6 +3,7 @@
  * server README documents (ggml-org/llama.cpp tools/server/README.md, checked 2026-12-11):
  * - `--spec-type ngram-mod`: draft-free speculative decoding (no second model, no extra VRAM). The old
  *   `--draft-max/--draft-min` flags are removed upstream and must not be sent.
+ * - `--spec-type draft-mtp`: drafts with the model's own multi-token head (checked 2026-12-18).
  * - `--reranking`: serves `/v1/rerank`. A bidirectional reranker must fit query + document in `--ubatch-size`
  *   (default 512), so the preset raises it to fit a whole RAG chunk.
  * - `-np N` + `--kv-unified`: N parallel slots sharing one KV buffer.
@@ -10,7 +11,7 @@
  * Pure data and string building only, so the server (launch) and the web UI (copyable command) share it.
  */
 
-export const LLAMACPP_PRESET_IDS = ["standard", "fastEdits", "reranker", "parallel"] as const;
+export const LLAMACPP_PRESET_IDS = ["standard", "fastEdits", "draftHead", "reranker", "parallel"] as const;
 export type LlamaCppPresetId = (typeof LLAMACPP_PRESET_IDS)[number];
 
 export interface LlamaCppPreset {
@@ -26,6 +27,11 @@ export const LLAMACPP_PRESETS: readonly LlamaCppPreset[] = [
     id: "fastEdits",
     label: "Fast edits",
     description: "Writes faster when the answer repeats text it has already seen, like code edits. Uses no extra graphics memory.",
+  },
+  {
+    id: "draftHead",
+    label: "Built-in draft (MTP)",
+    description: "Writes faster with models that include a draft head, such as Qwen 3.8 27B. Other models won't start with it. Ollama does this by itself.",
   },
   {
     id: "reranker",
@@ -63,6 +69,9 @@ export function buildLlamaServerArgs(opts: LlamaServerArgsOptions): string[] {
       break;
     case "fastEdits":
       args.push("--spec-type", "ngram-mod");
+      break;
+    case "draftHead":
+      args.push("--spec-type", "draft-mtp");
       break;
     case "reranker":
       args.push("--reranking", "--ubatch-size", String(RERANKER_UBATCH));

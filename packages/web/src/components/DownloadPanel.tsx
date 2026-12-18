@@ -114,6 +114,10 @@ export function DownloadPanel({ provider, downloads, gpuKnown, openList }: Props
                   </span>
                   {installed ? (
                     <span className="pill pill--ok">Installed ✓</span>
+                  ) : entry.manualUrl ? (
+                    <a className="btn" href={entry.manualUrl} target="_blank" rel="noreferrer noopener">
+                      Get the file ↗
+                    </a>
                   ) : (
                     <button
                       type="button"

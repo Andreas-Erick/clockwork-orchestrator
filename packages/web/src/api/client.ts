@@ -304,10 +304,10 @@ export async function streamMessage(
  * Reads a PDF's scanned pages with the local vision model, reporting progress per page. Resolves with the finished
  * document (text of every page, scans included), or throws; returns null when cancelled.
  */
-export async function ocrDocument(file: Blob, onProgress: (done: number, total: number, model: string) => void, signal: AbortSignal): Promise<ExtractedDocument | null> {
+export async function ocrDocument(file: Blob, onProgress: (done: number, total: number, model: string) => void, signal: AbortSignal, kind: "page" | "table" = "page"): Promise<ExtractedDocument | null> {
   let res: Response;
   try {
-    res = await fetch("/api/documents/ocr", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/pdf" }, body: file, signal });
+    res = await fetch(`/api/documents/ocr${kind === "table" ? "?tables=1" : ""}`, { method: "POST", credentials: "same-origin", headers: { "content-type": "application/pdf" }, body: file, signal });
   } catch {
     if (signal.aborted) return null;
     throw new ApiError("offline", OFFLINE_MESSAGE, 0);
