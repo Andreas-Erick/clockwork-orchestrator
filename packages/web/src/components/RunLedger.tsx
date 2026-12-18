@@ -78,6 +78,7 @@ const TOOL_PLAIN: Readonly<Record<string, string>> = {
   gmail_read: "read emails",
   gmail_label: "label or archive emails",
   gmail_draft: "save reply drafts",
+  folder_search: "look up passages in your folder",
   web_search: "search online",
   web_read: "open web pages",
 };

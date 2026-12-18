@@ -29,7 +29,7 @@ import type { ProfileRegistry } from "./profiles.ts";
 import { academicDirective, checkIeeeCitations, citationErrors, citationRepairPrompt, numberSources, withoutReferences } from "./academic.ts";
 import { checkAgainstSource, checkConstraints, describeConstraints, detectWritingKind, hasConstraints, parseConstraints, writingDirective, writingRepairPrompt } from "./writing-checks.ts";
 import { readYes } from "./answer-probability.ts";
-import { checkClaims, claimRepairPrompt, openClaims, type CheckedClaim, type Evidence } from "./claim-check.ts";
+import { checkClaims, claimRepairPrompt, openClaims, summarizeClaims, type CheckedClaim, type Evidence } from "./claim-check.ts";
 import { readDocument, readsWhole, type ActiveDocument } from "./document-reading.ts";
 import { splitPassages } from "./passages.ts";
 import { relevancePrompt, rewriteFollowUp } from "./query-rewrite.ts";
@@ -838,16 +838,9 @@ export function createChatService(deps: {
                       }
                     }
                   }
-                  if (check.checked.length > 0) {
-                    const supported = check.checked.length - openClaims(check).length;
-                    if (!repaired && supported === check.checked.length) emit({ type: "verification", status: "verified", detail: `${supported} of ${check.checked.length} statements supported by the source` });
-                    claimCheck = {
-                      total: check.total,
-                      checked: check.checked.length,
-                      supported,
-                      repaired,
-                      claims: check.checked.map((c) => ({ ...c, claim: c.claim.slice(0, 600), passage: c.passage.slice(0, 600) })),
-                    };
+                  claimCheck = summarizeClaims(check, repaired) ?? undefined;
+                  if (claimCheck && !repaired && claimCheck.supported === claimCheck.checked) {
+                    emit({ type: "verification", status: "verified", detail: `${claimCheck.supported} of ${claimCheck.checked} statements supported by the source` });
                   }
                 } catch (err) {
                   // The reply is already written: a failed check must not turn it into an error.

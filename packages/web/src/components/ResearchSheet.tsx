@@ -4,6 +4,7 @@ import {
   MAX_RESEARCH_STEPS,
   type ProviderId,
   type ReportSource,
+  type ResearchGap,
   type ResearchGathered,
   type ResearchReportEvent,
   type ResearchSearchSource,
@@ -13,7 +14,8 @@ import {
 import { ApiError, api, streamResearchReport } from "../api/client.ts";
 import { useModalDialog } from "../lib/hooks.ts";
 import { Markdown } from "../lib/markdown.tsx";
-import { SOURCE_KIND_LABEL, defaultPicks, pagesToRead, reportSources, reportTitle, type SourcePick } from "../lib/research-view.ts";
+import { ClaimSection } from "./ClaimSection.tsx";
+import { SOURCE_KIND_LABEL, defaultPicks, gapSteps, mergeGathered, mergePicks, pagesToRead, reportSources, reportTitle, type SourcePick } from "../lib/research-view.ts";
 
 interface Props {
   readonly open: boolean;
@@ -44,6 +46,9 @@ export function ResearchSheet({ open, workspaces, workspaceId, selection, onClos
   const [steps, setSteps] = useState<ResearchStep[]>([]);
   const [gathered, setGathered] = useState<ResearchGathered | null>(null);
   const [picks, setPicks] = useState<ReadonlyMap<string, SourcePick>>(new Map());
+  /** Second-round searches suggested for parts the first round left open; null before and after that round. */
+  const [gaps, setGaps] = useState<ResearchGap[] | null>(null);
+  const [sectioned, setSectioned] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [text, setText] = useState("");
@@ -86,11 +91,29 @@ export function ResearchSheet({ open, workspaces, workspaceId, selection, onClos
     });
 
   const gather = () =>
-    run(useWeb ? "Searching…" : "Searching your folder…", async () => {
+    run(useWeb ? "Searching…" : "Searching your folder…", async (signal) => {
       const result = await api.researchGather({ question, steps, ...(folderForRun ? { workspaceId: folderForRun.id } : {}) });
       setGathered(result);
       setPicks(defaultPicks(result.candidates));
       setStage("sources");
+      if (!useWeb || !selection || result.candidates.length > 60) return;
+      // One extra round at most: the model names what is still missing, and the user approves each new search.
+      setBusy("Checking what the sources leave open…");
+      try {
+        const found = await api.researchGaps({ question, ...selection, steps, candidates: result.candidates, passages: result.passages }, signal);
+        if (found.gaps.length) setGaps(found.gaps);
+      } catch (err) {
+        if (!signal.aborted) setGathered({ ...result, problems: [...result.problems, err instanceof ApiError ? err.message : "Couldn't check for gaps."] });
+      }
+    });
+
+  const searchGaps = () =>
+    run("Searching again…", async () => {
+      if (!gathered || !gaps) return;
+      const more = await api.researchGather({ question, steps: gapSteps(steps, gaps) });
+      setPicks((cur) => mergePicks(cur, more.candidates));
+      setGathered(mergeGathered(gathered, more));
+      setGaps(null);
     });
 
   const write = () =>
@@ -102,7 +125,7 @@ export function ResearchSheet({ open, workspaces, workspaceId, selection, onClos
       setSaved(null);
       setStage("report");
       await streamResearchReport(
-        { question, ...selection, steps, passages: gathered.passages, sources: reportSources(gathered.candidates, picks) },
+        { question, ...selection, steps, passages: gathered.passages, sources: reportSources(gathered.candidates, picks), sectioned },
         (ev) => {
           if (ev.type === "stage") setBusy(ev.label);
           else if (ev.type === "text") setText((t) => t + ev.delta);
@@ -127,6 +150,7 @@ export function ResearchSheet({ open, workspaces, workspaceId, selection, onClos
     setStage("ask");
     setSteps([]);
     setGathered(null);
+    setGaps(null);
     setText("");
     setDone(null);
     setSaved(null);
@@ -256,6 +280,29 @@ export function ResearchSheet({ open, workspaces, workspaceId, selection, onClos
                     {p}
                   </p>
                 ))}
+                {gaps ? (
+                  <div style={{ border: "1px solid var(--hairline)", borderRadius: "var(--r-sm)", padding: "var(--s-3)", display: "grid", gap: "var(--s-2)" }}>
+                    <p style={{ margin: 0 }}>
+                      {gaps.length === 1 ? "One part still looks open." : `${gaps.length} parts still look open.`} Send {gaps.length === 1 ? "this search" : "these searches"} too? Nothing goes out until you press the button.
+                    </p>
+                    {gaps.map((g) => (
+                      <label key={g.step} style={{ display: "grid", gap: "var(--s-1)" }}>
+                        <span style={hint}>
+                          Part {g.step + 1} ({g.status === "partly" ? "partly answered" : "not answered"}): {steps[g.step]?.question} · {SOURCES.find((o) => o.id === g.source)?.label}
+                        </span>
+                        <input value={g.query} maxLength={300} onChange={(e) => setGaps((cur) => cur?.map((x) => (x.step === g.step ? { ...x, query: e.target.value } : x)) ?? null)} />
+                      </label>
+                    ))}
+                    <div style={{ display: "flex", gap: "var(--s-2)", flexWrap: "wrap" }}>
+                      <button type="button" className="btn btn--primary" disabled={busy !== null || gaps.some((g) => g.query.trim().length < 2)} onClick={() => void searchGaps()}>
+                        Send {gaps.length} search{gaps.length === 1 ? "" : "es"}
+                      </button>
+                      <button type="button" className="btn btn--quiet" onClick={() => setGaps(null)}>
+                        Skip
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
                 {gathered.candidates.length ? (
                   <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "grid", gap: "var(--s-2)", maxBlockSize: "45vh", overflow: "auto" }}>
                     {gathered.candidates.map((c) => {
@@ -288,6 +335,10 @@ export function ResearchSheet({ open, workspaces, workspaceId, selection, onClos
                     })}
                   </ul>
                 ) : null}
+                <label className="toggle" title="Each part is written from its own passages, then the summary from the finished parts. Slower, and not yet shown to be better.">
+                  <input type="checkbox" checked={sectioned} onChange={(e) => setSectioned(e.target.checked)} />
+                  Write one part at a time (experimental, slower)
+                </label>
                 <div>
                   <button
                     type="button"
@@ -372,6 +423,7 @@ function ReportFooter({ done }: { readonly done: Done }) {
           {p.detail}
         </p>
       ))}
+      {done.claimCheck ? <ClaimSection messageId={null} check={done.claimCheck} /> : null}
       <details>
         <summary style={hint}>Sources ({done.sources.length})</summary>
         <ol style={{ ...hint, paddingInlineStart: "var(--s-5)" }}>

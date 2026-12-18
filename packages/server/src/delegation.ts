@@ -39,6 +39,7 @@ import type { EnginesService } from "./engines.ts";
 import type { GmailService } from "./gmail.ts";
 import type { OcrService } from "./ocr.ts";
 import type { WebClient } from "./web-search.ts";
+import type { RagService } from "./rag.ts";
 import { WEB_TOOL_NAMES } from "./web-tools.ts";
 import type { ProfileRegistry } from "./profiles.ts";
 import { confidenceFromLogprob, type Regulator } from "./regulator.ts";
@@ -308,8 +309,12 @@ export function createDelegationService(deps: {
   ocr?: OcrService;
   /** Web search and page reading for tasks started with web research. */
   web?: WebClient;
+  /** The folder index, for folder_search. */
+  rag?: RagService;
 }): DelegationService {
   const { tasks, engines, scheduler } = deps;
+  /** Sensitive folders are never indexed, and an index made before a folder was marked sensitive isn't used either. */
+  const folderIndexed = (ws: Workspace) => deps.rag !== undefined && !ws.sensitive && (ws.indexedChunks ?? 0) > 0;
   const controllers = new Map<TaskId, AbortController>();
   const approvals = new Map<ToolCallId, (d: DecideToolCallBody) => void>();
   const listeners = new Map<TaskId, Set<(view: TaskView) => void>>();
@@ -415,7 +420,7 @@ export function createDelegationService(deps: {
     const mcpServers = tasks.listMcpServers();
     const discoveredMcp = ws.readOnly || mcpServers.length === 0 ? [] : await discoverMcpTools(mcpServers, signal, deps.log.child({ taskId }), tasks);
     const gmailConnected = deps.gmail?.isConnected() ?? false;
-    const routedMcp = routeMcpToolsForGoal(task.goal, discoveredMcp, offeredTools(ws.readOnly, gmailConnected, task.webResearch).length);
+    const routedMcp = routeMcpToolsForGoal(task.goal, discoveredMcp, offeredTools(ws.readOnly, gmailConnected, task.webResearch, folderIndexed(ws)).length);
     const mcpMap = new Map(routedMcp.map((t) => [t.qualifiedName, t]));
     taskMcpTools.set(taskId, mcpMap);
 
@@ -427,7 +432,7 @@ export function createDelegationService(deps: {
     const system = buildPlannerSystem({
       workspacePath: ws.path,
       readOnly: ws.readOnly,
-      toolCatalog: toolCatalog(ws.readOnly, ws.sensitive, gmailConnected, task.webResearch),
+      toolCatalog: toolCatalog(ws.readOnly, ws.sensitive, gmailConnected, task.webResearch, folderIndexed(ws)),
       mcpCatalog,
       instincts: instincts.map((i) => i.rule),
       override: deps.profiles?.getOverride(planner.model) ?? null,
@@ -656,6 +661,12 @@ export function createDelegationService(deps: {
       gmail: deps.gmail?.isConnected() ? deps.gmail.mailboxes() : undefined,
       ...(deps.ocr ? { ocrCache: deps.ocr.cached } : {}),
       web: task.webResearch ? deps.web : undefined,
+      folderSearch: folderIndexed(ws)
+        ? async (question, searchSignal) => {
+            const hit = await deps.rag!.retrieve(ws.id, question, searchSignal);
+            return hit && { cragStatus: hit.cragStatus, passages: hit.citations.map((c, i) => ({ source: c.source, startLine: c.startLine, endLine: c.endLine, content: hit.passages[i]!.content })) };
+          }
+        : undefined,
     };
     // The planner was only offered the web tools for web-research tasks; a model naming them anyway is refused here.
     if (WEB_TOOL_NAMES.has(tool.name) && !task.webResearch) {

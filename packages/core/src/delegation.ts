@@ -49,7 +49,7 @@ export const Plan = z.strictObject({
 export type Plan = z.infer<typeof Plan>;
 
 /** Tools whose output is content the model didn't write (files, emails, MCP results): the prompt-injection surface. */
-const UNTRUSTED_INGEST_TOOLS: ReadonlySet<string> = new Set(["fs_read", "fs_search", "fs_list", "gmail_search", "gmail_read", "web_search", "web_read"]);
+const UNTRUSTED_INGEST_TOOLS: ReadonlySet<string> = new Set(["fs_read", "fs_search", "folder_search", "fs_list", "gmail_search", "gmail_read", "web_search", "web_read"]);
 /**
  * Tools that can carry data toward other people: shell (curl, git push…), any MCP tool, and gmail_draft, which stages
  * text addressed to anyone in the user's mailbox (one click from sent).

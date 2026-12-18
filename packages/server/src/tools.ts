@@ -140,6 +140,13 @@ export interface ToolContext {
   readonly ocrCache?: (sha256: string) => ReadonlyMap<number, string>;
   /** Present only when the task was started with web research (ADR-0014). */
   readonly web?: WebClient | undefined;
+  /** Searches the folder's index by meaning and keywords. Absent when the folder isn't indexed, or is sensitive. */
+  readonly folderSearch?: ((question: string, signal: AbortSignal) => Promise<FolderSearchHit | null>) | undefined;
+}
+
+export interface FolderSearchHit {
+  readonly cragStatus: "grounded" | "ambiguous" | "abstained";
+  readonly passages: readonly { readonly source: string; readonly startLine?: number | undefined; readonly endLine?: number | undefined; readonly content: string }[];
 }
 
 export interface ToolDefinition<S extends z.ZodType = z.ZodType> {
@@ -496,10 +503,39 @@ export async function scoutWorkspace(rootReal: string, signal: AbortSignal): Pro
   return truncate(`${tree}${cap}${manifestNote}`, 3_500);
 }
 
+const FOLDER_SEARCH_PASSAGES = 5;
+const FOLDER_PASSAGE_CHARS = 1_400;
+
+export const folderSearch = define({
+  name: "folder_search",
+  description:
+    "Ask a question about the folder's documents and get the passages that best answer it, each with its file and page or lines. Use it to find what files say about a topic; use fs_search for an exact word or code symbol, and fs_read to open the place it names.",
+  input: z.strictObject({ question: z.string().trim().min(3).max(400) }),
+  mutating: false,
+  ingestsUntrusted: true,
+  egress: false,
+  preview: async () => ({ kind: "none" }),
+  async run(args, ctx) {
+    if (!ctx.folderSearch) throw new AppError("validation_failed", "This folder isn't indexed, so it can't be searched by question. Use fs_search instead.");
+    const hit = await ctx.folderSearch(args.question, ctx.signal);
+    if (!hit || hit.passages.length === 0) return "No passages found. Try other words, or fs_search for an exact term.";
+    const verdict = { grounded: "These passages look relevant.", ambiguous: "These passages may only partly answer the question.", abstained: "These passages probably don't answer the question; say so if nothing better turns up." }[hit.cragStatus];
+    const body = hit.passages
+      .slice(0, FOLDER_SEARCH_PASSAGES)
+      .map((p, i) => {
+        const where = p.source.includes("#page=") || p.startLine === undefined ? p.source : `${p.source}:L${p.startLine}-L${p.endLine}`;
+        return `${i + 1}. ${where}\n${p.content.length > FOLDER_PASSAGE_CHARS ? `${p.content.slice(0, FOLDER_PASSAGE_CHARS)}…` : p.content}`;
+      })
+      .join("\n\n");
+    return truncate(`${verdict}\n\n${body}`);
+  },
+});
+
 /** Typed registry: add a tool here and it becomes available to plans. */
 export const TOOLS = {
   fs_list: fsList,
   fs_search: fsSearch,
+  folder_search: folderSearch,
   fs_read: fsRead,
   fs_edit: fsEdit,
   fs_write: fsWrite,
@@ -525,14 +561,14 @@ export function toolSpec(name: ToolName): ToolSpec {
 }
 
 /** Tools a run may be offered: the Gmail ones only while a mailbox is connected, the web ones only for web-research tasks. */
-export function offeredTools(readOnly: boolean, gmailConnected = false, webResearch = false): ToolName[] {
+export function offeredTools(readOnly: boolean, gmailConnected = false, webResearch = false, folderIndexed = false): ToolName[] {
   return (Object.keys(TOOLS) as ToolName[]).filter(
-    (n) => (!readOnly || !TOOLS[n].mutating) && (gmailConnected || !GMAIL_TOOL_NAMES.has(n)) && (webResearch || !WEB_TOOL_NAMES.has(n)),
+    (n) => (!readOnly || !TOOLS[n].mutating) && (gmailConnected || !GMAIL_TOOL_NAMES.has(n)) && (webResearch || !WEB_TOOL_NAMES.has(n)) && (folderIndexed || n !== "folder_search"),
   );
 }
 
-export function toolCatalog(readOnly: boolean, sensitive = false, gmailConnected = false, webResearch = false): string {
-  return offeredTools(readOnly, gmailConnected, webResearch)
+export function toolCatalog(readOnly: boolean, sensitive = false, gmailConnected = false, webResearch = false, folderIndexed = false): string {
+  return offeredTools(readOnly, gmailConnected, webResearch, folderIndexed)
     .map((n) => {
       const note = TOOLS[n].mutating
         ? " (changes things; needs user approval)"

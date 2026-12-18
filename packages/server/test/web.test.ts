@@ -2,7 +2,7 @@ import type { ServerResponse } from "node:http";
 import { describe, expect, it } from "vitest";
 import { outsideContentBefore, searchesWithoutAskingBlocker, type TaskView } from "@co/core";
 import { startFakeServer } from "../../providers/test/fake-server.ts";
-import { abstractFromIndex, createWebClient, pageText } from "../src/web-search.ts";
+import { arxivPdfUrl, arxivQuery, abstractFromIndex, createWebClient, pageText } from "../src/web-search.ts";
 import { isBlockedAddress, safeGet } from "../src/web.ts";
 import { bootApp, createWorkspace, fakeOllama, ndjson, onCleanup, postJson, taskView, tempDir, waitForTaskState } from "./harness.ts";
 import { makePdf } from "./make-pdf.ts";
@@ -106,7 +106,10 @@ describe("search sources", () => {
       },
     ]);
     expect(seen.at(-1)!.url).toContain("search=chunked%20reading&per-page=3");
-    expect(await web.search("arxiv", "long context", 2, signal)).toMatchObject([{ title: "Long-Context & Local Models", year: 2025, authors: ["S. Iyer"], url: "http://arxiv.org/abs/2511.04412v1" }]);
+    expect(await web.search("arxiv", "long context", 2, signal)).toMatchObject([{ title: "Long-Context & Local Models", year: 2025, authors: ["S. Iyer"], url: "https://arxiv.org/pdf/2511.04412v1" }]);
+    // Every word is required first; with too few papers it asks again for any of them.
+    const arxivSearches = seen.filter((r) => r.url.startsWith("/api/query?")).map((r) => new URL(r.url, "http://x").searchParams.get("search_query"));
+    expect(arxivSearches).toEqual(["all:long AND all:context", "all:long OR all:context"]);
     expect(await web.search("wikipedia", "context window", 2, signal)).toMatchObject([{ title: "Context window", snippet: "The context window is…" }]);
 
     expect(web.sources()).toEqual(["scholar", "arxiv", "wikipedia"]);
@@ -248,5 +251,47 @@ describe("approving a research plan's searches together", () => {
     expect(searchesWithoutAskingBlocker(plan(["web_search", "mcp__db__query"]), { webResearch: true, sensitive: false })).toMatch(/reads your files or email/);
     expect(searchesWithoutAskingBlocker(plan(["web_search"]), { webResearch: true, sensitive: true })).toMatch(/sensitive/);
     expect(searchesWithoutAskingBlocker(plan(["web_search"]), { webResearch: false, sensitive: false })).toMatch(/wasn't started with web research/);
+  });
+});
+
+describe("arXiv queries and search keys", () => {
+  it("keeps phrases whole and drops filler words and stray operators", () => {
+    expect(arxivQuery('the "claim verification" of small-scale models AND how', "AND")).toBe('all:"claim verification" AND all:small-scale AND all:models');
+    expect(arxivPdfUrl("http://arxiv.org/abs/2511.04412v1")).toBe("https://arxiv.org/pdf/2511.04412v1");
+    expect(arxivPdfUrl("https://example.org/abs/1")).toBe("https://example.org/abs/1");
+  });
+
+  it("sends the OpenAlex key only to OpenAlex, not to a site it redirects to", async () => {
+    const other: (string | undefined)[] = [];
+    const elsewhere = await startFakeServer((req, _b, res) => {
+      other.push(req.headers.authorization);
+      res.end(JSON.stringify({ results: [] }));
+    });
+    onCleanup(elsewhere.close);
+    const first: (string | undefined)[] = [];
+    const openalex = await startFakeServer((req, _b, res) => {
+      first.push(req.headers.authorization);
+      res.writeHead(302, { location: `${elsewhere.url}/works` });
+      res.end();
+    });
+    onCleanup(openalex.close);
+    const web = createWebClient({ braveKey: () => null, openalexKey: () => "oa-key-1234567", endpoints: { openalex: openalex.url }, allowLoopback: true });
+    await web.search("scholar", "recall", 3, new AbortController().signal);
+    expect(first).toEqual(["Bearer oa-key-1234567"]);
+    expect(other).toEqual([undefined]);
+  });
+
+  it("stores each key sealed and never returns it", async () => {
+    const { app } = await bootApp();
+    const put = (service: string, key: string) => fetch(`${app.url}/api/web/${service}-key`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ key }) });
+    const saved = await put("openalex", "oa-key-1234567");
+    const text = await saved.text();
+    expect(JSON.parse(text)).toMatchObject({ openalexConfigured: true, braveConfigured: false });
+    expect(text).not.toContain("oa-key");
+    const row = app.store.database.prepare("SELECT sealed FROM sealed_secrets WHERE key = 'openalex_api_key'").get() as { sealed: string };
+    expect(row.sealed).toMatch(/^sealed:/);
+    expect((await put("nosuch", "oa-key-1234567")).status).toBe(404);
+    await fetch(`${app.url}/api/web/openalex-key`, { method: "DELETE" });
+    expect(await (await fetch(`${app.url}/api/web`)).json()).toMatchObject({ openalexConfigured: false });
   });
 });

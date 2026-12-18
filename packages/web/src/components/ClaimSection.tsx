@@ -6,11 +6,15 @@ import { claimSummary } from "../lib/claim-view.ts";
 type ClaimCheck = NonNullable<IntelligenceReceipt["claimCheck"]>;
 
 /** The receipt's statement check. The user's yes or no on a statement is kept, to calibrate the model's own answers. */
-export function ClaimSection({ messageId, check }: { messageId: MessageId; check: ClaimCheck }) {
+export function ClaimSection({ messageId, check }: { /** null for a research report, which isn't stored, so there is nothing to attach an answer to. */
+  messageId: MessageId | null;
+  check: ClaimCheck;
+}) {
   const [answers, setAnswers] = useState<Readonly<Record<string, boolean>>>({});
   const [error, setError] = useState<string | null>(null);
 
   const answer = async (claim: string, supported: boolean) => {
+    if (!messageId) return;
     setError(null);
     try {
       await api.claimVerdict({ messageId, claim, supported });
@@ -31,6 +35,7 @@ export function ClaimSection({ messageId, check }: { messageId: MessageId; check
             </summary>
             <p>{c.passage}</p>
           </details>
+          {messageId ? (
           <div role="group" aria-label="Does the passage support this statement?">
             <button type="button" className="btn btn--quiet" aria-pressed={answers[c.claim] === true} onClick={() => void answer(c.claim, true)}>
               It's supported
@@ -39,6 +44,7 @@ export function ClaimSection({ messageId, check }: { messageId: MessageId; check
               It isn't
             </button>
           </div>
+          ) : null}
         </li>
       ))}
     </ul>

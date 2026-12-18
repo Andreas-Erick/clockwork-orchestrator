@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { AppError, ResearchGatherBody, ResearchPlanBody, ResearchReportBody, SaveReportBody, reportFileName, type ResearchReportEvent } from "@co/core";
-import { openSse, readJsonBody, sendJson, type Route } from "./http.ts";
+import { AppError, ResearchGapsBody, ResearchGatherBody, ResearchPlanBody, ResearchReportBody, SaveReportBody, reportFileName, type ResearchReportEvent } from "@co/core";
+import { MAX_MESSAGE_BODY_BYTES, openSse, readJsonBody, sendJson, type Route } from "./http.ts";
 import { resolveInside } from "./path-guard.ts";
 import type { ResearchService } from "./research.ts";
 import type { TaskStore } from "./task-store.ts";
@@ -40,9 +40,14 @@ export function buildResearchRoutes(deps: { research: ResearchService; tasks: Ta
     },
     {
       method: "POST",
+      pattern: /^\/api\/research\/gaps$/,
+      handler: async ({ req, res, signal }) => sendJson(res, 200, await deps.research.gaps(await readJsonBody(req, ResearchGapsBody, MAX_MESSAGE_BODY_BYTES), signal)),
+    },
+    {
+      method: "POST",
       pattern: /^\/api\/research\/report$/,
       handler: async ({ req, res, signal }) => {
-        const body = await readJsonBody(req, ResearchReportBody);
+        const body = await readJsonBody(req, ResearchReportBody, MAX_MESSAGE_BODY_BYTES);
         const sse = openSse<ResearchReportEvent>(res);
         try {
           await deps.research.report(body, (ev) => sse.send(ev), signal);

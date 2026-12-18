@@ -4,6 +4,8 @@ import {
   SuggestEditsEvent,
   type SuggestEditsBody,
   ResearchGathered,
+  ResearchGaps,
+  type ResearchGapsBody,
   ResearchPlan,
   ResearchReportEvent,
   type ResearchGatherBody,
@@ -123,6 +125,7 @@ async function request<S extends z.ZodType>(
 const Empty = z.undefined();
 const WebStatus = z.object({
   braveConfigured: z.boolean(),
+  openalexConfigured: z.boolean(),
   sources: z.array(z.object({ id: z.string(), label: z.string(), available: z.boolean() })),
 });
 export type WebStatus = z.infer<typeof WebStatus>;
@@ -186,8 +189,8 @@ export const api = {
   writingPreference: (body: PreferenceBody) => request("/api/writing/preferences", PreferenceReveal, { method: "POST", body }),
   writingSummary: () => request("/api/writing/summary", WritingSummary),
   webStatus: () => request("/api/web", WebStatus),
-  setBraveKey: (key: string) => request("/api/web/brave-key", WebStatus, { method: "PUT", body: { key } }),
-  clearBraveKey: () => request("/api/web/brave-key", Empty, { method: "DELETE" }),
+  setSearchKey: (service: "brave" | "openalex", key: string) => request(`/api/web/${service}-key`, WebStatus, { method: "PUT", body: { key } }),
+  clearSearchKey: (service: "brave" | "openalex") => request(`/api/web/${service}-key`, Empty, { method: "DELETE" }),
   gmailStatus: () => request("/api/gmail", GmailStatus),
   /** Starts the Google sign-in; open the returned URL in the browser. */
   connectGmail: (body: ConnectGmailBody) => request("/api/gmail/connect", GmailConnectStarted, { method: "POST", body }),
@@ -203,6 +206,7 @@ export const api = {
   deleteSchedule: (id: string) => request(`/api/schedules/${id}`, Empty, { method: "DELETE" }),
   researchPlan: (body: ResearchPlanBody) => request("/api/research/plan", ResearchPlan, { method: "POST", body, timeoutMs: 180_000 }),
   /** Sends the approved searches; the server waits for every source, so allow time. */
+  researchGaps: (body: ResearchGapsBody, signal?: AbortSignal) => request("/api/research/gaps", ResearchGaps, { method: "POST", body, timeoutMs: 180_000, ...(signal ? { signal } : {}) }),
   researchGather: (body: ResearchGatherBody) => request("/api/research/gather", ResearchGathered, { method: "POST", body, timeoutMs: 180_000 }),
   saveReport: (body: { workspaceId: string; title: string; markdown: string }) =>
     request("/api/research/save", z.object({ path: z.string(), folder: z.string() }), { method: "POST", body }),

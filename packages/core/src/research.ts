@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { WorkspaceId } from "./delegation.ts";
-import { ProviderId } from "./schemas.ts";
+import { ClaimCheckSummary, ProviderId } from "./schemas.ts";
 
 /**
  * Research reports (ADR-0017): a question becomes a few sub-questions, each answered from the user's folder and,
@@ -70,15 +70,38 @@ export const ResearchGathered = z.strictObject({
 });
 export type ResearchGathered = z.infer<typeof ResearchGathered>;
 
+/** After the first search: which parts the sources found so far don't answer (one extra round, never more). */
+export const ResearchGapsBody = z.strictObject({
+  question: z.string().trim().min(5).max(2_000),
+  ...ModelPick,
+  steps: z.array(ResearchStep).min(1).max(MAX_RESEARCH_STEPS),
+  candidates: z.array(ResearchCandidate).max(60),
+  passages: z.array(ResearchPassage).max(40),
+});
+export type ResearchGapsBody = z.infer<typeof ResearchGapsBody>;
+
+export const ResearchGap = z.strictObject({
+  step: z.number().int().min(0).max(MAX_RESEARCH_STEPS - 1),
+  status: z.enum(["partly", "not"]),
+  /** A new search to suggest. Nothing is sent until the user approves it. */
+  query: z.string().min(2).max(300),
+  source: ResearchSearchSource,
+});
+export type ResearchGap = z.infer<typeof ResearchGap>;
+export const ResearchGaps = z.strictObject({ gaps: z.array(ResearchGap) });
+export type ResearchGaps = z.infer<typeof ResearchGaps>;
+
 export const ResearchReportBody = z.strictObject({
   question: z.string().trim().min(5).max(2_000),
   ...ModelPick,
   steps: z.array(ResearchStep).min(1).max(MAX_RESEARCH_STEPS),
   passages: z.array(ResearchPassage).max(40),
   /** Web sources to use: by abstract, or opened and read in full when `read` is true. */
-  sources: z.array(ResearchCandidate.extend({ read: z.boolean() })).max(30),
+  sources: z.array(ResearchCandidate.extend({ read: z.boolean() })).max(60),
+  /** Experimental: write each section from its own passages, then the summary from the finished sections. */
+  sectioned: z.boolean().default(false),
 });
-export type ResearchReportBody = z.infer<typeof ResearchReportBody>;
+export type ResearchReportBody = z.input<typeof ResearchReportBody>;
 
 export const ReportSource = z.strictObject({
   n: z.number().int().positive(),
@@ -103,7 +126,7 @@ export const ResearchReportEvent = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("text"), delta: z.string() }),
   /** The reply was replaced by a corrected one (citation repair). */
   z.strictObject({ type: z.literal("replace"), text: z.string() }),
-  z.strictObject({ type: z.literal("done"), report: z.string(), sources: z.array(ReportSource), citationCheck: ResearchCitationCheck }),
+  z.strictObject({ type: z.literal("done"), report: z.string(), sources: z.array(ReportSource), citationCheck: ResearchCitationCheck, claimCheck: ClaimCheckSummary.nullable() }),
   z.strictObject({ type: z.literal("error"), code: z.string(), message: z.string() }),
 ]);
 export type ResearchReportEvent = z.infer<typeof ResearchReportEvent>;

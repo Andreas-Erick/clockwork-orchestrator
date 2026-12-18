@@ -1,4 +1,4 @@
-import type { ChatMessage } from "@co/core";
+import type { ChatMessage, ClaimCheckSummary } from "@co/core";
 import { readYes, type ChatCall } from "./answer-probability.ts";
 import { bestPassages, rankByKeywords } from "./passages.ts";
 
@@ -35,7 +35,8 @@ export interface ClaimCheck {
   readonly checked: readonly CheckedClaim[];
 }
 
-export const MAX_CLAIMS = 16;
+const MAX_CLAIMS = 16;
+const STORED_CHARS = 600;
 const SUPPORTED_AT = 0.5;
 const EVIDENCE_CHARS = 5_000;
 
@@ -144,13 +145,15 @@ export async function checkClaims(input: {
   citedOnly: boolean;
   /** Turns a raw P(yes) into a calibrated one, once there are enough corrections (regulator.ts). */
   calibrate?: (p: number) => number;
+  /** How many statements to check at most. */
+  max?: number;
   /** Verdicts already made, so checking a repaired reply only asks about sentences that changed. */
   known?: ReadonlyMap<string, CheckedClaim>;
   onProgress?: (done: number, total: number) => void;
   signal: AbortSignal;
 }): Promise<ClaimCheck> {
   const claims = splitClaims(input.reply).filter((c) => !input.citedOnly || c.sources.length > 0);
-  const todo = claims.slice(0, MAX_CLAIMS);
+  const todo = claims.slice(0, input.max ?? MAX_CLAIMS);
   const checked: CheckedClaim[] = [];
   for (const [i, claim] of todo.entries()) {
     const known = input.known?.get(claim.text);
@@ -170,6 +173,18 @@ export async function checkClaims(input: {
 }
 
 export const openClaims = (c: ClaimCheck): CheckedClaim[] => c.checked.filter((x) => !x.supported);
+
+/** What the receipt or report keeps of a check; null when nothing could be checked. */
+export function summarizeClaims(c: ClaimCheck, repaired: boolean): ClaimCheckSummary | null {
+  if (c.checked.length === 0) return null;
+  return {
+    total: c.total,
+    checked: c.checked.length,
+    supported: c.checked.length - openClaims(c).length,
+    repaired,
+    claims: c.checked.map((x) => ({ ...x, claim: x.claim.slice(0, STORED_CHARS), passage: x.passage.slice(0, STORED_CHARS) })),
+  };
+}
 
 export function claimRepairPrompt(open: readonly CheckedClaim[]): string {
   return [

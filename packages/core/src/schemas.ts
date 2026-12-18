@@ -183,6 +183,25 @@ export const ReceiptTimings = z.strictObject({
 });
 export type ReceiptTimings = z.infer<typeof ReceiptTimings>;
 
+/** Statements compared with the source passage each rests on (ADR-0022). */
+export const ClaimCheckSummary = z.strictObject({
+  total: z.number().int().nonnegative(),
+  checked: z.number().int().nonnegative(),
+  supported: z.number().int().nonnegative(),
+  repaired: z.boolean(),
+  claims: z.array(
+    z.strictObject({
+      claim: z.string(),
+      passage: z.string(),
+      page: z.number().int().nullable(),
+      source: z.number().int().nullable(),
+      probability: z.number().min(0).max(1),
+      supported: z.boolean(),
+    }),
+  ),
+});
+export type ClaimCheckSummary = z.infer<typeof ClaimCheckSummary>;
+
 export const IntelligenceReceipt = z.strictObject({
   effortRequested: CognitiveEffort,
   effortResolved: ResolvedEffort,
@@ -213,17 +232,7 @@ export const IntelligenceReceipt = z.strictObject({
   /** A follow-up was searched for as this standalone question. */
   searchedAs: z.string().optional(),
   /** Statements compared with the source passage each rests on (ADR-0022). "Supported" is a model's reading, not proof. */
-  claimCheck: z
-    .strictObject({
-      total: z.number().int().nonnegative(),
-      checked: z.number().int().nonnegative(),
-      supported: z.number().int().nonnegative(),
-      repaired: z.boolean(),
-      claims: z.array(
-        z.strictObject({ claim: z.string(), passage: z.string(), page: z.number().int().nullable(), source: z.number().int().nullable(), probability: z.number().min(0).max(1), supported: z.boolean() }),
-      ),
-    })
-    .optional(),
+  claimCheck: ClaimCheckSummary.optional(),
   palCalls: z.array(PalCallSummary).optional(),
   mailLookups: z.array(MailLookup).optional(),
   codeVerification: z

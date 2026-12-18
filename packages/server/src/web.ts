@@ -12,6 +12,7 @@ import { AppError } from "@co/core";
 
 const MAX_REDIRECTS = 4;
 const DEFAULT_TIMEOUT_MS = 20_000;
+const KEY_HEADERS: ReadonlySet<string> = new Set(["authorization", "x-subscription-token"]);
 export const USER_AGENT = "ClockworkOrchestrator/0.2 (local research assistant)";
 
 /** True for addresses research must never reach: loopback, private, link-local, CGNAT, multicast, unspecified. */
@@ -142,7 +143,12 @@ export async function safeGet(rawUrl: string, opts: SafeGetOptions = {}): Promis
     const location = status >= 300 && status < 400 ? got.res.headers.location : undefined;
     if (location) {
       if (hop >= MAX_REDIRECTS) throw new AppError("engine_error", `Too many redirects from ${new URL(rawUrl).hostname}.`);
-      url = new URL(location, url);
+      const next = new URL(location, url);
+      // An API key is for the site it was sent to, not for wherever that site redirects.
+      if (next.origin !== url.origin && opts.headers) {
+        opts = { ...opts, headers: Object.fromEntries(Object.entries(opts.headers).filter(([k]) => !KEY_HEADERS.has(k.toLowerCase()))) };
+      }
+      url = next;
       continue;
     }
     return { url: url.toString(), status, contentType: String(got.res.headers["content-type"] ?? ""), body: got.body, truncated: got.truncated };

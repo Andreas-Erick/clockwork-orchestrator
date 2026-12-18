@@ -58,10 +58,27 @@ export interface WebClient {
   /** Sources usable right now (general web search needs a Brave key). */
   sources(): SearchSource[];
   search(source: SearchSource, query: string, max: number, signal: AbortSignal): Promise<SearchResult[]>;
-  read(url: string, signal: AbortSignal): Promise<FetchedPage>;
+  /** `maxChars`: how much of the page's text to return (12,000 for the tools; reports read more and pick passages). */
+  read(url: string, signal: AbortSignal, maxChars?: number): Promise<FetchedPage>;
 }
 
 const PAGE_TEXT_CHARS = 12_000;
+
+/** The paper itself for an arXiv address; its /abs/ page holds only the abstract the search already returned. */
+export function arxivPdfUrl(url: string): string {
+  return url.replace(/^https?:\/\/(?:www\.|export\.)?arxiv\.org\/abs\//i, "https://arxiv.org/pdf/");
+}
+
+const ARXIV_STOP = new Set("a an and are as at by do does for from how in is it of on or that the to what when which why with not andnot".split(" "));
+
+/** arXiv joins bare words with OR, so each term gets its own field and an explicit operator. Quoted phrases stay whole. */
+export function arxivQuery(query: string, operator: "AND" | "OR"): string {
+  const terms = [...query.matchAll(/"([^"]{2,80})"|([\p{L}\p{N}][\p{L}\p{N}.-]*)/gu)]
+    .map((m) => (m[1] !== undefined ? `"${m[1].trim()}"` : m[2]!.replace(/[.-]+$/, "")))
+    .filter((t) => t && !ARXIV_STOP.has(t.toLowerCase()))
+    .slice(0, 10);
+  return terms.length ? terms.map((t) => `all:${t}`).join(` ${operator} `) : `all:${query}`;
+}
 
 /** OpenAlex stores abstracts as word → positions; this puts the words back in order. */
 export function abstractFromIndex(index: Record<string, number[]> | null | undefined): string {
@@ -105,7 +122,7 @@ export function pageText(html: string): string {
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
 
-export function createWebClient(deps: { braveKey: () => string | null; endpoints?: Partial<WebEndpoints>; allowLoopback?: boolean }): WebClient {
+export function createWebClient(deps: { braveKey: () => string | null; openalexKey?: () => string | null; endpoints?: Partial<WebEndpoints>; allowLoopback?: boolean }): WebClient {
   const ep: WebEndpoints = { ...DEFAULT_WEB_ENDPOINTS, ...deps.endpoints };
   const allowLoopback = deps.allowLoopback ?? false;
 
@@ -126,11 +143,12 @@ export function createWebClient(deps: { braveKey: () => string | null; endpoints
   }
 
   async function scholar(query: string, max: number, signal: AbortSignal): Promise<SearchResult[]> {
+    const key = deps.openalexKey?.() ?? null;
     const fields = "id,doi,display_name,publication_year,authorships,primary_location,abstract_inverted_index,open_access";
-    const data = await getJson(`${ep.openalex}/works?search=${encodeURIComponent(query)}&per-page=${max}&select=${fields}`, OpenAlexWorks, signal);
+    const data = await getJson(`${ep.openalex}/works?search=${encodeURIComponent(query)}&per-page=${max}&select=${fields}`, OpenAlexWorks, signal, key ? { authorization: `Bearer ${key}` } : {});
     return data.results.map((w) => ({
       title: w.display_name ?? "(untitled)",
-      url: w.open_access?.oa_url ?? w.doi ?? w.id,
+      url: arxivPdfUrl(w.open_access?.oa_url ?? w.doi ?? w.id),
       snippet: clip(abstractFromIndex(w.abstract_inverted_index), 700),
       year: w.publication_year ?? null,
       authors: (w.authorships ?? []).map((a) => a.author.display_name ?? "").filter(Boolean),
@@ -140,14 +158,23 @@ export function createWebClient(deps: { braveKey: () => string | null; endpoints
   }
 
   async function arxiv(query: string, max: number, signal: AbortSignal): Promise<SearchResult[]> {
-    const res = await safeGet(`${ep.arxiv}/api/query?search_query=${encodeURIComponent(`all:${query}`)}&max_results=${max}`, { signal, allowLoopback, maxBytes: 4 * 1024 * 1024 });
+    const strict = await arxivSearch(arxivQuery(query, "AND"), max, signal);
+    if (strict.length >= Math.min(max, 3)) return strict;
+    // Too few papers have every word: add the ones that match some, after them.
+    const seen = new Set(strict.map((r) => r.url));
+    const broad = await arxivSearch(arxivQuery(query, "OR"), max, signal);
+    return [...strict, ...broad.filter((r) => !seen.has(r.url))].slice(0, max);
+  }
+
+  async function arxivSearch(searchQuery: string, max: number, signal: AbortSignal): Promise<SearchResult[]> {
+    const res = await safeGet(`${ep.arxiv}/api/query?search_query=${encodeURIComponent(searchQuery)}&max_results=${max}`, { signal, allowLoopback, maxBytes: 4 * 1024 * 1024 });
     if (res.status < 200 || res.status >= 300) throw new AppError("engine_error", `arXiv answered HTTP ${res.status}.`);
     return tagBlocks(res.body.toString("utf8"), "entry").map((e) => {
       const text = (tag: string) => decodeXmlEntities(extractTag(e, tag) ?? "").replace(/\s+/g, " ").trim();
       const published = /^(\d{4})/.exec(text("published"))?.[1];
       return {
         title: text("title") || "(untitled)",
-        url: text("id"),
+        url: arxivPdfUrl(text("id")),
         snippet: clip(text("summary"), 700),
         year: published ? Number(published) : null,
         authors: tagBlocks(e, "author").map((a) => decodeXmlEntities(extractTag(a, "name") ?? "").trim()).filter(Boolean),
@@ -185,7 +212,7 @@ export function createWebClient(deps: { braveKey: () => string | null; endpoints
       if (source === "wikipedia") return wikipedia(query, max, signal);
       return web(query, max, signal);
     },
-    async read(url, signal) {
+    async read(url, signal, maxChars = PAGE_TEXT_CHARS) {
       const res = await safeGet(url, { signal, allowLoopback, maxBytes: 20 * 1024 * 1024, headers: { accept: "text/html, application/pdf, text/plain;q=0.9, */*;q=0.1" } });
       if (res.status < 200 || res.status >= 300) throw new AppError("engine_error", `${new URL(res.url).hostname} answered HTTP ${res.status}.`);
       const type = res.contentType.toLowerCase();
@@ -210,8 +237,8 @@ export function createWebClient(deps: { braveKey: () => string | null; endpoints
       } else {
         throw new AppError("validation_failed", `That address is ${type.split(";")[0]}, not a page or PDF that can be read.`);
       }
-      const cut = text.length > PAGE_TEXT_CHARS;
-      return { url: res.url, title, kind, text: cut ? `${text.slice(0, PAGE_TEXT_CHARS)}\n… [page cut: ${text.length - PAGE_TEXT_CHARS} more characters]` : text, truncated: cut || res.truncated };
+      const cut = text.length > maxChars;
+      return { url: res.url, title, kind, text: cut ? `${text.slice(0, maxChars)}\n… [page cut: ${text.length - maxChars} more characters]` : text, truncated: cut || res.truncated };
     },
   };
 }
