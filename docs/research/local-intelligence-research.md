@@ -357,6 +357,21 @@ This stays within the earlier rejection of self-editing memory: the user's own a
 7. **GLM-OCR on full pages** without its layout model, through Ollama on Windows.
 8. **Qwen4's n-gram table in system memory** on Windows.
 
+
+---
+
+## 5a. What was built, and what building it showed (2026-12-18)
+
+All ten recommendations are in the app: 2.1 and 2.10 in ADR-0021, 2.2 and 2.4 in ADR-0022, 2.3 and 2.8 in ADR-0023, 2.5 in ADR-0024, 2.6 in ADR-0010, 2.7 in ADR-0025, 2.9 in the catalogue. Line references above are to the code before that work.
+
+Corrections from measuring the finished code:
+
+- **The claim check from 2.4 didn't work as proposed.** With the cited page alone, and the whole document in front to reuse the cache, it accepted only about half of 24 statements from two real summaries. The short hand-written claims in 2.4 had hidden this. With the cited pages plus the best keyword matches, and no document in front, it accepts 23 of 24 and still catches 40 of 40 labelled false claims with the 27B, 37 of 40 with the 8B.
+- **The cache survives unrelated calls.** After six other prompts, 12,231 of 12,743 document tokens were still reused on Ollama 0.40, so helper calls don't need to share the document's prefix.
+- **Scanning every stored vector is cheap.** 50,000 vectors of 1,024 numbers take about 35 ms, so the 2,000 limit in 2.2 is gone.
+
+Still not measured: folder search with an embedding model (none was installed), GLM-OCR, section-by-section reports, and whether reading a document whole gives better summaries.
+
 ---
 
 ## 6. Sources

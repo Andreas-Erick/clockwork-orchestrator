@@ -76,6 +76,11 @@ for tasks you start with it (each call approved).
   project folder: search cites the page (`paper.pdf#page=3`), and tasks
   can read and search them. Scanned pages are read by a local vision
   model (OCR) once, cached, and marked as OCR so you can check them.
+  A document stays with its chat until you remove it, so follow-up
+  questions work, and tables can be read from the page image.
+- **Statement check**: after a summary, academic answer or research
+  report, each statement is compared with the passage it rests on. The
+  receipt says how many look supported and quotes the rest.
 - **Web research, per task**: tick "Web research" when giving the AI a
   task and it can search OpenAlex, arXiv and Wikipedia (or the web, with
   your own Brave key) and read pages; every search and page read asks
@@ -87,10 +92,16 @@ for tasks you start with it (each call approved).
 - **Writing Bench**: measure your models on your own writing tasks
   (email, summaries, research, academic writing). A
   judge model answers a yes/no checklist per answer, banned phrases are
-  checked by code, and your blind A/B choices have the final word.
+  checked by code, and your blind A/B choices have the final word. It
+  can also compare two versions of the app itself: better, worse or
+  can't tell.
+- **Research reports**: a question becomes sub-questions and searches
+  you approve, with one extra round for what is still open, then a cited
+  report written from the passages that answer each part.
 - **Gmail** (optional): delegated runs can search and read your mail,
   and, after you approve each one, add labels, archive and save reply
-  drafts. Nothing is ever sent or deleted.
+  drafts. Nothing is ever sent or deleted. Drafts you rewrite become
+  examples for the next one; you can see and delete them.
 - **Observability**: optional OpenTelemetry GenAI spans to a local
   collector (no message content by default, never for sensitive
   workspaces), and a "where the time went" breakdown on each reply.
@@ -245,6 +256,16 @@ Each is written up as an ADR with the alternatives that lost.
   Academic mode with deterministically checked IEEE citations.
 - [0014](docs/adr/0014-per-task-web-research-with-approved-calls.md)
   Per-task web research, every call approved.
+- [0021](docs/adr/0021-documents-stay-with-the-conversation.md)
+  Documents stay with the conversation, in front of it.
+- [0022](docs/adr/0022-claims-checked-against-their-passage.md)
+  Claims checked against their passage with one token.
+- [0023](docs/adr/0023-reports-read-whole-pages-and-one-gap-round.md)
+  Reports read whole pages and get one gap round.
+- [0024](docs/adr/0024-comparing-versions-of-the-app.md)
+  Comparing versions of the app, with "can't tell" as a result.
+- [0025](docs/adr/0025-learning-from-the-users-edits.md)
+  Learning from the user's edits, by example only.
 
 ## Goals and non-goals
 
