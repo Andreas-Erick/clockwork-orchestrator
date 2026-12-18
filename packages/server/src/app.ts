@@ -168,6 +168,7 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
     profiles,
     log: log.child({ domain: "chat" }),
     tracer: telemetry,
+    calibrateClaim: regulator.calibrateClaim,
     // Fail closed: an id that does not parse or no longer exists is treated as sensitive.
     isSensitiveWorkspace: (id) => {
       const parsed = WorkspaceId.safeParse(id);
@@ -187,7 +188,7 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
   const research = createResearchService({ engines, scheduler, rag, web, tasks, log: log.child({ domain: "research" }) });
   const writing = createWritingBench({ db: store.database, engines, scheduler, log: log.child({ domain: "writing" }) });
   const routes = [
-    ...buildRoutes({ store, engines, chat, config, version: VERSION }),
+    ...buildRoutes({ store, engines, chat, regulator, config, version: VERSION }),
     ...buildDelegationRoutes({ tasks, delegation, engines, rag, notesDir: host.notesDir ?? path.join(os.homedir(), "Documents", "Clockwork notes") }),
     ...buildDownloadRoutes(downloads),
     ...buildBenchRoutes(bench),

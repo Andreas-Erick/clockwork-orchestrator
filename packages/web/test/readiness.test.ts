@@ -31,3 +31,11 @@ describe("readiness while a file is being read (code-breaker CB-B2)", () => {
     expect(readiness({ ...base, writingMode: "academic_ieee", reading: false })?.actions).toEqual(["attach"]);
   });
 });
+
+describe("a larger model for documents", () => {
+  it("is offered only when a document is attached and a larger model is installed", () => {
+    expect(readiness({ ...base, hasAttachment: true, largerModel: "big:27b" })?.actions).toEqual(["use-larger-model"]);
+    expect(readiness({ ...base, hasAttachment: true, largerModel: null })).toBeNull();
+    expect(readiness({ ...base, largerModel: "big:27b" })).toBeNull();
+  });
+});

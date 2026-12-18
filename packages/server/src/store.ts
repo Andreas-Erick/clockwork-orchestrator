@@ -1,10 +1,11 @@
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
   Conversation,
+  ConversationDocument,
   ConversationId,
   ConversationLedger,
   IntelligenceReceipt,
@@ -341,6 +342,39 @@ export const MIGRATIONS: readonly { version: number; sql: string }[] = [
       );
     `,
   },
+  {
+    // The document a conversation is about (ADR-0021), and folder vectors as binary with the model that made them.
+    version: 14,
+    sql: `
+      CREATE TABLE conversation_documents (
+        conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        content TEXT NOT NULL,
+        added_at TEXT NOT NULL
+      );
+      ALTER TABLE rag_chunks ADD COLUMN embedding BLOB;
+      UPDATE rag_chunks SET embedding_json = NULL WHERE embedding_json IS NOT NULL;
+      ALTER TABLE workspaces ADD COLUMN embedder TEXT;
+    `,
+  },
+  {
+    // The user's corrections of claim-check verdicts (ADR-0022), for calibrating each model's probabilities.
+    version: 15,
+    sql: `
+      CREATE TABLE claim_verdicts (
+        message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+        claim TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        model TEXT NOT NULL,
+        probability REAL NOT NULL CHECK (probability >= 0 AND probability <= 1),
+        supported INTEGER NOT NULL CHECK (supported IN (0, 1)),
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (message_id, claim)
+      );
+      CREATE INDEX claim_verdicts_model ON claim_verdicts(provider, model);
+    `,
+  },
 ];
 
 export interface MessagePatch {
@@ -369,6 +403,12 @@ export interface Store {
     model: string | null;
   }): StoredMessage;
   updateMessage(id: MessageId, patch: MessagePatch): StoredMessage;
+  getMessage(id: MessageId): StoredMessage | undefined;
+  /** The document attached to a conversation: kept until it is replaced, removed or the conversation is deleted. */
+  setDocument(id: ConversationId, doc: { name: string; content: string }): void;
+  getDocument(id: ConversationId): { name: string; content: string } | null;
+  documentInfo(id: ConversationId): ConversationDocument | null;
+  removeDocument(id: ConversationId): boolean;
   /** Marks messages left streaming by a crash or restart as errors. Returns how many. */
   recoverInterrupted(): number;
   /** The underlying database, for sibling repositories that share the connection. */
@@ -391,6 +431,8 @@ const MessageRow = z.object({
   error: z.string().nullable(),
   created_at: z.string(),
 });
+
+const DocumentRow = z.object({ name: z.string(), content: z.string() });
 
 function parseOptionalJson<T>(schema: { safeParse: (v: unknown) => { success: true; data: T } | { success: false } }, json: unknown): T | null {
   if (typeof json !== "string") return null;
@@ -469,6 +511,12 @@ export function openStore(file: string, now: () => Date = () => new Date()): Sto
       "INSERT INTO messages (id, conversation_id, seq, role, content, thinking, provider, model, status, usage_json, receipt_json, error, created_at) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, NULL, NULL, NULL, ?)",
     ),
     getMsg: db.prepare("SELECT * FROM messages WHERE id = ?"),
+    setDoc: db.prepare(
+      "INSERT INTO conversation_documents (conversation_id, name, sha256, content, added_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (conversation_id) DO UPDATE SET name = excluded.name, sha256 = excluded.sha256, content = excluded.content, added_at = excluded.added_at",
+    ),
+    getDoc: db.prepare("SELECT name, content FROM conversation_documents WHERE conversation_id = ?"),
+    docInfo: db.prepare("SELECT name, length(content) AS chars, added_at AS addedAt FROM conversation_documents WHERE conversation_id = ?"),
+    removeDoc: db.prepare("DELETE FROM conversation_documents WHERE conversation_id = ?"),
     recover: db.prepare("UPDATE messages SET status = 'error', error = 'Interrupted: the server stopped while this reply was streaming.' WHERE status = 'streaming'"),
   };
 
@@ -538,6 +586,24 @@ export function openStore(file: string, now: () => Date = () => new Date()): Sto
       const row = stmt.getMsg.get(id);
       if (!row) throw new Error(`Message ${id} not found`);
       return rowToMessage(row);
+    },
+    setDocument(id, doc) {
+      stmt.setDoc.run(id, doc.name, createHash("sha256").update(doc.content).digest("hex"), doc.content, now().toISOString());
+    },
+    getDocument(id) {
+      const row = DocumentRow.safeParse(stmt.getDoc.get(id));
+      return row.success ? row.data : null;
+    },
+    documentInfo(id) {
+      const row = ConversationDocument.safeParse({ ...stmt.docInfo.get(id) });
+      return row.success ? row.data : null;
+    },
+    removeDocument(id) {
+      return Number(stmt.removeDoc.run(id).changes) > 0;
+    },
+    getMessage(id) {
+      const row = stmt.getMsg.get(id);
+      return row ? rowToMessage(row) : undefined;
     },
     recoverInterrupted() {
       return Number(stmt.recover.run().changes);

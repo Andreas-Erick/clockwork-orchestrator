@@ -8,6 +8,8 @@ import type { ThreadState } from "../state/useThread.ts";
 import { PinCaseDialog, type PinTarget } from "./PinCaseDialog.tsx";
 import { citationLabel, citationPill, citationSummary } from "../lib/citation-view.ts";
 import { mailLookupLine, mailPillLabel } from "../lib/mail-view.ts";
+import { ClaimSection } from "./ClaimSection.tsx";
+import { claimPill, documentPill, documentSummary } from "../lib/claim-view.ts";
 import { writingPill, writingSummary } from "../lib/writing-check-view.ts";
 import { READINESS_LABELS, readiness, type ReadinessAction } from "../lib/readiness.ts";
 import { ApiError, api, ocrDocument } from "../api/client.ts";
@@ -40,6 +42,9 @@ interface Props {
   readonly webResearch: boolean;
   readonly onWebResearchChange: (on: boolean) => void;
   readonly onSend: (content: string, attachment?: ChatAttachment) => Promise<boolean>;
+  readonly onRemoveDocument: () => void;
+  readonly largerModel: string | null;
+  readonly onUseLargerModel: () => void;
   readonly onStop: () => void;
   readonly onDismissError: () => void;
   readonly onOpenEngines: () => void;
@@ -128,13 +133,20 @@ function ReceiptBadges({ r }: { r: IntelligenceReceipt }) {
           Used {r.rag.retrieved} passage{r.rag.retrieved === 1 ? "" : "s"} from your files
         </span>
       ) : null}
-      {r.divideAndConquerChunks ? (
-        <span className="pill pill--accent" title={`Divide-and-Conquer: ${r.divideAndConquerChunks} chunks`}>
-          Read large file in {r.divideAndConquerChunks} parts
-        </span>
-      ) : null}
+      {r.document ? <DocumentPill doc={r.document} /> : null}
+      {r.claimCheck ? <ClaimPill check={r.claimCheck} /> : null}
     </div>
   );
+}
+
+function DocumentPill({ doc }: { doc: NonNullable<IntelligenceReceipt["document"]> }) {
+  const { label, ok } = documentPill(doc);
+  return <span className={ok ? "pill pill--accent" : "pill pill--warn"} title={documentSummary(doc)}>{label}</span>;
+}
+
+function ClaimPill({ check }: { check: NonNullable<IntelligenceReceipt["claimCheck"]> }) {
+  const { label, ok } = claimPill(check);
+  return <span className={ok ? "pill pill--ok" : "pill pill--warn"}>{label}</span>;
 }
 
 /** Receipt complications: where the turn's time went, as one segmented bar plus a plain-label legend. */
@@ -243,6 +255,17 @@ function GlassBoxReceipt({ message }: { message: StoredMessage }) {
             ) : null}
           </div>
         ) : null}
+        {r.searchedAs ? (
+          <div>
+            <strong>Searched for:</strong> {r.searchedAs}
+          </div>
+        ) : null}
+        {r.document ? (
+          <div>
+            <strong>Document:</strong> {documentSummary(r.document)}
+          </div>
+        ) : null}
+        {r.claimCheck ? <ClaimSection messageId={message.id} check={r.claimCheck} /> : null}
         {r.rag?.citations.length ? (
           <div className="receipt__section">
             <strong>Sources from your files:</strong>
@@ -597,7 +620,8 @@ export function Thread(props: Props) {
   const ready = readiness({
     mode: props.mode,
     writingMode: props.writingMode,
-    hasAttachment: attachment !== null,
+    hasAttachment: attachment !== null || (props.mode === "chat" && thread.document !== null && props.writingMode === "academic_ieee"),
+    largerModel: attachment !== null ? props.largerModel : null,
     groundInFolder: props.groundInWorkspace,
     folders: props.workspaces.length,
     webResearch: props.webResearch,
@@ -606,6 +630,7 @@ export function Thread(props: Props) {
   });
   const onReadinessAction = (a: ReadinessAction) => {
     if (a === "attach") pickFile();
+    else if (a === "use-larger-model") props.onUseLargerModel();
     else if (a === "use-folder") props.onGroundInWorkspaceChange(true);
     else props.onUseNotesFolder();
   };
@@ -732,9 +757,19 @@ export function Thread(props: Props) {
             <div className="attachment-bar">
               <span className="pill pill--accent" title={attachment.name}>
                 📄 <span className="pill__name">{attachment.name}</span> · {(attachment.content.length / 1024).toFixed(1)} KB
-                {attachment.content.length > 18_000 ? " (large file, read in parts)" : ""}
+                {thread.document ? ` (replaces ${thread.document.name})` : ""}
               </span>
               <button type="button" className="btn btn--quiet" onClick={() => setAttachment(null)} aria-label="Remove attached file">
+                ✕
+              </button>
+            </div>
+          ) : null}
+          {props.mode === "chat" && thread.document && !attachment ? (
+            <div className="attachment-bar">
+              <span className="pill pill--accent" title="Every message here can use this document. Its text is saved on this computer with the conversation, and deleted with it.">
+                📄 <span className="pill__name">{thread.document.name}</span> · still attached
+              </span>
+              <button type="button" className="btn btn--quiet" onClick={props.onRemoveDocument} disabled={streaming} aria-label={`Stop using ${thread.document.name}`}>
                 ✕
               </button>
             </div>

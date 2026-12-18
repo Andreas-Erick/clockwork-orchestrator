@@ -16,6 +16,7 @@ import {
   type IntelligenceReceipt,
   dateContext,
   type MailLookup,
+  type ProviderId,
   type PalCallSummary,
   type SendMessageBody,
   type StoredMessage,
@@ -27,14 +28,18 @@ import type { Logger } from "./log.ts";
 import type { ProfileRegistry } from "./profiles.ts";
 import { academicDirective, checkIeeeCitations, citationErrors, citationRepairPrompt, numberSources, withoutReferences } from "./academic.ts";
 import { checkAgainstSource, checkConstraints, describeConstraints, detectWritingKind, hasConstraints, parseConstraints, writingDirective, writingRepairPrompt } from "./writing-checks.ts";
+import { readYes } from "./answer-probability.ts";
+import { checkClaims, claimRepairPrompt, openClaims, type CheckedClaim, type Evidence } from "./claim-check.ts";
+import { readDocument, readsWhole, type ActiveDocument } from "./document-reading.ts";
+import { splitPassages } from "./passages.ts";
+import { relevancePrompt, rewriteFollowUp } from "./query-rewrite.ts";
 import { PAL_TOOLS, executePalCall, verifyFencedCodeBlocks } from "./pal.ts";
 import { isMailChatTool, mailAccess, mailChatToolSpecs, mailDirective, runMailLookup } from "./chat-mail.ts";
 import type { GmailService } from "./gmail.ts";
 import {
-  UNTRUSTED_CONTEXT_NOTE,
   buildActiveWindowHistory,
+  formatLedgerPromptBlock,
   neutralizeTags,
-  splitForDivideAndConquer,
   type RagQueryResult,
   type RagService,
 } from "./rag.ts";
@@ -95,8 +100,27 @@ export function titleFrom(content: string): string {
   return chars.length > 60 ? `${chars.slice(0, 57).join("").trimEnd()}…` : firstLine || "New conversation";
 }
 
+/** Parts of the pipeline a bench can turn off, to measure what each one is worth. All on in the app. */
+export interface ChatSwitches {
+  /** The short guidance added for emails, summaries and prose. */
+  readonly directives: boolean;
+  /** Statements compared with their source passage, with one repair pass. */
+  readonly claimCheck: boolean;
+  /** Follow-ups rewritten as standalone questions before searching. */
+  readonly queryRewrite: boolean;
+  /** Documents that fit the context are sent whole instead of in parts. */
+  readonly wholeDocument: boolean;
+}
+export const ALL_SWITCHES: ChatSwitches = { directives: true, claimCheck: true, queryRewrite: true, wholeDocument: true };
+
+export interface SendOptions {
+  readonly switches?: Partial<ChatSwitches>;
+  /** Fixed sampling seed for the reply, for benches. */
+  readonly seed?: number;
+}
+
 export interface ChatService {
-  send(conversationId: ConversationId, body: SendMessageBody, emit: (event: ChatStreamEvent) => void, signal: AbortSignal): Promise<void>;
+  send(conversationId: ConversationId, body: SendMessageBody, emit: (event: ChatStreamEvent) => void, signal: AbortSignal, options?: SendOptions): Promise<void>;
 }
 
 function mergeUsage(prev: UsageStats | null, next: UsageStats): UsageStats {
@@ -145,9 +169,13 @@ export function createChatService(deps: {
   gmail?: GmailService;
   /** The clock for the date line in prompts; tests fix it. */
   now?: () => Date;
+  /** Turns a model's raw P(supported) into a calibrated one (regulator.ts). */
+  calibrateClaim?: (provider: ProviderId, model: string, probability: number) => number;
 }): ChatService {
+  const staleIndexNotified = new Set<string>();
   return {
-    async send(conversationId, body, emit, clientSignal) {
+    async send(conversationId, body, emit, clientSignal, options = {}) {
+      const switches: ChatSwitches = { ...ALL_SWITCHES, ...options.switches };
       const correlationId = randomUUID();
       const log = deps.log.child({ correlationId, conversationId });
       const conversation = deps.store.getConversation(conversationId);
@@ -158,6 +186,10 @@ export function createChatService(deps: {
       const storedUserContent = body.attachment
         ? `${body.content}\n\n[Attached: ${body.attachment.name} (${body.attachment.content.length.toLocaleString("en-US")} chars)]`
         : body.content;
+
+      // The document stays with the conversation until it is replaced or removed, so follow-ups can still ask about it.
+      if (body.attachment) deps.store.setDocument(conversationId, body.attachment);
+      const activeDoc: ActiveDocument | null = deps.store.getDocument(conversationId);
 
       const isFirstMessage = deps.store.listMessages(conversationId).length === 0;
       const userMessage = deps.store.insertMessage({
@@ -273,124 +305,144 @@ export function createChatService(deps: {
             const thinkingActive = Boolean(effortDecision.thinkParam);
             const sanitized = sanitizePromptForThinkingModel(body.content, thinkingActive);
 
-            // 2. Optional Workspace 5-Stage Hybrid RAG retrieval.
+            const read = (doc: ActiveDocument, question: string, followUp: boolean) =>
+              readDocument({
+                doc,
+                question,
+                summary: writingKind === "summary",
+                followUp,
+                allowWhole: switches.wholeDocument,
+                numCtx,
+                rulerSafeCtx,
+                chat: async function* (request, callSignal) {
+                  for await (const ev of traced("extract")(request, callSignal)) {
+                    if (swapMs > 0) deps.engines.setSwap(null);
+                    if (ev.type === "usage") usage = mergeUsage(usage, ev.usage);
+                    yield ev;
+                  }
+                },
+                model: body.model,
+                keepAlive: KEEP_ALIVE,
+                canThink: caps.thinking,
+                onProgress: (part, total) => emit({ type: "verification", status: "checking", detail: `Reading ${doc.name}: part ${part} of ${total}` }),
+                signal,
+              });
+
+            const today = (deps.now ?? (() => new Date()))();
+            const mail = mailAccess(deps.gmail, caps.tools, sensitive);
+            const mailNote = mailDirective(mail, today);
+            /** The system text every turn shares. With a document, anything that changes per turn goes after it. */
+            const baseSystem = [SYSTEM_PROMPT, dateContext(today), ...(mailNote ? [mailNote] : [])];
+            const priorStored = deps.store.listMessages(conversationId).filter((m) => m.id !== assistant.id);
+            const earlier = priorStored.filter((m) => m.id !== userMessage.id && m.status !== "error" && m.content.trim());
+            const writingKind = body.writingMode ? null : detectWritingKind(body.content, activeDoc !== null);
+            const canThink = caps.thinking;
+
+            // 2. The attached document (ADR-0021). One that fits is sent whole ahead of the conversation and stays cached.
+            const sentWhole = activeDoc !== null && switches.wholeDocument && readsWhole(activeDoc.content, numCtx, rulerSafeCtx);
+            const wholeReading = activeDoc && sentWhole ? await read(activeDoc, sanitized.text, false) : null;
+            // Helper calls start with the same messages as the reply, so they reuse its cache instead of evicting it.
+            const helper = {
+              model: body.model,
+              numCtx,
+              keepAlive: KEEP_ALIVE,
+              canThink,
+              prefix: wholeReading ? [{ role: "system" as const, content: baseSystem.join(" ") }, ...wholeReading.prefix] : [],
+            };
+
+            // 3. A follow-up is turned into a standalone question before anything is searched with it.
+            let searchedAs: string | null = null;
+            if (switches.queryRewrite && earlier.length > 0 && ((body.workspaceId && deps.rag) || (activeDoc && !wholeReading))) {
+              searchedAs = await rewriteFollowUp(traced("rewrite"), { ...helper, history: earlier, message: sanitized.text }, signal);
+            }
+            const searchQuery = searchedAs ?? sanitized.text;
+
+            // 4. Optional Workspace Hybrid RAG retrieval.
             let ragResult: RagQueryResult | null = null;
             if (body.workspaceId && deps.rag) {
-              ragResult = await deps.rag.retrieve(body.workspaceId, sanitized.text, signal).catch((err: unknown) => {
-                // Answer without grounding, but say so: a silent miss looks exactly like "no relevant files".
-                if (!signal.aborted) {
-                  log.warn("rag_retrieve_failed", { err, workspaceId: body.workspaceId });
-                  emit({ type: "notice", code: "rag_failed", message: "Workspace search failed, so this answer isn't grounded in your files. Re-index the workspace if it keeps happening." });
-                }
-                return null;
-              });
-              if (ragResult) {
-                emit({
-                  type: "rag",
-                  mode: ragResult.mode,
-                  cragStatus: ragResult.cragStatus,
-                  citations: [...ragResult.citations],
+              ragResult = await deps.rag
+                .retrieve(body.workspaceId, searchQuery, signal, {
+                  rawQuery: sanitized.text,
+                  relevance: (query, passage) =>
+                    readYes(traced("relevance"), { ...helper, prompt: relevancePrompt(query, passage) }, signal).catch((err: unknown) => {
+                      if (signal.aborted) throw err;
+                      log.warn("relevance_check_failed", { err });
+                      return null;
+                    }),
+                })
+                .catch((err: unknown) => {
+                  // Answer without grounding, but say so: a silent miss looks exactly like "no relevant files".
+                  if (!signal.aborted) {
+                    log.warn("rag_retrieve_failed", { err, workspaceId: body.workspaceId });
+                    emit({ type: "notice", code: "rag_failed", message: "Workspace search failed, so this answer isn't grounded in your files. Re-index the workspace if it keeps happening." });
+                  }
+                  return null;
                 });
+              if (ragResult) {
+                emit({ type: "rag", mode: ragResult.mode, cragStatus: ragResult.cragStatus, citations: [...ragResult.citations] });
+                if (ragResult.staleIndex && !staleIndexNotified.has(body.workspaceId)) {
+                  staleIndexNotified.add(body.workspaceId);
+                  emit({ type: "notice", code: "index_outdated", message: "This folder was indexed before your search model was installed, so only keywords were searched. Index it again under Project folders to search by meaning too." });
+                }
               }
             }
 
-            // 3. Optional Divide-and-Conquer (D&C) chunk extraction for oversized attachments ([MI] p.12).
-            let attachmentContext = "";
-            let dncChunkCount: number | undefined;
-            if (body.attachment) {
-              const chunks = splitForDivideAndConquer(body.attachment.content);
-              if (chunks.length === 1) {
-                attachmentContext = `\n\n${UNTRUSTED_CONTEXT_NOTE}<attached_document name="${neutralizeTags(body.attachment.name).replace(/"/g, "'")}">\n${neutralizeTags(chunks[0] ?? "")}\n</attached_document>`;
-              } else {
-                dncChunkCount = chunks.length;
-                const extractedFacts: string[] = [];
-                for (let idx = 0; idx < chunks.length; idx++) {
-                  let chunkText = "";
-                  for await (const ev of traced("extract")(
-                    {
-                      model: body.model,
-                      messages: [
-                        {
-                          role: "system",
-                          content:
-                            "Extract only exact facts, numbers, quotes, and identifiers from this document chunk that help answer the user's question. If nothing in the chunk is relevant, reply NONE.",
-                        },
-                        {
-                          role: "user",
-                          content: `Question: ${sanitized.text}\n\nChunk ${idx + 1}/${chunks.length} of ${body.attachment.name}:\n${chunks[idx]}`,
-                        },
-                      ],
-                      numCtx: Math.min(numCtx, 8_192),
-                      keepAlive: KEEP_ALIVE,
-                      ...(caps.thinking ? { think: false } : {}),
-                      maxTokens: 600,
-                    },
-                    signal,
-                  )) {
-                    if (swapMs > 0) deps.engines.setSwap(null);
-                    if (ev.type === "text") chunkText += ev.delta;
-                    else if (ev.type === "usage") usage = mergeUsage(usage, ev.usage);
-                  }
-                  const cleaned = chunkText.trim();
-                  if (cleaned && cleaned.toUpperCase() !== "NONE") {
-                    extractedFacts.push(`[Chunk ${idx + 1}/${chunks.length}]: ${cleaned}`);
-                  }
-                }
-                attachmentContext = `\n\n<divide_and_conquer_evidence document="${body.attachment.name}" chunks="${chunks.length}">\n${extractedFacts.join("\n\n") || "No directly matching facts extracted across chunks."}\n</divide_and_conquer_evidence>`;
-              }
-            }
+            const reading = wholeReading ?? (activeDoc ? await read(activeDoc, searchQuery, !body.attachment) : null);
 
             // Academic mode: number the sources the model is shown, so its citations can be checked afterwards.
             const academic =
               body.writingMode === "academic_ieee"
                 ? numberSources(
                     ragResult?.passages ?? [],
-                    body.attachment ? { name: body.attachment.name, content: body.attachment.content, pagesKnown: dncChunkCount === undefined } : undefined,
+                    activeDoc && reading && reading.parts?.read !== 0 ? { name: activeDoc.name, pages: reading.shownPages } : undefined,
                   )
                 : null;
 
             // 4. Build active RULER window history & update episodic Conversation Ledger if turns rolled off.
             const palActive = caps.tools && (body.enablePal === true || (body.enablePal !== false && effortDecision.suggestPal));
-            const mail = mailAccess(deps.gmail, caps.tools, sensitive);
             const mailActive = mail.kind === "tools";
             const chatTools = [...(palActive ? PAL_TOOLS : []), ...(mailActive ? mailChatToolSpecs() : [])];
             const toolsActive = chatTools.length > 0;
             const maxToolRounds = mailActive ? MAX_MAIL_ROUNDS : MAX_PAL_ROUNDS;
-            const today = (deps.now ?? (() => new Date()))();
-            const sysParts = [SYSTEM_PROMPT, dateContext(today)];
-            const mailNote = mailDirective(mail, today);
-            if (mailNote) sysParts.push(mailNote);
-            if (academic) sysParts.push(academicDirective(academic.sources));
+            const turnParts: string[] = [];
+            if (academic) turnParts.push(academicDirective(academic.sources));
             // A writing request without a chosen style gets guidance for its kind (ADR-0020); a style brings its own.
-            const writingKind = body.writingMode ? null : detectWritingKind(body.content, body.attachment !== undefined);
-            if (writingKind) sysParts.push(writingDirective(writingKind));
-            if (effortDecision.applyConciseCot) sysParts.push(CONCISE_COT_DIRECTIVE);
+            if (writingKind && switches.directives) turnParts.push(writingDirective(writingKind));
+            if (effortDecision.applyConciseCot) turnParts.push(CONCISE_COT_DIRECTIVE);
             if (palActive) {
-              sysParts.push(
+              turnParts.push(
                 "You have deterministic local compute tools (`compute_js`, `compute_sql`). Use them for calculations, date math, aggregations, or data queries rather than guessing in your head.",
               );
             }
-            const priorStored = deps.store.listMessages(conversationId).filter((m) => m.id !== assistant.id);
+            // In academic mode the passages carry their exact citation labels instead of [file:L] spans.
+            const contextBlock = academic ? academic.passagesBlock : (ragResult?.contextBlock ?? "");
+            const reserved = reading ? reading.tokens + estimateTokens(contextBlock) : 0;
+            const wholePrefix = reading?.prefix ?? [];
             const windowHistory = buildActiveWindowHistory(
               priorStored,
-              sysParts.join(" "),
+              (wholePrefix.length ? baseSystem : [...baseSystem, ...turnParts]).join(" "),
               numCtx,
               rulerSafeCtx,
               conversation.ledger,
+              reserved,
             );
             if (windowHistory.evicted.length > 0 && windowHistory.nextLedger) {
               deps.store.updateConversationLedger(conversationId, windowHistory.nextLedger);
             }
 
-            const workingMessages: ChatMessage[] = [...windowHistory.messages];
+            const [systemMessage, ...recent] = windowHistory.messages;
+            // The document follows the system text, which then must not change between turns: what does change (this
+            // turn's instructions, the summary of older messages) goes with the question instead.
+            const workingMessages: ChatMessage[] = wholePrefix.length
+              ? [{ role: "system", content: baseSystem.join(" ") }, ...(recent[0]?.role === "assistant" ? wholePrefix.slice(0, 1) : wholePrefix), ...recent]
+              : [...windowHistory.messages];
+            const turnNote = wholePrefix.length ? [...turnParts, formatLedgerPromptBlock(windowHistory.nextLedger).trim()].filter(Boolean).join("\n\n") : "";
             const lastIdx = workingMessages.length - 1;
             if (lastIdx >= 1 && workingMessages[lastIdx]?.role === "user") {
-              // In academic mode the passages carry their exact citation labels instead of [file:L] spans.
-              const contextBlock = academic ? academic.passagesBlock : (ragResult?.contextBlock ?? "");
               const ragPrefix = contextBlock ? `${contextBlock}\n\n` : "";
               workingMessages[lastIdx] = {
                 role: "user",
-                content: `${ragPrefix}${sanitized.text}${attachmentContext}`,
+                content: `${turnNote ? `${turnNote}\n\n` : ""}${ragPrefix}${sanitized.text}${reading?.questionContext ?? ""}`,
               };
             }
 
@@ -435,6 +487,7 @@ export function createChatService(deps: {
                       keepAlive: KEEP_ALIVE,
                       ...(toolsActive && round < maxToolRounds ? { tools: chatTools } : {}),
                       ...(effectiveThink !== undefined ? { think: effectiveThink } : {}),
+                      ...(options.seed !== undefined ? { seed: options.seed } : {}),
                       ...(effortDecision.maxOutputTokens !== undefined ? { maxTokens: effortDecision.maxOutputTokens } : {}),
                     },
                     callSignal,
@@ -652,11 +705,13 @@ export function createChatService(deps: {
               // attached document. One repair pass, kept only when it leaves fewer problems.
               let writingCheck: IntelligenceReceipt["writingCheck"];
               const constraints = writingKind || body.writingMode ? parseConstraints(body.content) : {};
-              const sourceText = writingKind === "summary" && body.attachment ? body.attachment.content : null;
+              const sourceText = writingKind === "summary" && activeDoc ? activeDoc.content : null;
+              // Figures the user gave earlier in the conversation are theirs to use, whatever the document says.
+              const userFigures = [body.content, ...earlier.filter((m) => m.role === "user").map((m) => m.content)].join("\n");
               if (content.trim() && (hasConstraints(constraints) || sourceText)) {
                 const problemsIn = (text: string) => [
                   ...checkConstraints(academic ? withoutReferences(text) : text, constraints),
-                  ...(sourceText ? checkAgainstSource(text, sourceText, body.content) : []),
+                  ...(sourceText ? checkAgainstSource(text, sourceText, userFigures) : []),
                 ];
                 let problems = problemsIn(content);
                 let repaired = false;
@@ -724,6 +779,83 @@ export function createChatService(deps: {
                 citationCheck = { sources: academic.sources.length, citations: check.citationCount, problems: check.problems.map((p) => p.detail), repaired };
               }
 
+              // 6c. Claim check (ADR-0022): each statement against the passage it rests on, and one repair pass.
+              let claimCheck: IntelligenceReceipt["claimCheck"];
+              const corpus: readonly Evidence[] = academic
+                ? [
+                    ...academic.corpus,
+                    ...(activeDoc ? splitPassages(activeDoc.content).map((p) => ({ source: academic.sources.find((x) => x.kind === "attachment")?.n ?? null, page: p.page, text: p.text })) : []),
+                  ]
+                : sourceText
+                  ? splitPassages(sourceText).map((p) => ({ source: null, page: p.page, text: p.text }))
+                  : [];
+              if (switches.claimCheck && content.trim() && corpus.length > 0) {
+                const inspect = (reply: string, known?: ReadonlyMap<string, CheckedClaim>) =>
+                  checkClaims({
+                    reply,
+                    corpus,
+                    chat: traced("claim_check"),
+                    request: helper,
+                    citedOnly: academic !== null,
+                    ...(deps.calibrateClaim ? { calibrate: (p: number) => deps.calibrateClaim!(body.provider, body.model, p) } : {}),
+                    ...(known ? { known } : {}),
+                    onProgress: (done, total) => emit({ type: "verification", status: "checking", detail: `Checking statement ${done} of ${total} against the source` }),
+                    signal,
+                  });
+                try {
+                  let check = await inspect(content);
+                  let repaired = false;
+                  const open = openClaims(check);
+                  if (open.length > 0) {
+                    emit({ type: "verification", status: "checking", detail: `Rewriting ${open.length} statement${open.length === 1 ? "" : "s"} the source doesn't seem to support` });
+                    let fixed = "";
+                    for await (const ev of traced("repair")(
+                      {
+                        model: body.model,
+                        messages: [...workingMessages, { role: "assistant", content }, { role: "user", content: claimRepairPrompt(open) }],
+                        numCtx,
+                        keepAlive: KEEP_ALIVE,
+                        ...(caps.thinking ? { think: false } : {}),
+                      },
+                      signal,
+                    )) {
+                      if (ev.type === "text") fixed += ev.delta;
+                      else if (ev.type === "usage") usage = mergeUsage(usage, ev.usage);
+                    }
+                    fixed = fixed.trim();
+                    // Kept only when fewer statements fail and no check that already passed is broken by it.
+                    const limits = (text: string) =>
+                      checkConstraints(academic ? withoutReferences(text) : text, constraints).length +
+                      (sourceText ? checkAgainstSource(text, sourceText, userFigures).length : 0) +
+                      (academic ? citationErrors(checkIeeeCitations(text, academic.sources)).length : 0);
+                    if (fixed && limits(fixed) <= limits(content)) {
+                      const second = await inspect(fixed, new Map(check.checked.map((c) => [c.claim, c])));
+                      if (second.checked.length > 0 && openClaims(second).length < open.length) {
+                        content = fixed;
+                        check = second;
+                        repaired = true;
+                        emit({ type: "verification", status: "repaired", detail: "Rewrote statements the source didn't support" });
+                      }
+                    }
+                  }
+                  if (check.checked.length > 0) {
+                    const supported = check.checked.length - openClaims(check).length;
+                    if (!repaired && supported === check.checked.length) emit({ type: "verification", status: "verified", detail: `${supported} of ${check.checked.length} statements supported by the source` });
+                    claimCheck = {
+                      total: check.total,
+                      checked: check.checked.length,
+                      supported,
+                      repaired,
+                      claims: check.checked.map((c) => ({ ...c, claim: c.claim.slice(0, 600), passage: c.passage.slice(0, 600) })),
+                    };
+                  }
+                } catch (err) {
+                  // The reply is already written: a failed check must not turn it into an error.
+                  if (signal.aborted) throw err;
+                  log.warn("claim_check_failed", { err });
+                }
+              }
+
               // 7. Record Glass-Box Intelligence Receipt.
               receipt = {
                 effortRequested: requestedEffort,
@@ -758,12 +890,23 @@ export function createChatService(deps: {
                     }
                   : {}),
                 ...(windowHistory.nextLedger?.compactedCount ? { compactedTurns: windowHistory.nextLedger.compactedCount } : {}),
-                ...(dncChunkCount ? { divideAndConquerChunks: dncChunkCount } : {}),
+                ...(reading?.parts?.read ? { divideAndConquerChunks: reading.parts.read } : {}),
+                ...(activeDoc && reading
+                  ? {
+                      document: {
+                        name: activeDoc.name,
+                        mode: reading.mode,
+                        ...(reading.parts ? { partsRead: reading.parts.read, partsTotal: reading.parts.total, ...(reading.parts.cut ? { partsCut: reading.parts.cut } : {}) } : {}),
+                      },
+                    }
+                  : {}),
+                ...(searchedAs ? { searchedAs } : {}),
                 ...(palCalls.length > 0 ? { palCalls } : {}),
                 ...(mailLookups.length > 0 ? { mailLookups } : {}),
                 ...(codeVerification ? { codeVerification } : {}),
                 ...(citationCheck ? { citationCheck } : {}),
                 ...(writingCheck ? { writingCheck } : {}),
+                ...(claimCheck ? { claimCheck } : {}),
                 ...(ragResult
                   ? {
                       rag: {

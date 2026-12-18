@@ -30,7 +30,7 @@ describe("numbering sources", () => {
 
   it("adds an attached document after the folder sources, with pages from its markers", () => {
     expect(pagesInText("[page 1]\nA\n\n[page 3 · scanned, read by OCR]\nB\n[page 1]")).toEqual([1, 3]);
-    const { sources } = numberSources(PASSAGES.slice(0, 1), { name: "draft.pdf", content: "[page 2]\nx\n\n[page 5]\ny", pagesKnown: true });
+    const { sources } = numberSources(PASSAGES.slice(0, 1), { name: "draft.pdf", pages: pagesInText("[page 2]\nx\n\n[page 5]\ny") });
     expect(sources.at(-1)).toEqual({ n: 2, key: "draft.pdf", title: null, pages: [2, 5], kind: "attachment" });
   });
 
@@ -128,7 +128,7 @@ describe("academic mode in chat", () => {
     expect(first.messages.at(-1)!.content).toContain('cite="[1, p. 2]"');
     expect(seen[1]!.messages.at(-1)!.content).toContain("[4] isn't one of the 1 source provided.");
 
-    expect(events.filter((e) => e.type === "verification").map((e) => e.status)).toEqual(["checking", "repaired"]);
+    expect(events.filter((e) => e.type === "verification").map((e) => e.status)).toEqual(["checking", "repaired", "checking"]); // the last one is the claim check starting;
     const done = events.find((e) => e.type === "done")!;
     expect(done.message!.content).toBe(replies[1]);
     expect(done.message!.receipt!.citationCheck).toEqual({ sources: 1, citations: 1, problems: [], repaired: true });

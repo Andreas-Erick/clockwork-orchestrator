@@ -44,7 +44,7 @@ const StreamChunk = z.looseObject({
           })
           .optional(),
         finish_reason: z.string().nullish(),
-        logprobs: z.looseObject({ content: z.array(z.looseObject({ logprob: z.number() })).nullish() }).nullish(),
+        logprobs: z.looseObject({ content: z.array(z.looseObject({ logprob: z.number(), top_logprobs: z.array(z.looseObject({ token: z.string(), logprob: z.number() })).nullish() })).nullish() }).nullish(),
       }),
     )
     .optional(),
@@ -109,7 +109,8 @@ export function buildOpenAiChatBody(request: ChatRequest): Record<string, unknow
     ...(request.topP !== undefined ? { top_p: request.topP } : {}),
     ...(request.topK !== undefined ? { top_k: request.topK } : {}),
     ...(request.presencePenalty !== undefined ? { presence_penalty: request.presencePenalty } : {}),
-    ...(request.logprobs ? { logprobs: true } : {}),
+    ...(request.logprobs ? { logprobs: true, ...(request.topLogprobs ? { top_logprobs: request.topLogprobs } : {}) } : {}),
+    ...(request.seed !== undefined ? { seed: request.seed } : {}),
     ...(typeof request.think === "string" ? { reasoning_effort: request.think } : {}),
   };
 }
@@ -158,6 +159,7 @@ export function createOpenAiCompatProvider(spec: OpenAiCompatSpec, config: Provi
       const toolCalls = new ToolCallAccumulator();
       let logprobSum = 0;
       let logprobCount = 0;
+      let firstTokenOptions: { token: string; logprob: number }[] | undefined;
       let finishReason: string | undefined;
       let promptTokens: number | undefined;
       let completionTokens: number | undefined;
@@ -176,6 +178,7 @@ export function createOpenAiCompatProvider(spec: OpenAiCompatSpec, config: Provi
           for (const lp of choice.logprobs?.content ?? []) {
             logprobSum += lp.logprob;
             logprobCount++;
+            if (logprobCount === 1 && lp.top_logprobs?.length) firstTokenOptions = lp.top_logprobs.map((t) => ({ token: t.token, logprob: t.logprob }));
           }
           if (choice.delta?.reasoning_content) yield { type: "thinking", delta: choice.delta.reasoning_content };
           if (choice.delta?.content) yield { type: "text", delta: choice.delta.content };
@@ -213,6 +216,7 @@ export function createOpenAiCompatProvider(spec: OpenAiCompatSpec, config: Provi
           ...(promptEvalMs !== undefined ? { promptEvalMs } : {}),
           ...(evalMs !== undefined ? { evalMs } : {}),
           ...(cachedPromptTokens !== undefined ? { cachedPromptTokens } : {}),
+          ...(firstTokenOptions ? { firstTokenOptions } : {}),
           ...(logprobCount > 0 ? { meanLogprob: logprobSum / logprobCount } : {}),
         },
       };

@@ -29,6 +29,8 @@ export interface WebSourceText {
   readonly title: string;
   readonly url: string;
   readonly text: string;
+  /** For an online PDF: the passages shown, each with its page, so citations can name pages. */
+  readonly passages?: readonly { readonly page: number | null; readonly text: string }[];
 }
 
 const PAGE_FRAGMENT = /#page=(\d+)$/;
@@ -40,17 +42,25 @@ export function pagesInText(text: string): number[] {
   return [...new Set([...text.matchAll(PAGE_MARKER)].map((m) => Number(m[1])))].sort((a, b) => a - b);
 }
 
+export interface NumberedSources {
+  readonly sources: AcademicSource[];
+  readonly passagesBlock: string;
+  /** Every passage shown, by source number and page, for checking claims against what they cite. */
+  readonly corpus: { source: number; page: number | null; text: string }[];
+}
+
 /**
  * Numbers the documents behind the retrieved passages (in order of first appearance) and, after them, an attached
  * document. Each passage is relabelled with the citation the model should use for it.
  */
 export function numberSources(
   passages: readonly RetrievedPassage[],
-  attachment?: { name: string; content: string; pagesKnown: boolean },
+  attachment?: { name: string; pages: readonly number[] },
   web: readonly WebSourceText[] = [],
-): { sources: AcademicSource[]; passagesBlock: string } {
+): NumberedSources {
   const byKey = new Map<string, { n: number; title: string | null; pages: Set<number>; kind: AcademicSource["kind"] }>();
   const labelled: string[] = [];
+  const corpus: NumberedSources["corpus"] = [];
   for (const p of passages) {
     const page = PAGE_FRAGMENT.exec(p.source);
     const key = p.source.replace(PAGE_FRAGMENT, "");
@@ -61,19 +71,24 @@ export function numberSources(
       byKey.set(key, entry);
     }
     if (page) entry.pages.add(Number(page[1]));
+    corpus.push({ source: entry.n, page: page ? Number(page[1]) : null, text: p.content });
     const cite = page ? `[${entry.n}, p. ${page[1]}]` : `[${entry.n}]`;
     labelled.push(`<source_passage source="${entry.n}" cite="${cite}">\n${neutralizeTags(p.content)}\n</source_passage>`);
   }
   const sources: AcademicSource[] = [...byKey.entries()].map(([key, e]) => ({ n: e.n, key, title: e.title, pages: [...e.pages].sort((a, b) => a - b), kind: e.kind }));
   if (attachment) {
-    sources.push({ n: sources.length + 1, key: attachment.name, title: null, pages: attachment.pagesKnown ? pagesInText(attachment.content) : [], kind: "attachment" });
+    sources.push({ n: sources.length + 1, key: attachment.name, title: null, pages: [...attachment.pages], kind: "attachment" });
   }
   for (const w of web) {
     const n = sources.length + 1;
-    sources.push({ n, key: w.url, title: w.title || null, pages: [], kind: "web" });
-    labelled.push(`<source_passage source="${n}" cite="[${n}]">\n${neutralizeTags(w.text)}\n</source_passage>`);
+    const shown = w.passages ?? [{ page: null, text: w.text }];
+    sources.push({ n, key: w.url, title: w.title || null, pages: [...new Set(shown.flatMap((p) => p.page ?? []))].sort((a, b) => a - b), kind: "web" });
+    for (const p of shown) {
+      corpus.push({ source: n, page: p.page, text: p.text });
+      labelled.push(`<source_passage source="${n}" cite="[${n}${p.page !== null ? `, p. ${p.page}` : ""}]">\n${neutralizeTags(p.text)}\n</source_passage>`);
+    }
   }
-  return { sources, passagesBlock: labelled.length ? `${UNTRUSTED_CONTEXT_NOTE}${labelled.join("\n\n")}` : "" };
+  return { sources, passagesBlock: labelled.length ? `${UNTRUSTED_CONTEXT_NOTE}${labelled.join("\n\n")}` : "", corpus };
 }
 
 const describe = (s: AcademicSource) => {

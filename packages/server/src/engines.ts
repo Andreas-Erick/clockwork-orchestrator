@@ -6,6 +6,8 @@ import {
   estimateFootprintMb,
   estimateLoadMs,
   inferModelDiagnostics,
+  isEmbeddingModelName,
+  pickEmbeddingModel,
   type EngineStatus,
   type GpuStatus,
   type ModelArchitecture,
@@ -105,6 +107,13 @@ export function createEnginesService(deps: {
     return "f16";
   }
 
+  /** GPU memory the installed search model takes while it stays loaded beside the chat model. */
+  function embedderMb(): number {
+    const installed = scan.filter((s) => s.reachable && deps.providers.get(s.id)?.embed).flatMap((s) => s.models.map((m) => ({ provider: s.id, model: m.id, sizeBytes: m.sizeBytes })));
+    const embedder = pickEmbeddingModel(installed);
+    return embedder ? (measuredFootprintMb.get(key(embedder.provider, embedder.model)) ?? estimateFootprintMb(embedder.sizeBytes ?? 6e8)) : 0;
+  }
+
   async function enrichModels(p: ModelProvider, models: readonly ModelInfo[], signal: AbortSignal): Promise<ModelInfo[]> {
     return Promise.all(
       models.map(async (m): Promise<ModelInfo> => {
@@ -158,7 +167,8 @@ export function createEnginesService(deps: {
     lastGpu = gpu;
     const q = deps.scheduler.snapshot();
     const spillover = detectSpillover(gpu, resident);
-    const activeRes = resident[0];
+    // The search model may sit beside the chat model; the memory breakdown is about the chat model.
+    const activeRes = resident.find((r) => !isEmbeddingModelName(r.model)) ?? resident[0];
     const activeInfo = activeRes ? scan.find((s) => s.id === activeRes.provider)?.models.find((m) => m.id === activeRes.model) : undefined;
     const vramBreakdown =
       gpu && (activeRes || activeInfo)
@@ -321,7 +331,7 @@ export function createEnginesService(deps: {
           arch: info.architecture,
           numCtx: candidate,
           gpuTotalMb: lastGpu.totalMb,
-          gpuUsedMb: Math.min(lastGpu.usedMb, OS_HEADROOM_MB),
+          gpuUsedMb: Math.min(lastGpu.usedMb, OS_HEADROOM_MB) + embedderMb(),
           kvPrecision: effectiveKvPrecision(),
         });
         if (!breakdown.spilloverRisk) return candidate;
@@ -379,7 +389,8 @@ export function createEnginesService(deps: {
             }).kvCacheMb +
             768
           : estimateFootprintMb(info?.sizeBytes));
-      const freedMb = resident.reduce((sum, r) => sum + ((r.reportedVramBytes ?? 0) * PS_UNDER_REPORT_FACTOR) / (1024 * 1024), 0);
+      // Loading a chat model replaces the loaded chat model; the search model stays.
+      const freedMb = resident.filter((r) => !isEmbeddingModelName(r.model)).reduce((sum, r) => sum + ((r.reportedVramBytes ?? 0) * PS_UNDER_REPORT_FACTOR) / (1024 * 1024), 0);
       const availableMb = gpu.totalMb - Math.max(0, gpu.usedMb - freedMb) - OS_HEADROOM_MB;
       if (needMb <= availableMb) return null;
       const gb = (mb: number) => (mb / 1024).toFixed(1);

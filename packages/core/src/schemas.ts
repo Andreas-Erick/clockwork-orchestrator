@@ -199,6 +199,31 @@ export const IntelligenceReceipt = z.strictObject({
   activeHistoryTokens: z.number().int().nonnegative(),
   compactedTurns: z.number().int().nonnegative().optional(),
   divideAndConquerChunks: z.number().int().positive().optional(),
+  /** The conversation's attached document, and how it was read for this reply (ADR-0021). */
+  document: z
+    .strictObject({
+      name: z.string(),
+      mode: z.enum(["whole", "parts"]),
+      partsRead: z.number().int().nonnegative().optional(),
+      partsTotal: z.number().int().positive().optional(),
+      /** Parts whose notes hit the length limit, so something in them may be missing. */
+      partsCut: z.number().int().positive().optional(),
+    })
+    .optional(),
+  /** A follow-up was searched for as this standalone question. */
+  searchedAs: z.string().optional(),
+  /** Statements compared with the source passage each rests on (ADR-0022). "Supported" is a model's reading, not proof. */
+  claimCheck: z
+    .strictObject({
+      total: z.number().int().nonnegative(),
+      checked: z.number().int().nonnegative(),
+      supported: z.number().int().nonnegative(),
+      repaired: z.boolean(),
+      claims: z.array(
+        z.strictObject({ claim: z.string(), passage: z.string(), page: z.number().int().nullable(), source: z.number().int().nullable(), probability: z.number().min(0).max(1), supported: z.boolean() }),
+      ),
+    })
+    .optional(),
   palCalls: z.array(PalCallSummary).optional(),
   mailLookups: z.array(MailLookup).optional(),
   codeVerification: z
@@ -293,6 +318,10 @@ export interface ChatRequest {
   readonly presencePenalty?: number;
   /** Ask the engine for per-token log-probabilities (non-streaming confidence signal). */
   readonly logprobs?: boolean;
+  /** With `logprobs`: also return this many alternatives for each token (read for one-token answers). */
+  readonly topLogprobs?: number;
+  /** Fixed sampling seed, so a bench can repeat a run. */
+  readonly seed?: number;
   readonly keepAlive?: string;
 }
 
@@ -314,6 +343,8 @@ export const UsageStats = z.strictObject({
   cachedPromptTokens: z.number().int().nonnegative().optional(),
   /** Mean natural-log probability per generated token, when the engine returned logprobs. */
   meanLogprob: z.number().optional(),
+  /** The likeliest candidates for the FIRST generated token, when `topLogprobs` was asked for. */
+  firstTokenOptions: z.array(z.strictObject({ token: z.string(), logprob: z.number() })).optional(),
 });
 export type UsageStats = z.infer<typeof UsageStats>;
 
@@ -353,6 +384,14 @@ export const Conversation = z.strictObject({
   ledger: ConversationLedger.nullable().optional(),
 });
 export type Conversation = z.infer<typeof Conversation>;
+
+/** The document attached to a conversation, without its text. It stays until the user removes it. */
+export const ConversationDocument = z.strictObject({
+  name: z.string(),
+  chars: z.number().int().nonnegative(),
+  addedAt: z.string(),
+});
+export type ConversationDocument = z.infer<typeof ConversationDocument>;
 
 export const MessageStatus = z.enum(["complete", "streaming", "error", "aborted"]);
 export type MessageStatus = z.infer<typeof MessageStatus>;
@@ -419,6 +458,14 @@ export const SendMessageBody = z.strictObject({
   writingMode: z.enum(["academic_ieee"]).optional(),
 });
 export type SendMessageBody = z.infer<typeof SendMessageBody>;
+
+/** The user's correction of one claim-check verdict: is the statement supported by its source or not? */
+export const ClaimVerdictBody = z.strictObject({
+  messageId: MessageId,
+  claim: z.string().min(1).max(600),
+  supported: z.boolean(),
+});
+export type ClaimVerdictBody = z.infer<typeof ClaimVerdictBody>;
 
 export const ListQuery = z.strictObject({
   limit: z.coerce.number().int().min(1).max(200).default(50),

@@ -4,6 +4,8 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import {
   AppError,
+  embeddingPrompts,
+  embeddingTag,
   isRerankerModelName,
   pickEmbeddingModel,
   type ChatMessage,
@@ -19,6 +21,10 @@ import type { OcrService } from "./ocr.ts";
 import { MAX_PDF_BYTES, extractPdfFile, isPdfPath, unreadScans } from "./pdf.ts";
 import type { Logger } from "./log.ts";
 import type { EngineScheduler } from "./scheduler.ts";
+import { cutPoint, rankByKeywords, splitPages } from "./passages.ts";
+import { extractSearchTerms } from "./search-terms.ts";
+
+export { extractSearchTerms };
 
 /**
  * Five-Stage High-Precision Local RAG & Anti-"Context Rot" Memory ([MI] p.2, 12–14; [MS] p.10, 22):
@@ -35,6 +41,8 @@ import type { EngineScheduler } from "./scheduler.ts";
 const RRF_K = 10;
 const MAX_RAG_CHUNKS = 8;
 const RERANK_CANDIDATES = 20;
+/** Passages the loaded model reads to decide whether vector hits answer the question. */
+const RELEVANCE_CHECKS = 3;
 /** Reranker scores are P(relevant): above half is grounded; a weak but non-trivial match is ambiguous. */
 const RERANK_GROUNDED = 0.5;
 const RERANK_AMBIGUOUS = 0.1;
@@ -49,6 +57,8 @@ const CHUNK_OVERLAP = 10;
 const CHARS_PER_TOKEN = 3.5;
 /** Active verbatim conversation window kept inside peak RULER reasoning fidelity ([MI] p.2, 12). */
 export const ACTIVE_RULER_WINDOW_TOKENS = 6_144;
+/** Kept free for the answer when a document or passages take up much of the context. */
+const REPLY_RESERVE_TOKENS = 4_096;
 export const DNC_THRESHOLD_TOKENS = 5_000;
 const DNC_CHUNK_CHARS = 12_000;
 /** ~5.7K tokens: with the 600-token answer and prompt it fits the 8,192-token extraction context. */
@@ -104,12 +114,23 @@ export interface RagQueryResult {
   readonly passages: readonly { source: string; header: string; content: string }[];
   /** Set only when a cross-encoder reranked the candidates: its normalised top score, which fed the CRAG gate. */
   readonly rerankTopScore?: number;
+  /** The index has no vectors from the installed search model, so only keywords were used. */
+  readonly staleIndex?: boolean;
+}
+
+export interface RetrieveOptions {
+  /** The user's own words, when `query` is a rewritten follow-up: their keyword hits stay in the ranking. */
+  readonly rawQuery?: string;
+  /** P(yes) that a passage helps answer the query. Decides the gate when vectors were used without a reranker. */
+  readonly relevance?: (query: string, passage: string) => Promise<number | null>;
 }
 
 export interface RagService {
   /** `scannedPagesUnread`: scanned PDF pages still without OCR (no vision model, or over this run's OCR budget). */
   indexWorkspace(ws: Workspace, signal: AbortSignal): Promise<{ filesIndexed: number; chunksIndexed: number; embedded: boolean; scannedPagesUnread: number }>;
-  retrieve(workspaceId: string, query: string, signal: AbortSignal): Promise<RagQueryResult | null>;
+  retrieve(workspaceId: string, query: string, signal: AbortSignal, options?: RetrieveOptions): Promise<RagQueryResult | null>;
+  /** Ranks loose texts (the parts of a web page) against a question, best first, with the same models as folder search. */
+  rankTexts(query: string, texts: readonly string[], signal: AbortSignal): Promise<number[]>;
 }
 
 function detectScopeBreadcrumb(lines: readonly string[], upToLine: number): string {
@@ -158,55 +179,6 @@ export function buildContextualChunks(relPath: string, text: string, context?: s
   return chunks;
 }
 
-const STOP_WORDS = new Set([
-  "the",
-  "and",
-  "for",
-  "with",
-  "that",
-  "this",
-  "from",
-  "what",
-  "where",
-  "when",
-  "which",
-  "how",
-  "why",
-  "does",
-  "are",
-  "was",
-  "were",
-  "have",
-  "has",
-  "had",
-  "into",
-  "about",
-  "can",
-  "you",
-  "please",
-  "explain",
-  "show",
-  "tell",
-]);
-
-/** Extracts safe FTS5 query tokens (preserving identifiers like snake_case, camelCase, SKUs, and error codes). */
-export function extractSearchTerms(query: string): string[] {
-  const raw = query.match(/[a-zA-Z0-9_./:-]{2,64}/g) ?? [];
-  const unique: string[] = [];
-  const seen = new Set<string>();
-  for (const token of raw) {
-    const clean = token.replace(/[^a-zA-Z0-9_]/g, "");
-    if (clean.length < 2) continue;
-    const lower = clean.toLowerCase();
-    if (STOP_WORDS.has(lower) && raw.length > 2) continue;
-    if (!seen.has(lower)) {
-      seen.add(lower);
-      unique.push(clean);
-    }
-  }
-  return unique.slice(0, 14);
-}
-
 export function buildFtsMatchExpression(terms: readonly string[], operator: "OR" | "AND" = "OR"): string | null {
   if (terms.length === 0) return null;
   return terms.map((t) => `"${t.replace(/"/g, "")}"*`).join(` ${operator} `);
@@ -229,22 +201,20 @@ export function cosineSimilarity(a: ArrayLike<number>, b: ArrayLike<number>): nu
   return denom > 0 ? dot / denom : 0;
 }
 
+/** Reciprocal Rank Fusion of any number of rankings. */
+export function fuseRankings(rankings: readonly (readonly string[])[], k = RRF_K): { id: string; score: number }[] {
+  const scores = new Map<string, number>();
+  for (const ranking of rankings) ranking.forEach((id, idx) => scores.set(id, (scores.get(id) ?? 0) + 1 / (k + idx + 1)));
+  return [...scores.entries()].map(([id, score]) => ({ id, score })).sort((a, b) => b.score - a.score);
+}
+
 /** Reciprocal Rank Fusion at k = 10 ([MI] p.13 Stage 2). */
 export function reciprocalRankFusion(
   lexicalIds: readonly string[],
   denseIds: readonly string[],
   k = RRF_K,
 ): { id: string; score: number }[] {
-  const scores = new Map<string, number>();
-  lexicalIds.forEach((id, idx) => {
-    scores.set(id, (scores.get(id) ?? 0) + 1 / (k + idx + 1));
-  });
-  denseIds.forEach((id, idx) => {
-    scores.set(id, (scores.get(id) ?? 0) + 1 / (k + idx + 1));
-  });
-  return [...scores.entries()]
-    .map(([id, score]) => ({ id, score }))
-    .sort((a, b) => b.score - a.score);
+  return fuseRankings([lexicalIds, denseIds], k);
 }
 
 /** Maps reranker scores to [0,1]. llama.cpp returns probabilities; a backend that returns logits gets a sigmoid. */
@@ -266,6 +236,41 @@ export const UNTRUSTED_CONTEXT_NOTE =
 
 export function neutralizeTags(text: string): string {
   return text.replace(/<(\/?)(workspace_chunk|attached_document|divide_and_conquer_evidence|source_passage|document|tool_output)\b/gi, "<\u200B$1$2");
+}
+
+/** Unit length, so similarity is a plain dot product. */
+export function unitVector(values: ArrayLike<number>): Float32Array {
+  const v = Float32Array.from(values);
+  let norm = 0;
+  for (const x of v) norm += x * x;
+  norm = Math.sqrt(norm);
+  if (norm > 0) for (let i = 0; i < v.length; i++) v[i] = v[i]! / norm;
+  return v;
+}
+
+function dot(a: Float32Array, b: Float32Array): number {
+  if (a.length !== b.length) return 0;
+  let sum = 0;
+  for (let i = 0; i < a.length; i++) sum += a[i]! * b[i]!;
+  return sum;
+}
+
+/** Documents keep the order of their best passage; inside one document, passages read top to bottom. */
+export function inDocumentOrder<T extends { readonly citation: RagCitation }>(passages: readonly T[]): T[] {
+  const split = (source: string) => {
+    const m = /^(.*?)(?:#page=(\d+))?$/.exec(source)!;
+    return { file: m[1]!, page: Number(m[2] ?? 0) };
+  };
+  const rank = new Map<string, number>();
+  for (const p of passages) {
+    const { file } = split(p.citation.source);
+    if (!rank.has(file)) rank.set(file, rank.size);
+  }
+  return [...passages].sort((a, b) => {
+    const x = split(a.citation.source);
+    const y = split(b.citation.source);
+    return rank.get(x.file)! - rank.get(y.file)! || x.page - y.page || (a.citation.startLine ?? 0) - (b.citation.startLine ?? 0);
+  });
 }
 
 async function walkWorkspaceFiles(rootReal: string, signal: AbortSignal): Promise<string[]> {
@@ -309,13 +314,14 @@ export function createRagService(deps: {
     return pickEmbeddingModel(candidates);
   }
 
-  async function tryEmbed(texts: readonly string[], signal: AbortSignal): Promise<readonly (readonly number[])[] | null> {
+  async function tryEmbed(kind: "query" | "document", texts: readonly { text: string; title?: string }[], signal: AbortSignal): Promise<readonly (readonly number[])[] | null> {
     const embedder = findSafeEmbedder();
     if (!embedder) return null;
     const provider = engines.provider(embedder.provider);
     if (!provider?.embed) return null;
     try {
-      return await provider.embed(embedder.model, texts, signal);
+      const prompts = embeddingPrompts(embedder.model);
+      return await provider.embed(embedder.model, texts.map((t) => (kind === "query" ? prompts.query(t.text) : prompts.document(t.text, t.title))), signal);
     } catch (err) {
       deps.log.warn("rag_embed_fallback_to_fts5", { err, model: embedder.model });
       return null;
@@ -355,9 +361,9 @@ export function createRagService(deps: {
   }
 
   /**
-   * Parsed embedding vectors per workspace. They change only when the workspace is re-indexed, so parsing up to
-   * 2,000 JSON vectors (~30 MB) on every grounded chat turn was pure repeat work. The stamp (indexed_at + row count)
-   * makes any re-index invalidate the entry, even one this cache didn't see. Float32Array halves the memory of number[].
+   * Embedding vectors per workspace. They change only when the workspace is re-indexed, so reading them on every
+   * grounded chat turn would be pure repeat work. The stamp (indexed_at + row count)
+   * makes any re-index invalidate the entry, even one this cache didn't see.
    */
   const vectorCache = new Map<string, { stamp: string; rows: { id: string; vec: Float32Array }[] }>();
   function embeddedVectors(workspaceId: string, chunkCount: number): { id: string; vec: Float32Array }[] {
@@ -366,14 +372,9 @@ export function createRagService(deps: {
     const hit = vectorCache.get(workspaceId);
     if (hit?.stamp === stamp) return hit.rows;
     const rows: { id: string; vec: Float32Array }[] = [];
-    for (const r of db
-      .prepare("SELECT id, embedding_json FROM rag_chunks WHERE workspace_id = ? AND embedding_json IS NOT NULL LIMIT 2000")
-      .all(workspaceId) as { id: string; embedding_json: string }[]) {
-      try {
-        rows.push({ id: r.id, vec: Float32Array.from(JSON.parse(r.embedding_json) as number[]) });
-      } catch {
-        // a corrupt vector just drops out of dense retrieval; FTS5 still finds the chunk
-      }
+    for (const r of db.prepare("SELECT id, embedding FROM rag_chunks WHERE workspace_id = ? AND embedding IS NOT NULL").iterate(workspaceId) as Iterable<{ id: string; embedding: Uint8Array }>) {
+      // Copied into its own buffer: a Float32Array needs a 4-byte aligned start, which SQLite's blob doesn't promise.
+      rows.push({ id: r.id, vec: new Float32Array(Uint8Array.from(r.embedding).buffer) });
     }
     vectorCache.set(workspaceId, { stamp, rows });
     return rows;
@@ -417,21 +418,18 @@ export function createRagService(deps: {
       }
 
       // Compute dense embeddings in small batches only if an embedding checkpoint is installed.
-      const embeddings = new Map<string, readonly number[]>();
+      const embeddings = new Map<string, Float32Array>();
       const embedder = findSafeEmbedder();
       if (embedder && allChunks.length > 0) {
         const batchSize = 16;
         for (let i = 0; i < allChunks.length; i += batchSize) {
           if (signal.aborted) break;
           const batch = allChunks.slice(i, i + batchSize);
-          const vecs = await tryEmbed(
-            batch.map((c) => `${c.header}\n${c.content}`),
-            signal,
-          );
+          const vecs = await tryEmbed("document", batch.map((c) => ({ text: `${c.header}\n${c.content}`, title: path.basename(c.relPath) })), signal);
           if (!vecs) break;
           batch.forEach((chunk, idx) => {
             const v = vecs[idx];
-            if (v?.length) embeddings.set(chunk.id, v);
+            if (v?.length) embeddings.set(chunk.id, unitVector(v));
           });
         }
       }
@@ -445,17 +443,17 @@ export function createRagService(deps: {
         db.prepare("DELETE FROM rag_chunks WHERE workspace_id = ?").run(ws.id);
         db.prepare("DELETE FROM rag_chunks_fts WHERE workspace_id = ?").run(ws.id);
         const insChunk = db.prepare(
-          "INSERT INTO rag_chunks (id, workspace_id, rel_path, start_line, end_line, header, content, embedding_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "INSERT INTO rag_chunks (id, workspace_id, rel_path, start_line, end_line, header, content, embedding, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         );
         const insFts = db.prepare(
           "INSERT INTO rag_chunks_fts (chunk_id, workspace_id, header, content) VALUES (?, ?, ?, ?)",
         );
         for (const c of allChunks) {
           const vec = embeddings.get(c.id);
-          insChunk.run(c.id, ws.id, c.relPath, c.startLine, c.endLine, c.header, c.content, vec ? JSON.stringify(vec) : null, now);
+          insChunk.run(c.id, ws.id, c.relPath, c.startLine, c.endLine, c.header, c.content, vec ? new Uint8Array(vec.buffer) : null, now);
           insFts.run(c.id, ws.id, c.header, c.content);
         }
-        db.prepare("UPDATE workspaces SET indexed_chunks = ?, indexed_at = ? WHERE id = ?").run(allChunks.length, now, ws.id);
+        db.prepare("UPDATE workspaces SET indexed_chunks = ?, indexed_at = ?, embedder = ? WHERE id = ?").run(allChunks.length, now, embedder && embeddings.size > 0 ? embeddingTag(embedder.model) : null, ws.id);
         db.exec("COMMIT");
       } catch (err) {
         db.exec("ROLLBACK");
@@ -466,7 +464,28 @@ export function createRagService(deps: {
       return { filesIndexed: files.length, chunksIndexed: allChunks.length, embedded: embeddings.size > 0, scannedPagesUnread };
     },
 
-    async retrieve(workspaceId, query, signal) {
+    async rankTexts(query, texts, signal) {
+      const keyword = rankByKeywords(texts, query).map((r) => String(r.index));
+      const rankings = [keyword];
+      if (findSafeEmbedder() && texts.length > 1) {
+        const qVec = (await tryEmbed("query", [{ text: query }], signal))?.[0];
+        const vecs: (readonly number[])[] = [];
+        for (let i = 0; qVec && i < texts.length; i += 16) {
+          const batch = await tryEmbed("document", texts.slice(i, i + 16).map((text) => ({ text })), signal);
+          if (!batch) break;
+          vecs.push(...batch);
+        }
+        if (qVec && vecs.length === texts.length) {
+          const q = unitVector(qVec);
+          rankings.push(vecs.map((v, i) => ({ i, sim: dot(q, unitVector(v)) })).sort((a, b) => b.sim - a.sim).map((r) => String(r.i)));
+        }
+      }
+      const fused = fuseRankings(rankings);
+      const reranked = await tryRerank(query, fused.slice(0, RERANK_CANDIDATES).map((f) => ({ id: f.id, text: texts[Number(f.id)]! })), signal);
+      return (reranked ?? fused).map((r) => Number(r.id));
+    },
+
+    async retrieve(workspaceId, query, signal, options = {}) {
       const countRow = db.prepare("SELECT COUNT(*) AS n FROM rag_chunks WHERE workspace_id = ?").get(workspaceId) as { n: number } | undefined;
       if (!countRow || countRow.n === 0) return null;
 
@@ -489,19 +508,27 @@ export function createRagService(deps: {
       };
 
       // Stage 2a: strict AND lexical probe first, broadening to OR.
-      const strictIds = terms.length >= 2 ? runLexical(buildFtsMatchExpression(terms.slice(0, 5), "AND")) : [];
-      const broadIds = runLexical(buildFtsMatchExpression(terms, "OR"));
-      const lexicalIds = [...new Set([...strictIds, ...broadIds])];
+      const lexical = (words: readonly string[]): string[] => {
+        const strictIds = words.length >= 2 ? runLexical(buildFtsMatchExpression(words.slice(0, 5), "AND")) : [];
+        return [...new Set([...strictIds, ...runLexical(buildFtsMatchExpression(words, "OR"))])];
+      };
+      const lexicalIds = lexical(terms);
+      // A rewrite can lose the user's exact term, so the hits for their own words stay in the ranking.
+      const rawIds = options.rawQuery && options.rawQuery !== query ? lexical(extractSearchTerms(options.rawQuery)) : [];
 
       // Stage 2b: dense vector ranking if workspace chunks carry embeddings.
       let denseIds: string[] = [];
-      const hasEmbeddings = db.prepare("SELECT 1 FROM rag_chunks WHERE workspace_id = ? AND embedding_json IS NOT NULL LIMIT 1").get(workspaceId) !== undefined;
-      if (hasEmbeddings) {
-        // Embed the query first: if no embedder is available, the stored vectors are never touched.
-        const qVec = (await tryEmbed([query], signal))?.[0];
+      const embedder = findSafeEmbedder();
+      const indexedWith = (db.prepare("SELECT embedder FROM workspaces WHERE id = ?").get(workspaceId) as { embedder: string | null } | undefined)?.embedder ?? null;
+      // Vectors from another model (or another text format) live in a different space: comparing them means nothing.
+      const staleIndex = embedder !== null && indexedWith !== embeddingTag(embedder.model);
+      if (embedder && !staleIndex) {
+        // Embed the query first: if the embedder fails, the stored vectors are never touched.
+        const raw = (await tryEmbed("query", [{ text: query }], signal))?.[0];
+        const qVec = raw ? unitVector(raw) : null;
         if (qVec?.length) {
           denseIds = embeddedVectors(workspaceId, countRow.n)
-            .map((r) => ({ id: r.id, sim: cosineSimilarity(qVec, r.vec) }))
+            .map((r) => ({ id: r.id, sim: dot(qVec, r.vec) }))
             .filter((x) => x.sim > 0.18)
             .sort((a, b) => b.sim - a.sim)
             .slice(0, 24)
@@ -511,8 +538,8 @@ export function createRagService(deps: {
 
       const mode: "fts5" | "hybrid" = denseIds.length > 0 ? "hybrid" : "fts5";
       const fused =
-        denseIds.length > 0
-          ? reciprocalRankFusion(lexicalIds, denseIds, RRF_K)
+        denseIds.length > 0 || rawIds.length > 0
+          ? fuseRankings([lexicalIds, denseIds, rawIds])
           : lexicalIds.map((id, idx) => ({ id, score: 1 / (RRF_K + idx + 1) }));
 
       if (fused.length === 0) {
@@ -521,6 +548,7 @@ export function createRagService(deps: {
           cragStatus: "abstained",
           citations: [],
           passages: [],
+          ...(staleIndex ? { staleIndex } : {}),
           contextBlock:
             "Workspace retrieval gate (CRAG): No matching passages were found in the indexed workspace for this query. State clearly if workspace-specific facts are unavailable rather than guessing.",
         };
@@ -538,7 +566,7 @@ export function createRagService(deps: {
 
       // Stage 4: Cap generation context strictly at k <= 8 ([MI] p.14).
       const top = (reranked ?? fused).slice(0, MAX_RAG_CHUNKS);
-      const passages: { header: string; content: string; citation: RagCitation; termHits: number }[] = [];
+      const ranked: { header: string; content: string; citation: RagCitation; termHits: number }[] = [];
       const lowerTerms = terms.map((t) => t.toLowerCase());
 
       for (const item of top) {
@@ -546,7 +574,7 @@ export function createRagService(deps: {
         if (!row) continue;
         const hay = `${row.header}\n${row.content}`.toLowerCase();
         const termHits = lowerTerms.filter((t) => hay.includes(t)).length;
-        passages.push({
+        ranked.push({
           header: row.header,
           content: row.content,
           termHits,
@@ -561,17 +589,27 @@ export function createRagService(deps: {
       }
 
       // Stage 5: CRAG Relevance Gate ([MI] p.14).
+      const passages = inDocumentOrder(ranked);
       const bestHits = Math.max(0, ...passages.map((p) => p.termHits));
       const hitRatio = lowerTerms.length > 0 ? bestHits / Math.min(lowerTerms.length, 4) : 1;
       const rerankTopScore = reranked?.[0]?.score;
+      // Vector search always finds something, so a hit alone says nothing. The loaded model reads the best passages
+      // and answers yes or no; without that answer, the shared words decide as they do for keyword search.
+      const checkedRelevance = async (best: typeof ranked): Promise<"grounded" | "ambiguous" | "abstained" | null> => {
+        if (mode !== "hybrid" || !options.relevance) return null;
+        let answered = false;
+        for (const p of best.slice(0, RELEVANCE_CHECKS)) {
+          const yes = await options.relevance(query, `${p.header}\n${p.content}`);
+          if (yes === null) continue;
+          answered = true;
+          if (yes >= 0.5) return "grounded";
+        }
+        return answered ? (bestHits >= 1 ? "ambiguous" : "abstained") : null;
+      };
       const cragStatus: "grounded" | "ambiguous" | "abstained" =
         rerankTopScore !== undefined
           ? rerankCragStatus(rerankTopScore)
-          : hitRatio >= 0.5 || mode === "hybrid"
-            ? "grounded"
-            : bestHits >= 1
-              ? "ambiguous"
-              : "abstained";
+          : (await checkedRelevance(ranked)) ?? (hitRatio >= 0.5 ? "grounded" : bestHits >= 1 || mode === "hybrid" ? "ambiguous" : "abstained");
 
       const formatted = passages
         .map(
@@ -584,7 +622,9 @@ export function createRagService(deps: {
         UNTRUSTED_CONTEXT_NOTE +
         (cragStatus === "ambiguous"
           ? "Note: Retrieved workspace chunks only partially matched the query terms. Cite exact [file:Lstart-Lend] spans where relevant and say explicitly if anything is missing.\n\n"
-          : "Ground your answer in the retrieved workspace chunks below and cite sources inline as `[file:Lstart-Lend]`.\n\n");
+          : cragStatus === "abstained"
+            ? "Note: A check found that these chunks probably don't answer the question. Say plainly that the workspace doesn't seem to cover it, and use a chunk only if it clearly does.\n\n"
+            : "Ground your answer in the retrieved workspace chunks below and cite sources inline as `[file:Lstart-Lend]`.\n\n");
 
       return {
         mode,
@@ -592,6 +632,7 @@ export function createRagService(deps: {
         citations: passages.map((p) => p.citation),
         passages: passages.map((p) => ({ source: p.citation.source, header: p.header, content: p.content })),
         contextBlock: `${gateNote}${formatted}`,
+        ...(staleIndex ? { staleIndex } : {}),
         ...(rerankTopScore !== undefined ? { rerankTopScore: Number(rerankTopScore.toFixed(4)) } : {}),
       };
     },
@@ -671,8 +712,34 @@ export function splitForDivideAndConquer(text: string): string[] {
   // extraction pass runs with) to keep the pass count near 12; past that, more chunks are added rather than
   // silently dropping everything after the twelfth one.
   const size = Math.min(DNC_MAX_CHUNK_CHARS, Math.max(DNC_CHUNK_CHARS, Math.ceil(text.length / DNC_TARGET_CHUNKS)));
+  const pages = splitPages(text);
+  if (!pages.some((p) => p.page !== null)) {
+    const chunks: string[] = [];
+    for (let i = 0; i < text.length; ) {
+      const end = i + cutPoint(text.slice(i), size);
+      chunks.push(text.slice(i, end));
+      i = end;
+    }
+    return chunks;
+  }
+  // With page markers, parts end at page boundaries. A page longer than a part is cut, and its marker repeated,
+  // so every line the model reads has a page it can cite.
   const chunks: string[] = [];
-  for (let i = 0; i < text.length; i += size) chunks.push(text.slice(i, i + size));
+  let current = "";
+  for (const p of pages) {
+    const label = p.marker ? `${p.marker}\n` : "";
+    let rest = p.text;
+    while (rest) {
+      const cut = cutPoint(rest, size - label.length);
+      const piece = `${label}${rest.slice(0, cut).trimEnd()}`;
+      rest = rest.slice(cut);
+      if (current && current.length + piece.length + 2 > size) {
+        chunks.push(current);
+        current = piece;
+      } else current = current ? `${current}\n\n${piece}` : piece;
+    }
+  }
+  if (current) chunks.push(current);
   return chunks;
 }
 
@@ -682,6 +749,8 @@ export function buildActiveWindowHistory(
   numCtx: number,
   rulerSafeCtx: number,
   existingLedger: ConversationLedger | null | undefined,
+  /** Tokens already spoken for in this request: an attached document and retrieved passages. */
+  reservedTokens = 0,
 ): {
   readonly messages: ChatMessage[];
   readonly activeTokens: number;
@@ -693,7 +762,8 @@ export function buildActiveWindowHistory(
   const hardCeiling = Math.floor(numCtx * 0.7);
   const targetWindow = Math.min(hardCeiling, Math.min(rulerSafeCtx, ACTIVE_RULER_WINDOW_TOKENS));
   const sysCost = Math.ceil(systemPrompt.length / CHARS_PER_TOKEN);
-  const budget = Math.max(1_024, targetWindow - sysCost);
+  const left = reservedTokens > 0 ? numCtx - REPLY_RESERVE_TOKENS - reservedTokens : targetWindow;
+  const budget = Math.max(1_024, Math.min(targetWindow, left) - sysCost);
 
   const picked: StoredMessage[] = [];
   let used = 0;

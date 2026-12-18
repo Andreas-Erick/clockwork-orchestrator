@@ -33,9 +33,24 @@ export function isRerankerModelName(modelId: string): boolean {
   return /(?:^|[/:_-])(rerank|reranker)/i.test(modelId);
 }
 
+/** Small models made to read page images (GLM-OCR and the like): they transcribe, they don't chat. */
+export function isOcrModelName(modelId: string): boolean {
+  return /(?:^|[/:_-])[a-z0-9.]*ocr/i.test(modelId);
+}
+
+/** Models that only score fixed answers (Ollama's decision models): they can't write a reply. */
+function isDecisionModel(modelId: string, capabilities?: readonly string[]): boolean {
+  return capabilities?.includes("decision") === true || /(?:^|\/)(?:tev\d|nimble)/i.test(modelId);
+}
+
+/** Whether a model can hold a conversation. Search, sorting, page-reading and decision models can't. */
+export function isChatModel(modelId: string, capabilities?: readonly string[]): boolean {
+  return !isEmbeddingModelName(modelId) && !isRerankerModelName(modelId) && !isOcrModelName(modelId) && !isDecisionModel(modelId, capabilities);
+}
+
 /** The default "main" model: the largest generative one that fits in GPU memory; without size data, the first one. */
 export function pickMainModel<T extends ModelCandidate>(candidates: readonly T[], totalMb: number | null): T | null {
-  const generative = candidates.filter((c) => !isEmbeddingModelName(c.model) && !isRerankerModelName(c.model));
+  const generative = candidates.filter((c) => isChatModel(c.model));
   const pool = generative.length > 0 ? generative : candidates;
   const sized = pool.filter((c) => c.sizeBytes !== undefined);
   if (totalMb === null || sized.length === 0) return pool[0] ?? null;
@@ -45,7 +60,7 @@ export function pickMainModel<T extends ModelCandidate>(candidates: readonly T[]
 
 /** The "fast" model: the smallest generative one, for quick questions and routing ([MS] p.1–3 tiers). */
 export function pickFastModel<T extends ModelCandidate>(candidates: readonly T[]): T | null {
-  const generative = candidates.filter((c) => !isEmbeddingModelName(c.model) && !isRerankerModelName(c.model));
+  const generative = candidates.filter((c) => isChatModel(c.model));
   const pool = generative.length > 0 ? generative : candidates;
   const sized = pool.filter((c) => c.sizeBytes !== undefined).sort((a, b) => (a.sizeBytes ?? 0) - (b.sizeBytes ?? 0));
   return sized[0] ?? null;
@@ -57,6 +72,37 @@ export function pickEmbeddingModel<T extends ModelCandidate>(candidates: readonl
   if (embedders.length === 0) return null;
   return [...embedders].sort((a, b) => (a.sizeBytes ?? 5e8) - (b.sizeBytes ?? 5e8))[0] ?? null;
 }
+
+/**
+ * How each embedding family wants queries and documents written (model cards: Qwen3-Embedding, EmbeddingGemma 1/2,
+ * nomic-embed-text, mxbai-embed-large). Leaving the query instruction out costs a few percent of retrieval quality.
+ * `format` is stored with every index: a different model or format makes the stored vectors useless.
+ */
+export interface EmbeddingPrompts {
+  readonly format: string;
+  query(text: string): string;
+  document(text: string, title?: string): string;
+}
+
+const asIs = (text: string) => text;
+const EMBEDDING_PROMPTS: readonly (EmbeddingPrompts & { readonly match: RegExp })[] = [
+  {
+    match: /qwen3-embedding/i,
+    format: "qwen3-1",
+    query: (q) => `Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:${q}`,
+    document: asIs,
+  },
+  { match: /embeddinggemma/i, format: "gemma-1", query: (q) => `task: search result | query: ${q}`, document: (t, title) => `title: ${title ?? "none"} | text: ${t}` },
+  { match: /nomic-embed-text/i, format: "nomic-1", query: (q) => `search_query: ${q}`, document: (t) => `search_document: ${t}` },
+  { match: /mxbai-embed-large/i, format: "mxbai-1", query: (q) => `Represent this sentence for searching relevant passages: ${q}`, document: asIs },
+];
+
+export function embeddingPrompts(modelId: string): EmbeddingPrompts {
+  return EMBEDDING_PROMPTS.find((p) => p.match.test(modelId)) ?? { format: "plain-1", query: asIs, document: asIs };
+}
+
+/** Identifies the vectors an index holds: the model and the text format they were made with. */
+export const embeddingTag = (modelId: string): string => `${modelId}@${embeddingPrompts(modelId).format}`;
 
 /** Bytes per KV element ([SC] p.14): FP16 = 2, FP8 = 1, GGUF q8_0 = 34/32 = 1.0625. */
 export function kvBytesPerElement(precision: "f16" | "q8_0" | "fp8"): number {

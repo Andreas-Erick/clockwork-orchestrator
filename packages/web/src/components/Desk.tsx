@@ -13,7 +13,7 @@ import type {
   TaskSummary,
   Workspace,
 } from "@co/core";
-import { estimateLoadMs, gmailConnected as anyMailboxConnected, isTerminalTask, pickFastModel, pickMainModel } from "@co/core";
+import { estimateLoadMs, gmailConnected as anyMailboxConnected, isChatModel, isTerminalTask, parseParameterBillions, pickFastModel, pickMainModel } from "@co/core";
 import { ApiError, api, subscribeDownloads, subscribeEngineStatus } from "../api/client.ts";
 import { desktop } from "../desktop-bridge.ts";
 import { formatBytes, formatSeconds, modKey } from "../lib/format.ts";
@@ -232,7 +232,7 @@ export function Desk() {
     () =>
       (engines ?? [])
         .filter((e) => e.reachable)
-        .flatMap((e) => e.models.filter((m) => !m.isEmbeddingOnly).map((m) => ({ provider: e.id, model: m.id, sizeBytes: m.sizeBytes, info: m }))),
+        .flatMap((e) => e.models.filter((m) => !m.isEmbeddingOnly && isChatModel(m.id, m.capabilities)).map((m) => ({ provider: e.id, model: m.id, sizeBytes: m.sizeBytes, info: m }))),
     [engines],
   );
   const installedRefs = useMemo(() => available.map((a) => ({ provider: a.provider, model: a.model })), [available]);
@@ -244,6 +244,12 @@ export function Desk() {
     if (fromPrefs) return fromPrefs;
     return mainModel;
   }, [available, prefs.provider, prefs.model, mainModel]);
+
+  /** Offered when a document is attached to a chat with a model under 10B. */
+  const largerModel = useMemo(() => {
+    const size = selection ? parseParameterBillions(selection.model, selection.info.parameterSize) : null;
+    return selection && mainModel && size !== null && size < 10 && mainModel.model !== selection.model && (mainModel.sizeBytes ?? 0) > (selection.sizeBytes ?? 0) ? mainModel : null;
+  }, [selection, mainModel]);
 
   const selectModel = useCallback((provider: ProviderId, model: string) => setPrefs({ provider, model }), [setPrefs]);
 
@@ -293,7 +299,7 @@ export function Desk() {
     setConversationId(c.id);
     setConversations((list) => [c, ...(list ?? [])]);
   }, []);
-  const { state: thread, send, stop, reload, dismissError } = useThread(conversationId, onConversationCreated, loadConversations);
+  const { state: thread, send, stop, reload, dismissError, removeDocument } = useThread(conversationId, onConversationCreated, loadConversations);
 
   const workspaceId = workspaces.some((w) => w.id === prefs.workspaceId) ? prefs.workspaceId : (workspaces[0]?.id ?? null);
   const activeWorkspace = useMemo(() => workspaces.find((w) => w.id === workspaceId) ?? null, [workspaces, workspaceId]);
@@ -699,6 +705,9 @@ export function Desk() {
             webResearch={prefs.webResearch}
             onWebResearchChange={(webResearch) => setPrefs({ webResearch })}
             onSend={onSend}
+            onRemoveDocument={() => void removeDocument()}
+            largerModel={largerModel?.model ?? null}
+            onUseLargerModel={() => largerModel && selectModel(largerModel.provider, largerModel.model)}
             onStop={stop}
             onDismissError={dismissError}
             onOpenEngines={stage === "no_model" ? openCatalog : () => setOverlay({ kind: "engines" })}

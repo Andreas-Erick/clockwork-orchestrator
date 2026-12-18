@@ -3,6 +3,7 @@ import type {
   ChatAttachment,
   CognitiveEffort,
   Conversation,
+  ConversationDocument,
   ConversationId,
   MailLookup,
   PalCallSummary,
@@ -36,6 +37,8 @@ export type ThreadLoad = { status: "idle" } | { status: "loading" } | { status: 
 export interface ThreadState {
   readonly conversation: Conversation | null;
   readonly messages: readonly StoredMessage[];
+  /** The document this conversation keeps until it is removed. */
+  readonly document: ConversationDocument | null;
   readonly draft: Draft | null;
   readonly load: ThreadLoad;
   readonly sendError: string | null;
@@ -53,7 +56,7 @@ export interface SendTarget {
   readonly attachment?: ChatAttachment | undefined;
 }
 
-const EMPTY_THREAD: ThreadState = { conversation: null, messages: [], draft: null, load: { status: "idle" }, sendError: null, notice: null };
+const EMPTY_THREAD: ThreadState = { conversation: null, messages: [], document: null, draft: null, load: { status: "idle" }, sendError: null, notice: null };
 
 export function useThread(conversationId: ConversationId | null, onConversationCreated: (c: Conversation) => void, onChanged: () => void) {
   const [state, setState] = useState<ThreadState>(EMPTY_THREAD);
@@ -68,7 +71,7 @@ export function useThread(conversationId: ConversationId | null, onConversationC
       setState((s) => ({ ...s, load: { status: "loading" } }));
       try {
         const res = await api.messages(id, signal);
-        setState((s) => ({ ...s, conversation: res.conversation, messages: res.messages, load: { status: "ready" } }));
+        setState((s) => ({ ...s, conversation: res.conversation, messages: res.messages, document: res.document, load: { status: "ready" } }));
       } catch (err) {
         if (signal?.aborted) return;
         setState((s) => ({ ...s, load: { status: "error", message: err instanceof ApiError ? err.message : "Couldn't load this conversation." } }));
@@ -194,7 +197,11 @@ export function useThread(conversationId: ConversationId | null, onConversationC
               const d = s.draft;
               switch (ev.type) {
                 case "accepted":
-                  return { ...s, messages: s.messages.map((m) => (m.id === ("pending-user" as string) ? ev.userMessage : m)) };
+                  return {
+                    ...s,
+                    ...(target.attachment ? { document: { name: target.attachment.name, chars: target.attachment.content.length, addedAt: ev.userMessage.createdAt } } : {}),
+                    messages: s.messages.map((m) => (m.id === ("pending-user" as string) ? ev.userMessage : m)),
+                  };
                 case "queued":
                   return d ? { ...s, draft: { ...d, phase: "queued", queuePosition: ev.position } } : s;
                 case "notice":
@@ -246,5 +253,15 @@ export function useThread(conversationId: ConversationId | null, onConversationC
 
   const dismissError = useCallback(() => setState((s) => ({ ...s, sendError: null })), []);
 
-  return { state, send, stop, reload, dismissError };
+  const removeDocument = useCallback(async () => {
+    if (!conversationId) return;
+    try {
+      await api.removeDocument(conversationId);
+      setState((s) => (s.conversation?.id === conversationId ? { ...s, document: null } : s));
+    } catch (err) {
+      setState((s) => ({ ...s, sendError: err instanceof ApiError ? err.message : "Couldn't remove the document." }));
+    }
+  }, [conversationId]);
+
+  return { state, send, stop, reload, dismissError, removeDocument };
 }

@@ -109,7 +109,7 @@ describe("checkAgainstSource", () => {
 
 describe("writing checks in chat", () => {
   type Body = { messages: { role: string; content: string }[] };
-  type Event = { type: string; status?: string; message?: { content: string; receipt?: { writingCheck?: unknown } } };
+  type Event = { type: string; status?: string; detail?: string; message?: { content: string; receipt?: { writingCheck?: unknown } } };
 
   /** A chat app whose model gives these replies in turn (the last one repeats). */
   async function chat(replies: readonly string[], message: Record<string, unknown>) {
@@ -132,10 +132,14 @@ describe("writing checks in chat", () => {
     const invented = "- Recall rose from 61% to 79% [page 1].\n- Gains were largest over 20K tokens [page 9].";
     const fixed = "- Recall rose from 61% to 74% [page 1].\n- Gains were largest over 20K tokens [page 6].";
     const { seen, events, done } = await chat([invented, fixed], { content: "Summarise this paper in 2 bullet points", attachment: { name: "paper.pdf", content: PAPER } });
-    expect(seen[0]!.messages[0]!.content).toContain("Summarising: state only what the source says");
+    // The guidance changes per turn, so with a document it sits beside the question, after the cached document.
+    expect(seen[0]!.messages.at(-1)!.content).toContain("Summarising: state only what the source says");
+    expect(seen[0]!.messages[1]!.content).toContain("<attached_document");
     expect(seen[1]!.messages.at(-1)!.content).toContain("These figures aren't in the document: 79%.");
     expect(seen[1]!.messages.at(-1)!.content).toContain("It cites page 9");
-    expect(events.filter((e) => e.type === "verification").map((e) => e.status)).toEqual(["checking", "repaired"]);
+    // The claim check (ADR-0022) reports its own progress afterwards; its tests are in document-chat.test.ts.
+    const writing = events.filter((e) => e.type === "verification" && !e.detail?.startsWith("Checking statement"));
+    expect(writing.map((e) => e.status)).toEqual(["checking", "repaired"]);
     expect(done.message!.content).toBe(fixed);
     expect(done.message!.receipt!.writingCheck).toEqual({ kind: "summary", constraints: ["2 bullet points"], sourceChecked: true, problems: [], repaired: true });
   });

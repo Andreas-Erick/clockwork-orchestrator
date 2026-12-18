@@ -128,7 +128,8 @@ export function workstationLaunchEnv(id: ProviderId, env: NodeJS.ProcessEnv): No
     OLLAMA_FLASH_ATTENTION: "1",
     OLLAMA_KV_CACHE_TYPE: "q8_0",
     OLLAMA_NUM_PARALLEL: "1",
-    OLLAMA_MAX_LOADED_MODELS: "1",
+    // Two, so a small search model stays loaded beside the chat model. The scheduler still runs one chat model at a time.
+    OLLAMA_MAX_LOADED_MODELS: "2",
     OLLAMA_GPU_OVERHEAD: "1073741824",
     ...cleaned,
   };

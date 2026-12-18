@@ -2,7 +2,7 @@
  * The one line above the composer that speaks only when the chosen mode is missing something it needs, with the
  * button that fixes it. It disappears once everything is in place (onboarding audit, UX-UPGRADE-02).
  */
-export type ReadinessAction = "attach" | "use-folder" | "notes-folder";
+export type ReadinessAction = "attach" | "use-folder" | "notes-folder" | "use-larger-model";
 
 export interface ComposerState {
   readonly mode: "chat" | "delegate";
@@ -13,6 +13,8 @@ export interface ComposerState {
   readonly webResearch: boolean;
   /** A document is being read right now (the reading bar already shows it, and a second pick must wait). */
   readonly reading?: boolean;
+  /** A larger installed model, when a document is attached while a small model is selected. */
+  readonly largerModel?: string | null;
   /** What the user has typed so far; a task about email gets email wording. */
   readonly draft: string;
 }
@@ -33,6 +35,9 @@ export function readiness(s: ComposerState): Readiness | null {
     const about = s.webResearch ? "Research tasks" : MENTIONS_EMAIL.test(s.draft) ? "Email tasks" : "Tasks";
     return { message: `${about} keep their notes and results in a folder.`, actions: ["notes-folder"] };
   }
+  if (s.mode === "chat" && s.hasAttachment && s.largerModel) {
+    return { message: `Small models mix up figures in documents more often. ${s.largerModel} reads them more reliably, but slower.`, actions: ["use-larger-model"] };
+  }
   return null;
 }
 
@@ -40,4 +45,5 @@ export const READINESS_LABELS: Readonly<Record<ReadinessAction, string>> = {
   attach: "Attach a PDF",
   "use-folder": "Use my folder",
   "notes-folder": "Use a Clockwork notes folder",
+  "use-larger-model": "Use the larger model",
 };

@@ -105,3 +105,30 @@ describe("images for vision models", () => {
     expect(body["messages"]).toEqual([{ role: "user", content: "Read it.", images: ["iVBORw0KGgo"] }]);
   });
 });
+
+describe("cached prompts, seeds and one-token answers", () => {
+  async function usageOf(done: Record<string, unknown>, first: Record<string, unknown> = { message: { content: "yes" } }) {
+    const srv = await startFakeServer((_req, _body, res) => void res.end(`${JSON.stringify(first)}\n${JSON.stringify({ done: true, eval_count: 1, ...done })}\n`));
+    close = srv.close;
+    const events = await collect(
+      createOllamaProvider({ baseUrl: srv.url }).chat({ model: "m", messages: [{ role: "user", content: "hi" }], logprobs: true, topLogprobs: 5, seed: 7 }, new AbortController().signal),
+    );
+    const usage = events.find((e) => e.type === "usage");
+    return { usage: usage?.type === "usage" ? usage.usage : {}, sent: JSON.parse(srv.requests[0]!.body) as Record<string, unknown> };
+  }
+
+  it("reports cached prompt tokens and measures reading speed on the fresh ones only", async () => {
+    const { usage } = await usageOf({ prompt_eval_count: 20_000, prompt_eval_cached_count: 19_000, prompt_eval_duration: 2_000_000_000 });
+    expect(usage).toMatchObject({ promptTokens: 20_000, cachedPromptTokens: 19_000, prefillTokensPerSecond: 500 });
+    await close?.();
+    // A handful of fresh tokens says nothing about speed, so no figure is given.
+    expect((await usageOf({ prompt_eval_count: 20_000, prompt_eval_cached_count: 19_990, prompt_eval_duration: 50_000_000 })).usage).not.toHaveProperty("prefillTokensPerSecond");
+  });
+
+  it("sends the seed and asks for alternatives, and returns those of the first token", async () => {
+    const top = [{ token: "yes", logprob: -0.1 }, { token: "no", logprob: -2.4 }];
+    const { usage, sent } = await usageOf({}, { message: { content: "yes" }, logprobs: [{ token: "yes", logprob: -0.1, top_logprobs: top }, { token: "x", logprob: -1, top_logprobs: [{ token: "z", logprob: 0 }] }] });
+    expect(sent).toMatchObject({ logprobs: true, top_logprobs: 5, options: { seed: 7 } });
+    expect(usage).toMatchObject({ firstTokenOptions: top });
+  });
+});

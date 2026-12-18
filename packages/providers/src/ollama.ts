@@ -66,8 +66,9 @@ const ChatChunk = z.looseObject({
     .optional(),
   done: z.boolean().optional(),
   done_reason: z.string().optional(),
-  logprobs: z.array(z.looseObject({ logprob: z.number() })).nullish(),
+  logprobs: z.array(z.looseObject({ logprob: z.number(), top_logprobs: z.array(z.looseObject({ token: z.string(), logprob: z.number() })).nullish() })).nullish(),
   prompt_eval_count: z.number().optional(),
+  prompt_eval_cached_count: z.number().int().nonnegative().optional(),
   prompt_eval_duration: z.number().optional(),
   eval_count: z.number().optional(),
   eval_duration: z.number().optional(),
@@ -86,6 +87,8 @@ const PullChunk = z.looseObject({
 const PULL_IDLE_TIMEOUT_MS = 5 * 60_000;
 
 const NS_PER_MS = 1_000_000;
+/** Below this many freshly read tokens, a tokens-per-second figure says nothing about the GPU. */
+const MIN_PREFILL_SAMPLE = 256;
 
 const CAPABILITIES: Capabilities = {
   tools: true,
@@ -126,6 +129,7 @@ export function buildOllamaChatBody(request: ChatRequest): Record<string, unknow
   if (request.topP !== undefined) options["top_p"] = request.topP;
   if (request.topK !== undefined) options["top_k"] = request.topK;
   if (request.presencePenalty !== undefined) options["presence_penalty"] = request.presencePenalty;
+  if (request.seed !== undefined) options["seed"] = request.seed;
   return {
     model: request.model,
     messages: request.messages.map(toOllamaMessage),
@@ -136,7 +140,7 @@ export function buildOllamaChatBody(request: ChatRequest): Record<string, unknow
     ...(request.format ? { format: request.format } : {}),
     ...(request.think !== undefined ? { think: request.think } : {}),
     ...(request.keepAlive ? { keep_alive: request.keepAlive } : {}),
-    ...(request.logprobs ? { logprobs: true } : {}),
+    ...(request.logprobs ? { logprobs: true, ...(request.topLogprobs ? { top_logprobs: request.topLogprobs } : {}) } : {}),
     ...(Object.keys(options).length ? { options } : {}),
   };
 }
@@ -245,6 +249,7 @@ export function createOllamaProvider(config: OllamaConfig): ModelProvider {
       let callIndex = 0;
       let logprobSum = 0;
       let logprobCount = 0;
+      let firstTokenOptions: { token: string; logprob: number }[] | undefined;
       for await (const line of readLines(res.body, signal)) {
         const parsed = ChatChunk.safeParse(parseJsonLine(line, "Ollama"));
         if (!parsed.success) throw new AppError("engine_error", "Ollama sent an unexpected chunk", { cause: parsed.error });
@@ -253,6 +258,7 @@ export function createOllamaProvider(config: OllamaConfig): ModelProvider {
         for (const lp of chunk.logprobs ?? []) {
           logprobSum += lp.logprob;
           logprobCount++;
+          if (logprobCount === 1 && lp.top_logprobs?.length) firstTokenOptions = lp.top_logprobs.map((t) => ({ token: t.token, logprob: t.logprob }));
         }
         if (chunk.message?.thinking) yield { type: "thinking", delta: chunk.message.thinking };
         if (chunk.message?.content) yield { type: "text", delta: chunk.message.content };
@@ -263,19 +269,25 @@ export function createOllamaProvider(config: OllamaConfig): ModelProvider {
         if (chunk.done) {
           const evalMs = chunk.eval_duration !== undefined ? chunk.eval_duration / NS_PER_MS : undefined;
           const promptEvalMs = chunk.prompt_eval_duration !== undefined ? chunk.prompt_eval_duration / NS_PER_MS : undefined;
+          // The duration covers only tokens that weren't already cached, so the speed must leave the cached ones out.
+          const cached = chunk.prompt_eval_cached_count ?? 0;
+          const freshTokens = (chunk.prompt_eval_count ?? 0) - cached;
+          const prefillMeasurable = cached === 0 || freshTokens >= MIN_PREFILL_SAMPLE;
           yield {
             type: "usage",
             usage: {
               ...(chunk.prompt_eval_count !== undefined ? { promptTokens: chunk.prompt_eval_count } : {}),
               ...(chunk.eval_count !== undefined ? { completionTokens: chunk.eval_count } : {}),
               ...(chunk.eval_count !== undefined && evalMs ? { tokensPerSecond: chunk.eval_count / (evalMs / 1000) } : {}),
-              ...(chunk.prompt_eval_count !== undefined && promptEvalMs && promptEvalMs > 0
-                ? { prefillTokensPerSecond: chunk.prompt_eval_count / (promptEvalMs / 1000) }
+              ...(chunk.prompt_eval_count !== undefined && promptEvalMs && promptEvalMs > 0 && prefillMeasurable
+                ? { prefillTokensPerSecond: freshTokens / (promptEvalMs / 1000) }
                 : {}),
               ...(chunk.load_duration !== undefined ? { loadDurationMs: chunk.load_duration / NS_PER_MS } : {}),
               ...(chunk.total_duration !== undefined ? { totalDurationMs: chunk.total_duration / NS_PER_MS } : {}),
               ...(promptEvalMs !== undefined ? { promptEvalMs } : {}),
               ...(evalMs !== undefined ? { evalMs } : {}),
+              ...(chunk.prompt_eval_cached_count !== undefined ? { cachedPromptTokens: chunk.prompt_eval_cached_count } : {}),
+              ...(firstTokenOptions ? { firstTokenOptions } : {}),
               ...(logprobCount > 0 ? { meanLogprob: logprobSum / logprobCount } : {}),
             },
           };

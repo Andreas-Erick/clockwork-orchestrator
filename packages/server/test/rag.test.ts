@@ -353,3 +353,91 @@ describe("stage 4.5: cross-encoder reranker (llama.cpp /v1/rerank)", () => {
     expect(rag?.citations[0]?.source).toBe("beta.md");
   });
 });
+
+describe("folder search gate and search-model changes", () => {
+  const signal = new AbortController().signal;
+
+  /** An engine whose embedder puts every text at the same point, so vector search "finds" everything. */
+  async function setup(embedder = "nomic-embed-text") {
+    let model = embedder;
+    const inputs: string[] = [];
+    const srv = await startFakeServer((req, body, res) => {
+      if (req.url === "/api/embed") {
+        const { input } = JSON.parse(body) as { input: string[] };
+        inputs.push(...input);
+        return void res.end(JSON.stringify({ embeddings: input.map(() => [1, 0, 0]) }));
+      }
+      if (req.url === "/api/version") return void res.end(JSON.stringify({ version: "test" }));
+      if (req.url === "/api/tags") return void res.end(JSON.stringify({ models: [{ name: model, size: 3e8 }] }));
+      if (req.url === "/api/ps") return void res.end(JSON.stringify({ models: [] }));
+      res.writeHead(404);
+      res.end("{}");
+    });
+    onCleanup(srv.close);
+    const dir = tempDir("co-rag-gate-");
+    writeFileSync(path.join(dir, "a.md"), "Die Größe der Prüfung hängt von den Übungen ab.\n");
+    writeFileSync(path.join(dir, "b.md"), "Pelican migration routes along the coast.\n");
+    const store = openStore(":memory:");
+    onCleanup(() => store.close());
+    const tasks = openTaskStore(store.database);
+    const ws = tasks.createWorkspace({ name: "gate", path: dir, readOnly: true });
+    const scheduler = new EngineScheduler(1);
+    const engines = createEnginesService({
+      providers: new Map([["ollama", createOllamaProvider({ baseUrl: srv.url })]]),
+      scheduler,
+      gpu: async () => null,
+      pendingGates: () => 0,
+      log: createLogger({ level: "error", domain: "test", write: () => undefined }),
+    });
+    onCleanup(() => engines.dispose());
+    await engines.rescan(signal);
+    const rag = createRagService({ db: store.database, engines, scheduler, log: createLogger({ level: "error", domain: "rag", write: () => undefined }) });
+    await rag.indexWorkspace(ws, signal);
+    return { rag, ws, inputs, switchTo: async (name: string) => ((model = name), void (await engines.rescan(signal))) };
+  }
+
+  it("doesn't call a vector hit grounded: the loaded model's answer decides, then shared words", async () => {
+    const { rag, ws } = await setup();
+    const status = async (query: string, yes?: number | null) =>
+      (await rag.retrieve(ws.id, query, signal, yes === undefined ? {} : { relevance: async () => yes }))?.cragStatus;
+    expect(await status("quantum chromodynamics")).toBe("ambiguous"); // no shared word, nobody checked
+    expect(await status("quantum chromodynamics", 0.1)).toBe("abstained");
+    expect(await status("quantum chromodynamics", 0.9)).toBe("grounded"); // same meaning in other words
+    expect(await status("pelican coast", 0.1)).toBe("ambiguous"); // the words are there, the answer isn't
+    expect(await status("pelican coast", null)).toBe("grounded"); // no reading: the words decide
+    const out = await rag.retrieve(ws.id, "quantum chromodynamics", signal, { relevance: async () => 0 });
+    expect(out?.contextBlock).toContain("probably don't answer the question");
+  });
+
+  it("writes queries and documents the way the embedding model expects", async () => {
+    const { rag, ws, inputs } = await setup();
+    expect(inputs.every((t) => t.startsWith("search_document: "))).toBe(true);
+    await rag.retrieve(ws.id, "pelican", signal);
+    expect(inputs.at(-1)).toBe("search_query: pelican");
+  });
+
+  it("ignores vectors made by another search model and says the index is out of date", async () => {
+    const { rag, ws, switchTo } = await setup();
+    await switchTo("qwen3-embedding:0.6b");
+    const out = await rag.retrieve(ws.id, "pelican", signal);
+    expect(out).toMatchObject({ mode: "fts5", staleIndex: true, cragStatus: "grounded" });
+    await rag.indexWorkspace(ws, signal);
+    const fresh = await rag.retrieve(ws.id, "pelican", signal);
+    expect(fresh?.mode).toBe("hybrid");
+    expect(fresh?.staleIndex).toBeUndefined();
+  });
+
+  it("finds words with umlauts and keeps the user's own words next to a rewritten question", async () => {
+    const { rag, ws, switchTo } = await setup();
+    await switchTo("none"); // keyword search only
+    expect((await rag.retrieve(ws.id, "Größe der Prüfung für Übungen", signal))?.citations[0]?.source).toBe("a.md");
+    const both = await rag.retrieve(ws.id, "bird journeys", signal, { rawQuery: "pelican" });
+    expect(both?.citations.map((c) => c.source)).toEqual(["b.md"]);
+  });
+
+  it("ranks loose texts with the same models", async () => {
+    const { rag } = await setup();
+    const ranked = await rag.rankTexts("pelican coast", ["nothing", "pelican coast", "coast"], signal);
+    expect(ranked[0]).toBe(1);
+  });
+});

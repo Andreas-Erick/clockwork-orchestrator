@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   AppError,
+  ClaimVerdictBody,
   ConversationId,
   CreateConversationBody,
   ListQuery,
@@ -14,13 +15,14 @@ import type { ChatService } from "./chat.ts";
 import type { ServerConfig } from "./config.ts";
 import type { EnginesService } from "./engines.ts";
 import { MAX_MESSAGE_BODY_BYTES, SECURITY_HEADERS, SESSION_COOKIE, isAuthenticated, openSse, parseOrThrow, readJsonBody, sendJson, tokenMatches, type Route } from "./http.ts";
+import type { Regulator } from "./regulator.ts";
 import type { Store } from "./store.ts";
 
 const ID = "([0-9a-fA-F-]{36})";
 const RenameBody = z.strictObject({ title: z.string().trim().min(1).max(200) });
 const SessionBody = z.strictObject({ token: z.string().min(1).max(500) });
 
-export function buildRoutes(deps: { store: Store; engines: EnginesService; chat: ChatService; config: ServerConfig; version: string }): Route[] {
+export function buildRoutes(deps: { store: Store; engines: EnginesService; chat: ChatService; regulator: Regulator; config: ServerConfig; version: string }): Route[] {
   const { store, engines, chat, config } = deps;
   const conversationId = (raw: string | undefined) => parseOrThrow(ConversationId, raw);
   const requireConversation = (raw: string | undefined) => {
@@ -142,7 +144,29 @@ export function buildRoutes(deps: { store: Store; engines: EnginesService; chat:
       pattern: new RegExp(`^/api/conversations/${ID}/messages$`),
       handler: async ({ res, params }) => {
         const conv = requireConversation(params[0]);
-        sendJson(res, 200, { conversation: conv, messages: store.listMessages(conv.id) });
+        sendJson(res, 200, { conversation: conv, messages: store.listMessages(conv.id), document: store.documentInfo(conv.id) });
+      },
+    },
+    {
+      method: "POST",
+      pattern: /^\/api\/claim-verdicts$/,
+      handler: async ({ req, res }) => {
+        const body = await readJsonBody(req, ClaimVerdictBody);
+        const message = store.getMessage(body.messageId);
+        const claim = message?.receipt?.claimCheck?.claims.find((c) => c.claim === body.claim);
+        if (!message?.provider || !message.model || !claim) throw new AppError("not_found", "That statement isn't part of a checked reply.");
+        deps.regulator.recordClaimVerdict({ messageId: message.id, claim: claim.claim, provider: message.provider, model: message.model, probability: claim.probability, supported: body.supported });
+        res.writeHead(204, SECURITY_HEADERS);
+        res.end();
+      },
+    },
+    {
+      method: "DELETE",
+      pattern: new RegExp(`^/api/conversations/${ID}/document$`),
+      handler: async ({ res, params }) => {
+        store.removeDocument(requireConversation(params[0]).id);
+        res.writeHead(204, SECURITY_HEADERS);
+        res.end();
       },
     },
     {
