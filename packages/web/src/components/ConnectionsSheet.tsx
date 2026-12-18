@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useModalDialog } from "../lib/hooks.ts";
 import { GmailSection } from "./GmailSection.tsx";
+import { LessonsSection } from "./LessonsSection.tsx";
 import { WebResearchSection } from "./WebResearchSection.tsx";
 
 export type ConnectionFocus = "gmail" | "web" | null;
@@ -56,6 +57,7 @@ export function ConnectionsSheet({ open, focus, onClose, onTryInbox }: Props) {
             <div ref={webRef}>
               <WebResearchSection key={`web-${focus ?? "none"}`} open={open} onError={setError} defaultOpen={focus === "web"} />
             </div>
+            <LessonsSection open={open} onError={setError} />
             {/* Last, so it never moves the control that raised it; sticky keeps it in view. */}
             {error ? (
               <div className="turn__error sheet__alert" role="alert">

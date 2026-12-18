@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { MAX_EDIT_TEXT, applyEdits, type ProviderId, type SuggestedEdit } from "@co/core";
 import { ApiError, api, streamSuggestedEdits } from "../api/client.ts";
 import { useModalDialog } from "../lib/hooks.ts";
+import { changedParagraphs } from "../lib/lesson-view.ts";
 import { EDIT_PRESETS, acceptedOf, segmentsOf, tally, type EditStatus } from "../lib/edit-view.ts";
 
 interface Props {
@@ -24,6 +25,8 @@ export function EditorSheet({ open, selection, onClose }: Props) {
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** Off unless ticked: the text stays in this window otherwise. */
+  const [remember, setRemember] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => () => abortRef.current?.abort(), []);
@@ -93,7 +96,10 @@ export function EditorSheet({ open, selection, onClose }: Props) {
   const finish = () => {
     if (!edits) return;
     abortRef.current?.abort();
-    setText(applyEdits(text, acceptedOf(edits, status)));
+    const accepted = acceptedOf(edits, status);
+    const lesson = remember ? changedParagraphs(text, accepted) : null;
+    if (lesson) void api.addEditLesson({ instruction, ...lesson }).catch((err: unknown) => setError(err instanceof ApiError ? err.message : "Couldn't remember these changes."));
+    setText(applyEdits(text, accepted));
     setNote(`${counts?.accepted ?? 0} change${counts?.accepted === 1 ? "" : "s"} applied.`);
     setEdits(null);
     setStatus(new Map());
@@ -172,6 +178,10 @@ export function EditorSheet({ open, selection, onClose }: Props) {
                   <button type="button" className="btn btn--quiet" disabled={!edits.length} onClick={() => setAll("rejected")}>
                     Reject all
                   </button>
+                  <label className="toggle" title="Keeps the changed paragraphs, before and after, on this computer as examples for later edits. See and delete them under Connections.">
+                    <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
+                    Remember these changes
+                  </label>
                   <button type="button" className="btn btn--primary" onClick={finish}>
                     {counts?.accepted ? `Apply ${counts.accepted} change${counts.accepted === 1 ? "" : "s"}` : "Back to the text"}
                   </button>

@@ -47,6 +47,8 @@ import { createScheduleService, type ScheduleService } from "./schedules.ts";
 import { createResearchService } from "./research.ts";
 import { buildResearchRoutes } from "./research-routes.ts";
 import { createEditsService } from "./edits.ts";
+import { buildLessonRoutes } from "./lesson-routes.ts";
+import { createLessonService } from "./lessons.ts";
 import { buildEditsRoutes } from "./edits-routes.ts";
 import { createTracer, type Tracer } from "./telemetry.ts";
 
@@ -138,9 +140,11 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
     ...(host.gmailEndpoints ? { endpoints: host.gmailEndpoints } : {}),
     secrets,
   });
+  const lessons = createLessonService(store.database);
   const delegation = createDelegationService({
     web,
     rag,
+    lessons,
     tasks,
     engines,
     scheduler,
@@ -171,6 +175,7 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
     log: log.child({ domain: "chat" }),
     tracer: telemetry,
     calibrateClaim: regulator.calibrateClaim,
+    lessons,
     // Fail closed: an id that does not parse or no longer exists is treated as sensitive.
     isSensitiveWorkspace: (id) => {
       const parsed = WorkspaceId.safeParse(id);
@@ -202,7 +207,8 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
     ...buildWebRoutes(webSettings, web),
     ...buildScheduleRoutes({ schedules: scheduleStore, service: schedules, tasks, engines }),
     ...buildResearchRoutes({ research, tasks }),
-    ...buildEditsRoutes(createEditsService({ engines, scheduler, log: log.child({ domain: "edits" }) })),
+    ...buildEditsRoutes(createEditsService({ engines, scheduler, lessons, log: log.child({ domain: "edits" }) })),
+    ...buildLessonRoutes(lessons),
   ];
 
   let boundPort = config.port;

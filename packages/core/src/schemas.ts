@@ -229,6 +229,8 @@ export const IntelligenceReceipt = z.strictObject({
       partsCut: z.number().int().positive().optional(),
     })
     .optional(),
+  /** Earlier drafts the user rewrote were shown to the model as examples (ADR-0025). */
+  learnedFromEdits: z.boolean().optional(),
   /** A follow-up was searched for as this standalone question. */
   searchedAs: z.string().optional(),
   /** Statements compared with the source passage each rests on (ADR-0022). "Supported" is a model's reading, not proof. */

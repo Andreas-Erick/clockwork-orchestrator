@@ -376,6 +376,23 @@ export const MIGRATIONS: readonly { version: number; sql: string }[] = [
     `,
   },
   {
+    // Drafts the user changed before approving them (ADR-0025). Unchanged approvals keep no text, only the count.
+    version: 18,
+    sql: `
+      CREATE TABLE edit_lessons (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL CHECK (kind IN ('email_reply', 'email_new', 'edit')),
+        audience TEXT NOT NULL,
+        topic TEXT NOT NULL,
+        draft TEXT NOT NULL,
+        approved TEXT NOT NULL,
+        changed REAL NOT NULL CHECK (changed >= 0 AND changed <= 1),
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX edit_lessons_kind ON edit_lessons(kind, created_at DESC);
+    `,
+  },
+  {
     // Writing Bench comparisons between two versions of the app (ADR-0024).
     version: 17,
     sql: "ALTER TABLE writing_answers ADD COLUMN version TEXT NOT NULL DEFAULT '';",

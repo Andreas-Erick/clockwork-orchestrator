@@ -24,6 +24,7 @@ import {
   type UsageStats,
 } from "@co/core";
 import type { EnginesService } from "./engines.ts";
+import type { LessonService } from "./lessons.ts";
 import type { Logger } from "./log.ts";
 import type { ProfileRegistry } from "./profiles.ts";
 import { academicDirective, checkIeeeCitations, citationErrors, citationRepairPrompt, numberSources, withoutReferences } from "./academic.ts";
@@ -171,6 +172,8 @@ export function createChatService(deps: {
   gmail?: GmailService;
   /** The clock for the date line in prompts; tests fix it. */
   now?: () => Date;
+  /** Earlier drafts the user rewrote, shown as examples when an email is asked for. */
+  lessons?: LessonService;
   /** Turns a model's raw P(supported) into a calibrated one (regulator.ts). */
   calibrateClaim?: (provider: ProviderId, model: string, probability: number) => number;
 }): ChatService {
@@ -410,6 +413,9 @@ export function createChatService(deps: {
             if (academic) turnParts.push(academicDirective(academic.sources));
             // A writing request without a chosen style gets guidance for its kind (ADR-0020); a style brings its own.
             if (writingKind && switches.directives) turnParts.push(writingDirective(writingKind));
+            // Not in benches (their result would depend on what was stored) and not in sensitive folders.
+            const lessons = writingKind === "email" && !sensitive && options.mail !== false ? (deps.lessons?.examplesFor("email", body.content) ?? "") : "";
+            if (lessons) turnParts.push(lessons);
             if (effortDecision.applyConciseCot) turnParts.push(CONCISE_COT_DIRECTIVE);
             if (palActive) {
               turnParts.push(
@@ -900,6 +906,7 @@ export function createChatService(deps: {
                 ...(mailLookups.length > 0 ? { mailLookups } : {}),
                 ...(codeVerification ? { codeVerification } : {}),
                 ...(citationCheck ? { citationCheck } : {}),
+                ...(lessons ? { learnedFromEdits: true } : {}),
                 ...(writingCheck ? { writingCheck } : {}),
                 ...(claimCheck ? { claimCheck } : {}),
                 ...(ragResult

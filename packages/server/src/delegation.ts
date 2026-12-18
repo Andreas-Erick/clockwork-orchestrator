@@ -37,8 +37,10 @@ import {
 } from "@co/core";
 import type { EnginesService } from "./engines.ts";
 import type { GmailService } from "./gmail.ts";
+import { GmailDraftInput } from "./gmail-tools.ts";
 import type { OcrService } from "./ocr.ts";
 import type { WebClient } from "./web-search.ts";
+import { audienceOf, type LessonService } from "./lessons.ts";
 import type { RagService } from "./rag.ts";
 import { WEB_TOOL_NAMES } from "./web-tools.ts";
 import type { ProfileRegistry } from "./profiles.ts";
@@ -176,6 +178,8 @@ export function buildWorkerUser(opts: {
   allowedTools: readonly string[];
   instincts: readonly string[];
   feedback: string | null;
+  /** Earlier email drafts the user rewrote, for steps that write one. */
+  examples?: string;
   /** Today's date (and Gmail ranges for mail steps), so "yesterday" means the real yesterday. */
   today?: string;
 }): string {
@@ -183,6 +187,7 @@ export function buildWorkerUser(opts: {
     `Overall task (context only): ${opts.taskGoal}`,
     opts.today ?? "",
     opts.earlier.length ? `Earlier steps:\n${opts.earlier.join("\n")}` : "",
+    opts.examples ?? "",
     opts.instincts.length ? `Workspace instincts:\n${opts.instincts.map((i) => `- ${i}`).join("\n")}` : "",
     `Your step (${opts.stepNumber} of ${opts.totalSteps}): ${opts.stepGoal}`,
     opts.allowedTools.length ? `Tools allowed for this step: ${opts.allowedTools.join(", ")}.` : "You have no tools for this step. Answer from the information given.",
@@ -309,6 +314,8 @@ export function createDelegationService(deps: {
   ocr?: OcrService;
   /** Web search and page reading for tasks started with web research. */
   web?: WebClient;
+  /** Remembers how the user changes email drafts before approving them. */
+  lessons?: LessonService;
   /** The folder index, for folder_search. */
   rag?: RagService;
 }): DelegationService {
@@ -761,6 +768,14 @@ export function createDelegationService(deps: {
       emit(task.id);
     }
 
+    // What the user made of an email draft is the lesson; a sensitive folder's text is never kept.
+    if (tool.name === "gmail_draft" && preview.kind === "email_draft" && !ws.sensitive) {
+      const proposed = GmailDraftInput.safeParse(parsed.data);
+      if (proposed.success) {
+        deps.lessons?.record({ kind: preview.inReplyTo === null ? "email_new" : "email_reply", audience: audienceOf(preview.to), topic: preview.subject, draft: proposed.data.body, approved: preview.body });
+      }
+    }
+
     if (tool.mutating && tool.targetPath) {
       try {
         await capturePreMutationSnapshot(task, sub, ws, tool.targetPath(effectiveData as never));
@@ -895,6 +910,7 @@ export function createDelegationService(deps: {
             allowedTools: sub.tools,
             instincts,
             feedback,
+            examples: sub.tools.includes("gmail_draft") && !ws.sensitive ? (deps.lessons?.examplesFor("email", `${task.goal}\n${sub.goal}`) ?? "") : "",
             today: todayFor(sub.tools, new Date(), deps.gmail?.isConnected() ? deps.gmail.mailboxes().accounts : []),
           }),
         },

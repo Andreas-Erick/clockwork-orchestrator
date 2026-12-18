@@ -731,3 +731,57 @@ describe("Gmail security regressions (2026-12-12 audit)", () => {
     expect([await probe(a.authUrl), await probe(b.authUrl)]).toEqual(["refused", "refused"]);
   });
 });
+
+describe("learning from an edited draft (ADR-0025)", () => {
+  /** Runs a one-step drafting task and approves the draft with the user's own wording. */
+  async function draftTask(sensitive: boolean) {
+    const g = await fakeGoogle();
+    const workers: string[] = [];
+    const plan = { reasoning: "r", subtasks: [{ goal: "Draft a note to Bo about the exam", tools: ["gmail_draft"], check: { kind: "none" } }] };
+    const args = { to: ["bo@uni.edu"], subject: "Exam", body: "Dear Bo, I hope this message finds you well." };
+    const { app } = await bootApp({
+      host: { gmailEndpoints: endpointsFor(g) },
+      ollama: fakeOllama({
+        chat: (_req, raw, res) => {
+          const body = JSON.parse(raw) as { format?: { properties?: Record<string, unknown> }; messages: { role: string; content: string }[] };
+          const props = body.format?.properties ?? {};
+          const say = (message: object) => res.end(ndjson([{ message }, { done: true, eval_count: 5 }]));
+          if ("subtasks" in props) return void say({ content: JSON.stringify(plan) });
+          if ("outcome" in props) return void say({ content: JSON.stringify({ reasoning: "ok", outcome: "completed", summary: "Drafted." }) });
+          if (body.messages.some((m) => m.role === "tool")) return void say({ content: "Done." });
+          workers.push(body.messages.at(-1)!.content);
+          say({ tool_calls: [{ function: { name: "gmail_draft", arguments: args } }] });
+        },
+      }),
+    });
+    await finishSignIn(g, ((await (await postJson(app, "/api/gmail/connect", CLIENT)).json()) as { authUrl: string }).authUrl);
+    const created = await postJson(app, "/api/workspaces", { path: tempDir("co-lesson-"), sensitive });
+    const ws = ((await created.json()) as { workspace: { id: string } }).workspace.id;
+    const run = async () => {
+      const id = await startTask(app, ws, "Draft a note to Bo about the exam");
+      await waitForTaskState(app, id, "awaiting_plan_approval");
+      await postJson(app, `/api/tasks/${id}/approve`);
+      const view = await waitForTaskState(app, id, "awaiting_tool_approval");
+      const call = view.toolCalls.find((c) => c.status === "pending_approval")!;
+      await postJson(app, `/api/tool-calls/${call.id}/decision`, { decision: "edit", args: { ...args, body: "Hi Bo, is Friday fine?" } });
+      await waitForTaskState(app, id, "done");
+    };
+    return { app, run, workers };
+  }
+
+  it("keeps the model's draft beside the user's version and shows both to the next drafting step", async () => {
+    const { app, run, workers } = await draftTask(false);
+    await run();
+    const { lessons } = await getJson<{ lessons: object[] }>(app, "/api/lessons");
+    expect(lessons).toMatchObject([{ kind: "email_new", audience: "uni.edu", topic: "Exam", draft: "Dear Bo, I hope this message finds you well.", approved: "Hi Bo, is Friday fine?" }]);
+    expect(workers[0]).not.toContain("The user rewrote these earlier drafts");
+    await run();
+    expect(workers[1]).toContain("What the user changed it to:\nHi Bo, is Friday fine?");
+  });
+
+  it("keeps nothing from a sensitive folder", async () => {
+    const { app, run } = await draftTask(true);
+    await run();
+    expect(await getJson(app, "/api/lessons")).toEqual({ lessons: [], months: [] });
+  });
+});

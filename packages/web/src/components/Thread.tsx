@@ -135,6 +135,7 @@ function ReceiptBadges({ r }: { r: IntelligenceReceipt }) {
       ) : null}
       {r.document ? <DocumentPill doc={r.document} /> : null}
       {r.claimCheck ? <ClaimPill check={r.claimCheck} /> : null}
+      {r.learnedFromEdits ? <span className="pill pill--accent" title="Earlier drafts you changed were shown to the model as examples. See them under Connections.">Used your earlier edits</span> : null}
     </div>
   );
 }

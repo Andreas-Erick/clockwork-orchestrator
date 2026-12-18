@@ -176,7 +176,7 @@ export const gmailLabel = define({
   },
 });
 
-const GmailDraftInput = z.strictObject({
+export const GmailDraftInput = z.strictObject({
   to: z.array(z.email()).min(1).max(20),
   cc: z.array(z.email()).max(20).default([]),
   subject: z.string().max(300).regex(/^[^\r\n]*$/, "The subject must be one line.").optional(),
