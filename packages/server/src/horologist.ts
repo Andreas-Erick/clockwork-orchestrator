@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   AppError,
+  signTestP,
   type GoldenCase,
   type GoldenCaseResult,
   type HorologistCandidate,
@@ -36,28 +37,52 @@ const Proposal = z.strictObject({ rationale: z.string().max(600), instructions: 
 /** Which golden-case role exercises each prompt role. The worker prompt has no golden cases yet. */
 const CASE_ROLE: Record<PromptRole, GoldenCase["role"] | null> = { planner: "planner", report: "report", worker: null };
 
-/** P(X >= wins) for X ~ Binomial(wins + losses, 0.5): ties are dropped, as in the classic sign test. */
-export function signTestP(wins: number, losses: number): number {
-  const n = wins + losses;
-  if (n === 0) return 1;
-  let p = 0;
-  let coeff = 1; // C(n, 0)
-  for (let k = 0; k <= n; k++) {
-    if (k >= wins) p += coeff;
-    coeff = (coeff * (n - k)) / (k + 1);
-  }
-  return p / 2 ** n;
+/** Cases kept aside to confirm the winner: at least four, the fewest that can clear the sign test. */
+const CONFIRM_CASES = 4;
+
+/** Trying several changes gives luck several chances, so each must clear a share of the threshold. */
+export const thresholdFor = (budget: number): number => SIGNIFICANCE / budget;
+
+/** The fewest cases that could show a real gain with this many tries: below it, a run can only waste time. */
+export function casesNeeded(budget: number): number {
+  let wins = 1;
+  while (signTestP(wins, 0) >= thresholdFor(budget)) wins++;
+  return wins + CONFIRM_CASES;
 }
 
-/** Paired comparison of two result lists over the same cases and repeats, index by index. */
-export function compareCandidate(baseline: readonly GoldenCaseResult[], candidate: readonly GoldenCaseResult[], proposal: ProfileProposal): HorologistCandidate {
+/** Splits the cases: one part picks the best change, the other, never used for picking, confirms it. */
+export function splitCases<T>(cases: readonly T[]): { choose: T[]; confirm: T[] } {
+  const size = Math.max(CONFIRM_CASES, Math.floor(cases.length / 3));
+  const every = cases.length / size;
+  const confirmAt = new Set(Array.from({ length: size }, (_, i) => Math.floor(i * every)));
+  return { choose: cases.filter((_, i) => !confirmAt.has(i)), confirm: cases.filter((_, i) => confirmAt.has(i)) };
+}
+
+/**
+ * Paired comparison over the same cases. Repeats of a case are one observation, not several: they are averaged first,
+ * and a case counts as a win only when the candidate passed it more often than the baseline.
+ */
+export function compareCandidate(baseline: readonly GoldenCaseResult[], candidate: readonly GoldenCaseResult[], proposal: ProfileProposal, threshold = SIGNIFICANCE): HorologistCandidate {
+  const rates = (rs: readonly GoldenCaseResult[]) => {
+    const byCase = new Map<string, { passed: number; total: number }>();
+    for (const r of rs) {
+      const c = byCase.get(r.caseId) ?? { passed: 0, total: 0 };
+      c.passed += r.passed ? 1 : 0;
+      c.total++;
+      byCase.set(r.caseId, c);
+    }
+    return byCase;
+  };
+  const before = rates(baseline);
+  const after = rates(candidate);
   let wins = 0;
   let losses = 0;
-  for (let i = 0; i < Math.min(baseline.length, candidate.length); i++) {
-    const b = baseline[i]!.passed;
-    const c = candidate[i]!.passed;
-    if (c && !b) wins++;
-    else if (b && !c) losses++;
+  for (const [id, b] of before) {
+    const c = after.get(id);
+    if (!c) continue;
+    const gain = c.passed / c.total - b.passed / b.total;
+    if (gain > 0) wins++;
+    else if (gain < 0) losses++;
   }
   const rate = (rs: readonly GoldenCaseResult[]) => (rs.length ? rs.filter((r) => r.passed).length / rs.length : 0);
   return {
@@ -66,7 +91,7 @@ export function compareCandidate(baseline: readonly GoldenCaseResult[], candidat
     candidatePassRate: rate(candidate),
     wins,
     losses,
-    significant: wins > losses && signTestP(wins, losses) < SIGNIFICANCE,
+    significant: wins > losses && signTestP(wins, losses) < threshold,
   };
 }
 
@@ -154,9 +179,11 @@ export function createHorologist(deps: {
         throw new AppError("validation_failed", `There are no golden cases for the ${body.role} prompt yet. Pin a task plan or add a ${caseRole ?? body.role} case first.`);
       }
       const current = deps.profiles.getOverride(ref.model);
-      emit({ type: "started", cases: cases.length, budget: body.budget, estimateMs: cases.length * body.repeats * (body.budget + 1) * EST_MS_PER_CALL });
+      const enough = cases.length >= casesNeeded(body.budget);
+      const { choose, confirm } = enough ? splitCases(cases) : { choose: cases, confirm: [] };
+      emit({ type: "started", cases: cases.length, budget: body.budget, estimateMs: (choose.length * (body.budget + 1) + confirm.length * 2) * body.repeats * EST_MS_PER_CALL });
 
-      const baseline = await deps.golden.runCases(ref, cases, { override: current, repeats: body.repeats }, signal);
+      const baseline = await deps.golden.runCases(ref, choose, { override: current, repeats: body.repeats }, signal);
       const buckets = failureBuckets(baseline);
       const baselineRate = baseline.filter((r) => r.passed).length / baseline.length;
       emit({ type: "baseline", passRate: baselineRate, buckets });
@@ -164,30 +191,46 @@ export function createHorologist(deps: {
         emit({ type: "done", best: null });
         return;
       }
+      if (!enough) {
+        throw new AppError(
+          "validation_failed",
+          `With ${cases.length} case${cases.length === 1 ? "" : "s"}, a real gain can't be told from luck. Trying ${body.budget} change${body.budget === 1 ? "" : "s"} needs at least ${casesNeeded(body.budget)} cases. Pin more, or try fewer changes.`,
+        );
+      }
 
       const failures = baseline
         .filter((r) => !r.passed)
         .slice(0, 4)
-        .map((r) => ({ title: cases.find((c) => c.id === r.caseId)?.title ?? r.caseId, failures: r.failures, answer: r.answerPreview }));
+        .map((r) => ({ title: choose.find((c) => c.id === r.caseId)?.title ?? r.caseId, failures: r.failures, answer: r.answerPreview }));
+      const overrideWith = (instructions: string): ProfileOverride => ({
+        model: ref.model,
+        revision: (current?.revision ?? 0) + 1,
+        ...(current?.thinking ? { thinking: current.thinking } : {}),
+        ...(current?.instruct ? { instruct: current.instruct } : {}),
+        instructions: { ...(current?.instructions ?? {}), [body.role]: instructions },
+        updatedAt: new Date().toISOString(),
+      });
       const rejected: string[] = [];
       let best: HorologistCandidate | null = null;
       for (let k = 0; k < body.budget; k++) {
         const proposed = await propose(ref, buildProposalPrompt({ role: body.role, current: current?.instructions?.[body.role], buckets, failures, rejected }), signal);
         if (!proposed) continue;
         const proposal: ProfileProposal = { role: body.role, instructions: proposed.instructions, rationale: proposed.rationale };
-        const candidateOverride: ProfileOverride = {
-          model: ref.model,
-          revision: (current?.revision ?? 0) + 1,
-          ...(current?.thinking ? { thinking: current.thinking } : {}),
-          ...(current?.instruct ? { instruct: current.instruct } : {}),
-          instructions: { ...(current?.instructions ?? {}), [body.role]: proposed.instructions },
-          updatedAt: new Date().toISOString(),
-        };
-        const results = await deps.golden.runCases(ref, cases, { override: candidateOverride, repeats: body.repeats }, signal);
-        const candidate = compareCandidate(baseline, results, proposal);
+        const candidateOverride = overrideWith(proposed.instructions);
+        const results = await deps.golden.runCases(ref, choose, { override: candidateOverride, repeats: body.repeats }, signal);
+        const candidate = compareCandidate(baseline, results, proposal, thresholdFor(body.budget));
         emit({ type: "candidate", index: k, candidate });
         if (candidate.significant && (!best || candidate.candidatePassRate > best.candidatePassRate)) best = candidate;
         if (!candidate.significant) rejected.push(proposed.instructions.slice(0, 200));
+      }
+      if (best) {
+        // The best of several tries is partly lucky, so it has to win again on cases that didn't help pick it.
+        emit({ type: "confirming", cases: confirm.length });
+        const before = await deps.golden.runCases(ref, confirm, { override: current, repeats: body.repeats }, signal);
+        const after = await deps.golden.runCases(ref, confirm, { override: overrideWith(best.proposal.instructions), repeats: body.repeats }, signal);
+        const check = compareCandidate(before, after, best.proposal);
+        emit({ type: "confirmed", ok: check.significant, wins: check.wins, losses: check.losses, cases: confirm.length });
+        if (!check.significant) best = null;
       }
       deps.log.info("horologist_finished", { model: ref.model, role: body.role, baseline: baselineRate, best: best?.candidatePassRate ?? null });
       emit({ type: "done", best });

@@ -376,6 +376,11 @@ export const MIGRATIONS: readonly { version: number; sql: string }[] = [
     `,
   },
   {
+    // Writing Bench comparisons between two versions of the app (ADR-0024).
+    version: 17,
+    sql: "ALTER TABLE writing_answers ADD COLUMN version TEXT NOT NULL DEFAULT '';",
+  },
+  {
     // Tables read from page images on request, beside the page's own text (ADR-0010).
     version: 16,
     sql: `

@@ -25,6 +25,8 @@ import {
   PreferenceReveal,
   WritingCase,
   WritingStreamEvent,
+  CompareStreamEvent,
+  type CompareWritingBody,
   WritingSummary,
   type RunWritingBody,
   type WritingCaseBody,
@@ -431,6 +433,11 @@ export function streamGoldenRun(
   signal: AbortSignal,
 ): Promise<void> {
   return postSse("/api/golden/run", body, GoldenStreamEvent, onEvent, signal, "The connection to the server dropped during the run.");
+}
+
+/** Compares two versions of the app on the writing cases, through its own chat. */
+export function streamWritingCompare(body: CompareWritingBody, onEvent: (event: CompareStreamEvent) => void, signal: AbortSignal): Promise<void> {
+  return postSse("/api/writing/compare", body, CompareStreamEvent, onEvent, signal, "The connection to the server dropped during the comparison.");
 }
 
 /** Runs a model on the writing cases; each answer arrives judged against its checklist. */

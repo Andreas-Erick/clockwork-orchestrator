@@ -2,12 +2,13 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { WRITING_TASK_LABELS, type BlindPair, type PreferenceReveal, type ProviderId, type WritingAnswer, type WritingCase, type WritingSummary, type WritingTask } from "@co/core";
 import { ApiError, api, streamWritingRun } from "../api/client.ts";
 import { useArmed, useModalDialog } from "../lib/hooks.ts";
+import { VersionCompare } from "./VersionCompare.tsx";
 import { TwoStepLabel } from "./TwoStepLabel.tsx";
 import { formatDuration } from "../lib/receipt-timings.ts";
 import { EMPTY_CASE_DRAFT, caseBodyFromDraft, draftFromCase, judgeTrust, percent, record, statsByTask, type CaseDraft } from "../lib/writing-view.ts";
 
 type ModelRef = { readonly provider: ProviderId; readonly model: string };
-type View = "results" | "run" | "compare" | "cases";
+type View = "results" | "run" | "versions" | "compare" | "cases";
 
 interface Props {
   readonly open: boolean;
@@ -73,6 +74,7 @@ export function WritingBenchSheet({ open, models, selection, onClose, onGetModel
                 [
                   ["results", "Results"],
                   ["run", "Test a model"],
+                  ["versions", "Compare app versions"],
                   ["compare", "Pick the better answer"],
                   ["cases", `Writing tests (${cases.length})`],
                 ] as const
@@ -85,6 +87,7 @@ export function WritingBenchSheet({ open, models, selection, onClose, onGetModel
 
             {view === "results" ? <Results summary={summary} loadFailed={loadFailed} onRetry={reload} onRun={() => setView("run")} /> : null}
             {view === "run" ? <RunPanel cases={cases} models={models} selection={selection} onError={setError} onFinished={reload} onGetModels={onGetModels} /> : null}
+            {view === "versions" ? <VersionCompare cases={cases} models={models} selection={selection} onError={setError} onFinished={reload} /> : null}
             {view === "compare" ? <ComparePanel onError={setError} onChose={reload} onGoRun={() => setView("run")} /> : null}
             {view === "cases" ? <CasesPanel cases={cases} onError={setError} onChanged={reload} /> : null}
             {/* Last, so it never moves the control that raised it; sticky keeps it in view. */}
@@ -129,7 +132,7 @@ function Results({
     );
   }
   const groups = statsByTask(summary.stats);
-  if (groups.length === 0) {
+  if (groups.length === 0 && summary.versionChoices.length === 0) {
     return (
       <div className="notice" style={{ flexDirection: "column", alignItems: "flex-start" }}>
         <p>
@@ -147,6 +150,12 @@ function Results({
       <p style={hint} role="status">
         {judgeTrust(summary)}
       </p>
+      {summary.versionChoices.map((v) => (
+        <p key={`${v.a}|${v.b}`} style={{ margin: 0, overflowWrap: "anywhere" }}>
+          Your blind picks between two app versions: <strong>{v.a}</strong> {v.aWins}, <strong>{v.b}</strong> {v.bWins}, about the same {v.ties}.{" "}
+          {v.clear ? "That is more than chance." : "That could still be chance."}
+        </p>
+      ))}
       {groups.map((g) => (
         <section key={g.task} aria-labelledby={`wb-${g.task}`}>
           <h3 id={`wb-${g.task}`} style={{ margin: "var(--s-3) 0 var(--s-1)", fontSize: "var(--fs-body)" }}>
@@ -546,7 +555,13 @@ function CasesPanel({ cases, onError, onChanged }: { readonly cases: readonly Wr
           <textarea rows={6} value={d.checklist} onChange={(e) => set({ checklist: e.target.value })} />
         </label>
         <label className="field">
-          <span>Words or phrases to avoid (separate with commas, checked automatically)</span>
+          <span title="Checked by the app itself, not by a grading model, so the result doesn't vary. The best way to notice small differences.">
+            Facts the answer must contain, one per line (use | between accepted wordings, like 74% | 74 percent)
+          </span>
+          <textarea rows={4} value={d.facts} onChange={(e) => set({ facts: e.target.value })} />
+        </label>
+        <label className="field">
+          <span>Words, phrases or wrong figures to avoid (separate with commas, checked automatically)</span>
           <input value={d.bannedPhrases} onChange={(e) => set({ bannedPhrases: e.target.value })} />
         </label>
         {problem ? (
@@ -586,7 +601,7 @@ function CasesPanel({ cases, onError, onChanged }: { readonly cases: readonly Wr
               {c.title}
             </span>
             <span className="engine__state">
-              {WRITING_TASK_LABELS[c.task]} · {c.checklist.length + c.bannedPhrases.length} checks{c.source === "sample" ? " · sample" : ""}
+              {WRITING_TASK_LABELS[c.task]} · {c.checklist.length + c.facts.length + c.bannedPhrases.length} checks{c.source === "sample" ? " · sample" : ""}
             </span>
             <button type="button" className="btn" onClick={() => setEditing({ id: c.id, draft: draftFromCase(c) })}>
               Edit

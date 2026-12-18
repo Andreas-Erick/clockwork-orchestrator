@@ -21,7 +21,7 @@ export const TASK_SYSTEM: Readonly<Record<WritingTask, string>> = {
  * Starting cases, one per task, so the bench can run on day one. They are samples: realistic but invented, and
  * meant to be replaced by the user's own emails, papers and writing.
  */
-export const SAMPLE_CASES: readonly WritingCaseBody[] = [
+export const SAMPLE_CASES: readonly Omit<WritingCaseBody, "facts">[] = [
   {
     title: "Sample: triage three emails",
     task: "inbox_triage",

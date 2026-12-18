@@ -117,6 +117,8 @@ export interface SendOptions {
   readonly switches?: Partial<ChatSwitches>;
   /** Fixed sampling seed for the reply, for benches. */
   readonly seed?: number;
+  /** false: never offer the connected mailbox, for benches. */
+  readonly mail?: boolean;
 }
 
 export interface ChatService {
@@ -329,7 +331,7 @@ export function createChatService(deps: {
               });
 
             const today = (deps.now ?? (() => new Date()))();
-            const mail = mailAccess(deps.gmail, caps.tools, sensitive);
+            const mail = mailAccess(options.mail === false ? undefined : deps.gmail, caps.tools, sensitive);
             const mailNote = mailDirective(mail, today);
             /** The system text every turn shares. With a document, anything that changes per turn goes after it. */
             const baseSystem = [SYSTEM_PROMPT, dateContext(today), ...(mailNote ? [mailNote] : [])];

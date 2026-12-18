@@ -645,9 +645,12 @@ interface HoroState {
   readonly baseline: { passRate: number; buckets: Record<string, number> } | null;
   readonly candidates: readonly HorologistCandidate[];
   readonly finished: boolean;
+  /** The change that also won on the cases kept aside; only this one can be accepted. */
+  readonly best: HorologistCandidate | null;
+  readonly confirm: { readonly ok: boolean; readonly wins: number; readonly losses: number; readonly cases: number } | "running" | null;
   readonly error: string | null;
 }
-const HORO_IDLE: HoroState = { running: false, model: null, estimateMs: null, baseline: null, candidates: [], finished: false, error: null };
+const HORO_IDLE: HoroState = { running: false, model: null, estimateMs: null, baseline: null, candidates: [], finished: false, best: null, confirm: null, error: null };
 
 function clampInt(text: string, min: number, max: number, fallback: number): number {
   const n = Number.parseInt(text, 10);
@@ -700,7 +703,9 @@ function HorologistSection({
           if (ev.type === "started") setState((s) => ({ ...s, estimateMs: ev.estimateMs }));
           else if (ev.type === "baseline") setState((s) => ({ ...s, baseline: { passRate: ev.passRate, buckets: ev.buckets } }));
           else if (ev.type === "candidate") setState((s) => ({ ...s, candidates: [...s.candidates, ev.candidate] }));
-          else if (ev.type === "done") setState((s) => ({ ...s, finished: true }));
+          else if (ev.type === "confirming") setState((s) => ({ ...s, confirm: "running" }));
+          else if (ev.type === "confirmed") setState((s) => ({ ...s, confirm: { ok: ev.ok, wins: ev.wins, losses: ev.losses, cases: ev.cases } }));
+          else if (ev.type === "done") setState((s) => ({ ...s, finished: true, best: ev.best }));
           else setState((s) => ({ ...s, error: ev.message }));
         },
         ac.signal,
@@ -739,7 +744,7 @@ function HorologistSection({
   };
 
   const allPassed = state.finished && state.baseline?.passRate === 1 && state.candidates.length === 0;
-  const anyReal = state.candidates.some((c) => candidateVerdict(c).acceptable);
+  const isBest = (c: HorologistCandidate) => state.best !== null && c.proposal.instructions === state.best.proposal.instructions;
 
   return (
     <section className="panel-card" aria-labelledby="bench-horo-title">
@@ -862,7 +867,7 @@ function HorologistSection({
                         <pre className="receipt__code">{c.proposal.instructions || "(none)"}</pre>
                       </details>
                     </div>
-                    {v.acceptable ? (
+                    {v.acceptable && isBest(c) ? (
                       <button type="button" className="btn btn--primary" disabled={accepted.has(i)} onClick={() => void accept(i, c)}>
                         {accepted.has(i) ? "Saved" : "Accept"}
                       </button>
@@ -873,7 +878,14 @@ function HorologistSection({
             </ol>
           ) : null}
           {allPassed ? <p className="panel-card__meta">Every case already passes with the current prompt, so there is nothing to improve.</p> : null}
-          {state.finished && !allPassed && !anyReal ? (
+          {state.confirm === "running" ? <p className="panel-card__meta">Checking the best change on cases it hasn't been tried on…</p> : null}
+          {state.confirm !== null && state.confirm !== "running" ? (
+            <p className="panel-card__meta num">
+              On {state.confirm.cases} cases kept aside, the best change was better on {state.confirm.wins} and worse on {state.confirm.losses}:{" "}
+              {state.confirm.ok ? "the gain holds." : "the gain didn't hold, so it was probably luck."}
+            </p>
+          ) : null}
+          {state.finished && !allPassed && state.best === null && state.confirm === null ? (
             <p className="panel-card__meta">No change beat the current prompt by more than chance. Nothing was saved.</p>
           ) : null}
           {acceptError ? (

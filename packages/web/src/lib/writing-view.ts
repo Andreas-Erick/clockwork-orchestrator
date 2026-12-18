@@ -1,4 +1,4 @@
-import { WRITING_TASK_LABELS, type ModelTaskStats, type WritingCase, type WritingCaseBody, type WritingSummary, type WritingTask } from "@co/core";
+import { WRITING_TASK_LABELS, type ModelTaskStats, type WritingCase, type WritingCaseBody, type WritingComparison, type WritingSummary, type WritingTask } from "@co/core";
 
 /** One checklist item per line; blank lines and list bullets are dropped; at most 12. */
 export function parseChecklist(text: string): string[] {
@@ -7,6 +7,25 @@ export function parseChecklist(text: string): string[] {
     .map((l) => l.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, "").trim())
     .filter((l) => l.length >= 3)
     .slice(0, 12);
+}
+
+/** One fact per line; "74% | 74 percent" accepts either wording. At most 20. */
+export function parseFacts(text: string): string[] {
+  return [...new Set(text.split(/\r?\n/).map((l) => l.trim().slice(0, 200)).filter(Boolean))].slice(0, 20);
+}
+
+const points = (x: number): string => `${x > 0 ? "+" : x < 0 ? "−" : ""}${Math.abs(Math.round(x * 100))}`;
+
+/** The result in one plain sentence. "Can't tell" is a real outcome, and it says how big a gain would have shown. */
+export function comparisonVerdict(c: WritingComparison): { label: string; tone: "ok" | "danger" | "muted"; detail: string } {
+  const range = `${c.b} scored ${percent(c.meanB)} against ${percent(c.meanA)} for ${c.a} (${points(c.difference)} points, likely between ${points(c.low)} and ${points(c.high)}).`;
+  if (c.outcome === "better") return { label: `${c.b} is better`, tone: "ok", detail: range };
+  if (c.outcome === "worse") return { label: `${c.b} is worse`, tone: "danger", detail: range };
+  const why =
+    c.detectable === null
+      ? `${c.cases} test${c.cases === 1 ? " is" : "s are"} too few for a verdict: use at least 6.`
+      : `This run could only show a difference of about ${Math.max(1, Math.round(c.detectable * 100))} points or more. Add tests to see smaller ones.`;
+  return { label: "Can't tell them apart", tone: "muted", detail: `${range} ${why}` };
 }
 
 /** Banned phrases, separated by commas or new lines, duplicates removed (case-insensitive). */
@@ -27,21 +46,24 @@ export interface CaseDraft {
   readonly instructions: string;
   readonly material: string;
   readonly checklist: string;
+  /** One fact per line that a good answer must contain. */
+  readonly facts: string;
   readonly bannedPhrases: string;
 }
 
-export const EMPTY_CASE_DRAFT: CaseDraft = { title: "", task: "email_reply", instructions: "", material: "", checklist: "", bannedPhrases: "" };
+export const EMPTY_CASE_DRAFT: CaseDraft = { title: "", task: "email_reply", instructions: "", material: "", checklist: "", facts: "", bannedPhrases: "" };
 
 export function draftFromCase(c: WritingCase): CaseDraft {
-  return { title: c.title, task: c.task, instructions: c.instructions, material: c.material, checklist: c.checklist.join("\n"), bannedPhrases: c.bannedPhrases.join(", ") };
+  return { title: c.title, task: c.task, instructions: c.instructions, material: c.material, checklist: c.checklist.join("\n"), facts: c.facts.join("\n"), bannedPhrases: c.bannedPhrases.join(", ") };
 }
 
 /** The request body, or the first thing missing in plain words. */
 export function caseBodyFromDraft(d: CaseDraft): { body: WritingCaseBody } | { problem: string } {
   const checklist = parseChecklist(d.checklist);
+  const facts = parseFacts(d.facts);
   if (!d.title.trim()) return { problem: "Give the case a title." };
   if (!d.instructions.trim()) return { problem: "Write what the model should do." };
-  if (checklist.length === 0) return { problem: "Add at least one checklist item: something a good answer does." };
+  if (checklist.length + facts.length === 0) return { problem: "Add at least one checklist item or fact: something a good answer does or says." };
   // The server's limits (core WritingCaseBody), said here so the problem shows beside Save instead of after a request.
   if (d.title.trim().length > 200) return { problem: "Keep the title under 200 characters." };
   if (d.instructions.trim().length > 4_000) return { problem: "Keep what the model should do under 4,000 characters." };
@@ -50,7 +72,7 @@ export function caseBodyFromDraft(d: CaseDraft): { body: WritingCaseBody } | { p
   if (longItem >= 0) return { problem: `Checklist item ${longItem + 1} is longer than 300 characters. Split it into shorter checks.` };
   const bannedPhrases = parsePhrases(d.bannedPhrases);
   if (bannedPhrases.some((p) => p.length > 80)) return { problem: "A phrase to avoid is longer than 80 characters. Shorten it." };
-  return { body: { title: d.title.trim(), task: d.task, instructions: d.instructions.trim(), material: d.material, checklist, bannedPhrases } };
+  return { body: { title: d.title.trim(), task: d.task, instructions: d.instructions.trim(), material: d.material, checklist, facts, bannedPhrases } };
 }
 
 export const percent = (x: number | null): string => (x === null ? "–" : `${Math.round(x * 100)}%`);

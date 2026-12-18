@@ -30,11 +30,16 @@ export const WritingCaseBody = z.strictObject({
   /** The material to work from: an email, a paper excerpt, sources, a draft. */
   material: z.string().max(60_000).default(""),
   /** Yes/no questions a good answer satisfies; each is judged on its own. */
-  checklist: z.array(Criterion).min(1).max(12),
+  checklist: z.array(Criterion).max(12),
+  /**
+   * Facts a good answer must contain, checked by code: no grading model, so no grading noise. "74% | 74 percent"
+   * accepts either wording. Together with the phrases to avoid, these are the checks that show small differences.
+   */
+  facts: z.array(z.string().trim().min(1).max(200)).max(20).default([]),
   /** Phrases that must not appear (checked by code, case-insensitive). */
   bannedPhrases: z.array(z.string().trim().min(2).max(80)).max(30).default([]),
 });
-export type WritingCaseBody = z.infer<typeof WritingCaseBody>;
+export type WritingCaseBody = z.output<typeof WritingCaseBody>;
 
 export const WritingCase = WritingCaseBody.extend({
   id: z.string().uuid(),
@@ -75,6 +80,8 @@ export const WritingAnswer = z.strictObject({
   error: z.string().nullable(),
   /** The answer is fine but the judge couldn't grade it, so it has no score. */
   judgeError: z.string().nullable(),
+  /** The version of the app that produced it in a comparison; empty for a plain model run. */
+  version: z.string().default(""),
   createdAt: z.string(),
 });
 export type WritingAnswer = z.infer<typeof WritingAnswer>;
@@ -94,6 +101,52 @@ export const WritingStreamEvent = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("error"), code: z.string(), message: z.string() }),
 ]);
 export type WritingStreamEvent = z.infer<typeof WritingStreamEvent>;
+
+/** One side of a comparison: a model, answering through the app's own chat with some parts switched off. */
+export const BenchVersion = z.strictObject({
+  label: z.string().trim().min(1).max(60),
+  candidate: ModelPick,
+  switches: z.strictObject({ directives: z.boolean(), claimCheck: z.boolean(), queryRewrite: z.boolean(), wholeDocument: z.boolean() }),
+});
+export type BenchVersion = z.infer<typeof BenchVersion>;
+
+export const CompareWritingBody = z.strictObject({
+  a: BenchVersion,
+  b: BenchVersion,
+  judge: ModelPick.optional(),
+  caseIds: z.array(z.string().uuid()).min(1).max(100).optional(),
+  /** Answers per case and version. Answers to one question vary a lot, so repeats buy precision. */
+  repeats: z.number().int().min(1).max(5).default(3),
+  seed: z.number().int().min(0).max(1_000_000).default(1),
+});
+export type CompareWritingBody = z.input<typeof CompareWritingBody>;
+
+export const WritingComparison = z.strictObject({
+  a: z.string(),
+  b: z.string(),
+  repeats: z.number().int().positive(),
+  cases: z.number().int().nonnegative(),
+  meanA: z.number(),
+  meanB: z.number(),
+  /** B minus A, with a 95% interval from resampling cases. */
+  difference: z.number(),
+  low: z.number(),
+  high: z.number(),
+  outcome: z.enum(["better", "worse", "unclear"]),
+  detectable: z.number().nullable(),
+  /** Checks that every answer of both versions passed, or every one failed: they can't show a difference. */
+  uninformative: z.array(z.strictObject({ caseTitle: z.string(), criterion: z.string(), met: z.boolean() })),
+  checks: z.number().int().nonnegative(),
+});
+export type WritingComparison = z.infer<typeof WritingComparison>;
+
+export const CompareStreamEvent = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("started"), total: z.number().int(), judgeModel: z.string().nullable(), selfJudged: z.boolean() }),
+  z.strictObject({ type: z.literal("answer"), index: z.number().int(), answer: WritingAnswer }),
+  z.strictObject({ type: z.literal("done"), comparison: WritingComparison }),
+  z.strictObject({ type: z.literal("error"), code: z.string(), message: z.string() }),
+]);
+export type CompareStreamEvent = z.infer<typeof CompareStreamEvent>;
 
 /** A blind pair: two models' latest answers to one case, models hidden until the user chooses. */
 export const BlindPair = z.strictObject({
@@ -140,5 +193,9 @@ export const WritingSummary = z.strictObject({
   /** How often the judge's scores agreed with the user's choices, over comparisons where they can disagree. */
   judgeAgreement: z.strictObject({ agreed: z.number().int().nonnegative(), compared: z.number().int().nonnegative() }),
   comparisons: z.number().int().nonnegative(),
+  /** The user's blind choices between two versions of the app, over all tasks. */
+  versionChoices: z.array(
+    z.strictObject({ a: z.string(), b: z.string(), aWins: z.number().int(), bWins: z.number().int(), ties: z.number().int(), /** Two-sided sign test below 5%. */ clear: z.boolean() }),
+  ),
 });
 export type WritingSummary = z.infer<typeof WritingSummary>;

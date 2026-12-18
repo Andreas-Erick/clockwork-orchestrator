@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { NextPairReply, PreferenceReveal, ProviderStatus, WritingCase, WritingStreamEvent, WritingSummary } from "@co/core";
-import { bannedPhraseVerdicts, judgePrompt, judgeVerdicts, pickJudge, scoreOf, userPrompt } from "../src/writing-bench.ts";
+import type { CompareStreamEvent, Conversation, NextPairReply, PreferenceReveal, ProviderStatus, WritingCase, WritingStreamEvent, WritingSummary } from "@co/core";
+import { factVerdicts, uninformativeChecks, bannedPhraseVerdicts, judgePrompt, judgeVerdicts, pickJudge, scoreOf, userPrompt } from "../src/writing-bench.ts";
 import { bootApp, fakeOllama, getJson, ndjson, postJson, readSse } from "./harness.ts";
 
 const scan = (models: { id: string; sizeBytes: number; isEmbeddingOnly?: boolean }[]): ProviderStatus[] =>
@@ -143,5 +143,68 @@ describe("writing bench over the API", () => {
     expect((await postJson(app, "/api/writing/cases", body)).status).toBe(201);
     expect((await fetch(`${app.url}/api/writing/cases/${id}`, { method: "DELETE" })).status).toBe(204);
     expect((await getJson<{ cases: WritingCase[] }>(app, "/api/writing/cases")).cases).toHaveLength(6);
+  });
+});
+
+describe("facts checked by code", () => {
+  it("accepts either wording and never a piece of a longer number or word", () => {
+    const met = (answer: string, fact: string) => factVerdicts(answer, [fact])[0]!.met;
+    expect(met("Recall reached 74 percent.", "74% | 74 percent")).toBe(true);
+    expect(met("Recall reached 174%.", "74%")).toBe(false);
+    expect(met("It took 7.41 s.", "41")).toBe(false);
+    expect(met("It took 41.5 s.", "41")).toBe(false);
+    expect(met("It was 41.", "41")).toBe(true);
+    expect(met("Deadline: 20   March", "20 march")).toBe(true);
+    expect(met("The category", "cat")).toBe(false);
+  });
+
+  it("lists checks that can't tell versions apart", () => {
+    const v = (criterion: string, ok: boolean) => ({ criterion, met: ok, reason: "", by: "rule" as const });
+    const out = uninformativeChecks([
+      { caseTitle: "T", verdicts: [v("easy", true), v("hard", false), v("useful", true)] },
+      { caseTitle: "T", verdicts: [v("easy", true), v("hard", false), v("useful", false)] },
+    ]);
+    expect(out).toEqual({ checks: 3, uninformative: [{ caseTitle: "T", criterion: "easy", met: true }, { caseTitle: "T", criterion: "hard", met: false }] });
+  });
+});
+
+describe("comparing two versions of the app", () => {
+  it("runs both through the app's own chat, pairs them by seed, and leaves no conversation behind", async () => {
+    const seen: { seed: number | undefined; guided: boolean; tools: boolean }[] = [];
+    const { app } = await bootApp({
+      ollama: fakeOllama({
+        models: [{ name: "m", size: 1e9 }],
+        chat: (_req, raw, res) => {
+          const body = JSON.parse(raw) as { options?: { seed?: number }; tools?: unknown; messages: { content: string }[] };
+          const guided = body.messages.some((m) => m.content.includes("Writing an email:"));
+          seen.push({ seed: body.options?.seed, guided, tools: body.tools !== undefined });
+          res.end(ndjson([{ message: { content: guided ? "Yes, Friday at 15:00 works." : "Yes, that works." } }, { done: true, eval_count: 5 }]));
+        },
+      }),
+    });
+    for (const c of (await getJson<{ cases: WritingCase[] }>(app, "/api/writing/cases")).cases) await fetch(`${app.url}/api/writing/cases/${c.id}`, { method: "DELETE" });
+    for (let i = 0; i < 6; i++) {
+      const body = { title: `Mail ${i}`, task: "email_reply", instructions: `Write a reply to this email, number ${i}`, material: "", checklist: [], facts: ["15:00", "Yes"] };
+      expect((await postJson(app, "/api/writing/cases", body)).status).toBe(201);
+    }
+    const version = (label: string, directives: boolean) => ({ label, candidate: { provider: "ollama", model: "m" }, switches: { directives, claimCheck: true, queryRewrite: true, wholeDocument: true } });
+    const events = await readSse<CompareStreamEvent>(await postJson(app, "/api/writing/compare", { a: version("Without", false), b: version("With", true), repeats: 2, seed: 5 }));
+    expect(events[0]).toEqual({ type: "started", total: 24, judgeModel: null, selfJudged: true });
+    expect(events.filter((e) => e.type === "answer")).toHaveLength(24);
+    expect(events.at(-1)).toMatchObject({ type: "done", comparison: { a: "Without", b: "With", cases: 6, meanA: 0.5, meanB: 1, outcome: "better", checks: 12 } });
+    const done = events.at(-1);
+    expect(done?.type === "done" && done.comparison.uninformative.every((u) => u.criterion === "States: Yes")).toBe(true);
+    expect(seen.map((s) => s.guided)).toEqual([...Array<boolean>(12).fill(false), ...Array<boolean>(12).fill(true)]);
+    expect(new Set(seen.map((s) => s.seed))).toEqual(new Set([5, 6]));
+    expect((await getJson<{ conversations: Conversation[] }>(app, "/api/conversations")).conversations).toEqual([]);
+
+    // The same model may now be compared blind, because the versions differ; the names show only after the choice.
+    const { pair } = await getJson<NextPairReply>(app, "/api/writing/pair");
+    expect(JSON.stringify(pair)).not.toMatch(/Without|With"/);
+    const reveal = (await (await postJson(app, "/api/writing/preferences", { aAnswerId: pair!.a.answerId, bAnswerId: pair!.b.answerId, choice: pair!.a.text.includes("15:00") ? "a" : "b" })).json()) as PreferenceReveal;
+    expect([reveal.a.model, reveal.b.model].sort()).toEqual(["With (m)", "Without (m)"]);
+    const summary = await getJson<WritingSummary>(app, "/api/writing/summary");
+    expect(summary.versionChoices).toEqual([{ a: "With", b: "Without", aWins: 1, bWins: 0, ties: 0, clear: false }]);
+    expect(summary.stats).toEqual([]); // a comparison of versions isn't a measure of the model alone
   });
 });

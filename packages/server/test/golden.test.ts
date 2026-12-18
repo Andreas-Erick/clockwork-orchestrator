@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { seededRandom, signTestP } from "@co/core";
 import type { GoldenCase, GoldenCaseResult, GoldenRun, GoldenStreamEvent, HorologistStreamEvent } from "@co/core";
 import { certify, diffRuns, gradeAnswer } from "../src/golden.ts";
-import { compareCandidate, signTestP } from "../src/horologist.ts";
+import { casesNeeded, compareCandidate, splitCases, thresholdFor } from "../src/horologist.ts";
 import { summarizeCalibration } from "../src/regulator.ts";
 import { bootApp, fakeOllama, getJson, ndjson, postJson, readSse, type FakeRoute } from "./harness.ts";
 
@@ -92,8 +93,21 @@ describe("Horologist", () => {
         seen,
       ),
     });
-    const events = await readSse<HorologistStreamEvent>(await postJson(app, "/api/horologist/run", { ...RUN, role: "report", budget: 1, repeats: 4 }));
-    expect(events.find((e) => e.type === "baseline")).toMatchObject({ passRate: 0, buckets: { schema_invalid: 4 } });
+    const tune = async () => readSse<HorologistStreamEvent>(await postJson(app, "/api/horologist/run", { ...RUN, role: "report", budget: 1, repeats: 2 }));
+    // One case, however often repeated, can't show a gain: say so instead of calling repeats evidence.
+    const tooFew = await tune();
+    expect(tooFew.at(-1)).toMatchObject({ type: "error", message: expect.stringContaining("needs at least 8 cases") });
+    expect(tooFew.some((e) => e.type === "candidate")).toBe(false);
+
+    const { cases } = await getJson<{ cases: GoldenCase[] }>(app, "/api/golden/cases");
+    const report = cases.find((c) => c.role === "report")!;
+    for (let i = 0; i < 7; i++) {
+      const { id: _id, source: _source, createdAt: _createdAt, ...copy } = report;
+      expect((await postJson(app, "/api/golden/cases", { ...copy, title: `Report ${i}` })).status).toBe(201);
+    }
+    const events = await tune();
+    expect(events.find((e) => e.type === "baseline")).toMatchObject({ passRate: 0, buckets: { schema_invalid: 8 } }); // 4 cases × 2
+    expect(events.find((e) => e.type === "confirmed")).toEqual({ type: "confirmed", ok: true, wins: 4, losses: 0, cases: 4 });
     const done = events.find((e) => e.type === "done");
     expect(done?.type === "done" && done.best).toMatchObject({ wins: 4, losses: 0, significant: true, candidatePassRate: 1 });
 
@@ -103,7 +117,7 @@ describe("Horologist", () => {
     const after = await readSse<GoldenStreamEvent>(await postJson(app, "/api/golden/run", RUN));
     const finished = after.find((e) => e.type === "done");
     expect(finished?.type === "done" && finished.run.profile).toBe("qwen3/thinking@1+u1");
-    expect(finished?.type === "done" && finished.run.passed).toBe(3);
+    expect(finished?.type === "done" && finished.run.passed).toBe(10);
   });
 
   it("reports nothing to fix when the baseline already passes", async () => {
@@ -193,14 +207,49 @@ describe("certificates, diffs, calibration and the sign test", () => {
     expect(summarizeCalibration("ollama", "m", flat).escalationThreshold).toBeNull();
   });
 
-  it("signTestP matches the binomial tail and compareCandidate pairs by index", () => {
+  it("signTestP matches the binomial tail and compareCandidate pairs by case", () => {
     expect(signTestP(0, 0)).toBe(1);
     expect(signTestP(3, 0)).toBe(0.125);
     expect(signTestP(4, 0)).toBe(0.0625);
     expect(signTestP(4, 1)).toBeCloseTo(6 / 32, 10);
-    const r = (passed: boolean): GoldenCaseResult => ({ caseId: "x", passed, failures: [], category: passed ? "pass" : "assertion_failed", answerPreview: "", confidence: null, tokens: 0, durationMs: 0 });
+    const r = (caseId: string, passed: boolean): GoldenCaseResult => ({ caseId, passed, failures: [], category: passed ? "pass" : "assertion_failed", answerPreview: "", confidence: null, tokens: 0, durationMs: 0 });
     const proposal = { role: "report" as const, instructions: "x", rationale: "y" };
-    const c = compareCandidate([r(false), r(true), r(false)], [r(true), r(false), r(true)], proposal);
+    const c = compareCandidate([r("a", false), r("b", true), r("c", false)], [r("a", true), r("b", false), r("c", true)], proposal);
     expect(c).toMatchObject({ wins: 2, losses: 1, significant: false });
+  });
+});
+
+describe("the optimiser doesn't accept luck", () => {
+  const result = (caseId: string, passed: boolean): GoldenCaseResult => ({ caseId, passed, failures: [], category: passed ? "pass" : "assertion_failed", answerPreview: "", confidence: null, tokens: 1, durationMs: 1 });
+  const proposal = { role: "report" as const, instructions: "x", rationale: "y" };
+
+  it("counts a case once, however many repeats it has", () => {
+    const base = [result("a", false), result("b", true), result("a", false), result("b", true), result("a", false), result("b", false)];
+    const next = [result("a", true), result("b", true), result("a", true), result("b", false), result("a", true), result("b", false)];
+    expect(compareCandidate(base, next, proposal)).toMatchObject({ wins: 1, losses: 1, significant: false });
+  });
+
+  it("splits the threshold between tries and keeps the confirming cases apart", () => {
+    expect(thresholdFor(4)).toBe(0.025);
+    expect([casesNeeded(1), casesNeeded(6), casesNeeded(12)]).toEqual([8, 10, 11]);
+    const all = Array.from({ length: 12 }, (_, i) => i);
+    const { choose, confirm } = splitCases(all);
+    expect(confirm).toHaveLength(4);
+    expect([...choose, ...confirm].sort((x, y) => x - y)).toEqual(all);
+  });
+
+  it("rarely accepts one of 12 changes that do nothing (it used to in about 3 runs of 10)", () => {
+    const random = seededRandom(7);
+    const RUNS = 400;
+    let accepted = 0;
+    for (let run = 0; run < RUNS; run++) {
+      const cases = Array.from({ length: 15 }, (_, i) => ({ id: String(i), p: random() }));
+      const { choose, confirm } = splitCases(cases);
+      const answer = (cs: typeof cases) => [0, 1, 2].flatMap(() => cs.map((c) => result(c.id, random() < c.p)));
+      const base = answer(choose);
+      const winner = Array.from({ length: 12 }, () => compareCandidate(base, answer(choose), proposal, thresholdFor(12))).find((c) => c.significant);
+      if (winner && compareCandidate(answer(confirm), answer(confirm), proposal).significant) accepted++;
+    }
+    expect(accepted / RUNS).toBeLessThan(0.02);
   });
 });

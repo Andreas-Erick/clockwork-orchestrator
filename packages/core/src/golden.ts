@@ -150,7 +150,7 @@ export const HorologistCandidate = z.strictObject({
   /** Pass rate of the baseline and of this candidate over the same cases and repeats. */
   baselinePassRate: z.number().min(0).max(1),
   candidatePassRate: z.number().min(0).max(1),
-  /** Paired wins/losses per case-repeat; the gain counts only when it clears the sign test. */
+  /** Cases it passed more, or less, often than the baseline. The gain counts only when it clears the sign test. */
   wins: z.number().int().nonnegative(),
   losses: z.number().int().nonnegative(),
   significant: z.boolean(),
@@ -171,6 +171,9 @@ export const HorologistStreamEvent = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("started"), cases: z.number().int().nonnegative(), budget: z.number().int().positive(), estimateMs: z.number().nonnegative() }),
   z.strictObject({ type: z.literal("baseline"), passRate: z.number().min(0).max(1), buckets: z.record(z.string(), z.number().int()) }),
   z.strictObject({ type: z.literal("candidate"), index: z.number().int().nonnegative(), candidate: HorologistCandidate }),
+  /** The winner is run once more against the original, on cases that weren't used to pick it. */
+  z.strictObject({ type: z.literal("confirming"), cases: z.number().int().positive() }),
+  z.strictObject({ type: z.literal("confirmed"), ok: z.boolean(), wins: z.number().int().nonnegative(), losses: z.number().int().nonnegative(), cases: z.number().int().positive() }),
   z.strictObject({ type: z.literal("done"), best: HorologistCandidate.nullable() }),
   z.strictObject({ type: z.literal("error"), code: z.string(), message: z.string() }),
 ]);

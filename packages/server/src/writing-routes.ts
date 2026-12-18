@@ -1,4 +1,4 @@
-import { AppError, PreferenceBody, RunWritingBody, WritingCaseBody, type WritingStreamEvent } from "@co/core";
+import { AppError, CompareWritingBody, PreferenceBody, RunWritingBody, WritingCaseBody, type CompareStreamEvent, type WritingStreamEvent } from "@co/core";
 import { openSse, readJsonBody, sendJson, SECURITY_HEADERS, type Route } from "./http.ts";
 import type { WritingBenchService } from "./writing-bench.ts";
 
@@ -38,6 +38,25 @@ export function buildWritingRoutes(bench: WritingBenchService): Route[] {
           if (!signal.aborted) {
             const appErr = err instanceof AppError ? err : new AppError("internal", "The writing run failed.", { cause: err });
             log.error("writing_run_failed", { err, code: appErr.code });
+            sse.send({ type: "error", code: appErr.code, message: appErr.message });
+          }
+        } finally {
+          sse.end();
+        }
+      },
+    },
+    {
+      method: "POST",
+      pattern: /^\/api\/writing\/compare$/,
+      handler: async ({ req, res, signal, log }) => {
+        const body = await readJsonBody(req, CompareWritingBody);
+        const sse = openSse<CompareStreamEvent>(res);
+        try {
+          await bench.compare(body, sse.send, signal);
+        } catch (err) {
+          if (!signal.aborted) {
+            const appErr = err instanceof AppError ? err : new AppError("internal", "The comparison failed.", { cause: err });
+            log.error("writing_compare_failed", { err, code: appErr.code });
             sse.send({ type: "error", code: appErr.code, message: appErr.message });
           }
         } finally {

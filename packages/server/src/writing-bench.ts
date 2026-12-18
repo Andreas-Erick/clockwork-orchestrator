@@ -3,12 +3,18 @@ import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import {
   AppError,
+  CompareWritingBody,
   WritingAnswer,
   WritingCase,
   WritingCaseBody,
   isAbortError,
   isChatModel,
+  pairedDifference,
+  signTestTwoSided,
+  type BenchVersion,
   type BlindPair,
+  type CompareStreamEvent,
+  type ConversationId,
   type CriterionVerdict,
   type ModelPick,
   type ModelTaskStats,
@@ -17,13 +23,16 @@ import {
   type ProviderId,
   type ProviderStatus,
   type RunWritingBody,
+  type WritingComparison,
   type WritingStreamEvent,
   type WritingSummary,
 } from "@co/core";
+import type { ChatService } from "./chat.ts";
 import { extractJson } from "./delegation.ts";
 import type { EnginesService } from "./engines.ts";
 import type { Logger } from "./log.ts";
 import type { EngineScheduler } from "./scheduler.ts";
+import type { Store } from "./store.ts";
 import { SAMPLE_CASES, TASK_SYSTEM } from "./writing-samples.ts";
 
 /**
@@ -71,6 +80,45 @@ export function bannedPhraseVerdicts(answer: string, phrases: readonly string[])
     const found = hay.includes(p.toLowerCase());
     return { criterion: `Doesn't use "${p}"`, met: !found, reason: found ? `Uses "${p}".` : "Not used.", by: "rule" as const };
   });
+}
+
+/** Facts an answer must contain, by code. "74% | 74 percent" accepts either wording. */
+export function factVerdicts(answer: string, facts: readonly string[]): CriterionVerdict[] {
+  const plain = (s: string) => s.toLowerCase().replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, " ").trim();
+  const hay = plain(answer);
+  return facts.map((fact) => {
+    const found = fact.split("|").map(plain).filter(Boolean).find((f) => containsWhole(hay, f));
+    return { criterion: `States: ${fact}`, met: found !== undefined, reason: found !== undefined ? "Found." : "Not found.", by: "rule" as const };
+  });
+}
+
+/** "7%" isn't in "17%", and "41" isn't in "410": a match may not continue a longer word or number. */
+function containsWhole(hay: string, needle: string): boolean {
+  const word = /[\p{L}\p{N}]/u;
+  for (let at = hay.indexOf(needle); at >= 0; at = hay.indexOf(needle, at + 1)) {
+    const before = hay[at - 1] ?? " ";
+    const after = hay[at + needle.length] ?? " ";
+    const decimal = /\d/.test(needle[0]!) && /[.,]/.test(before) && /\d/.test(hay[at - 2] ?? "");
+    const continues = /\d/.test(needle.at(-1)!) && /[.,]/.test(after) && /\d/.test(hay[at + needle.length + 1] ?? "");
+    if (!(word.test(before) && word.test(needle[0]!)) && !(word.test(after) && word.test(needle.at(-1)!)) && !decimal && !continues) return true;
+  }
+  return false;
+}
+
+/** Checks no answer disagreed on: every answer of both versions passed, or every one failed. */
+export function uninformativeChecks(answers: readonly { caseTitle: string; verdicts: readonly CriterionVerdict[] }[]): { uninformative: WritingComparison["uninformative"]; checks: number } {
+  const seen = new Map<string, { caseTitle: string; criterion: string; met: number; total: number }>();
+  for (const a of answers) {
+    for (const v of a.verdicts) {
+      const key = `${a.caseTitle}\n${v.criterion}`;
+      const s = seen.get(key) ?? { caseTitle: a.caseTitle, criterion: v.criterion, met: 0, total: 0 };
+      s.met += v.met ? 1 : 0;
+      s.total++;
+      seen.set(key, s);
+    }
+  }
+  const all = [...seen.values()];
+  return { checks: all.length, uninformative: all.filter((s) => s.met === 0 || s.met === s.total).map((s) => ({ caseTitle: s.caseTitle, criterion: s.criterion, met: s.met > 0 })) };
 }
 
 /** Maps the judge's numbered verdicts back onto the checklist; an item the judge skipped counts as not met. */
@@ -123,6 +171,8 @@ export interface WritingBenchService {
   updateCase(id: string, body: WritingCaseBody): WritingCase;
   deleteCase(id: string): boolean;
   run(body: RunWritingBody, emit: (e: WritingStreamEvent) => void, signal: AbortSignal): Promise<void>;
+  /** Two versions of the app on the same cases, through the app's own chat, with repeats (ADR-0024). */
+  compare(body: z.output<typeof CompareWritingBody>, emit: (e: CompareStreamEvent) => void, signal: AbortSignal): Promise<void>;
   nextPair(): { pair: BlindPair | null; reason: string | null };
   recordPreference(body: PreferenceBody): PreferenceReveal;
   summary(): WritingSummary;
@@ -143,6 +193,7 @@ const AnswerRow = z.object({
   self_judged: z.number(),
   error: z.string().nullable(),
   judge_error: z.string().nullable(),
+  version: z.string(),
   created_at: z.string(),
 });
 
@@ -164,6 +215,7 @@ function rowToAnswer(raw: unknown): WritingAnswer | null {
       selfJudged: r.data.self_judged === 1,
       error: r.data.error,
       judgeError: r.data.judge_error,
+      version: r.data.version,
       createdAt: r.data.created_at,
     });
     return parsed.success ? parsed.data : null;
@@ -172,7 +224,15 @@ function rowToAnswer(raw: unknown): WritingAnswer | null {
   }
 }
 
-export function createWritingBench(deps: { db: DatabaseSync; engines: EnginesService; scheduler: EngineScheduler; log: Logger; now?: () => Date; random?: (n: number) => number }): WritingBenchService {
+export function createWritingBench(deps: {
+  db: DatabaseSync;
+  engines: EnginesService;
+  scheduler: EngineScheduler;
+  log: Logger;
+  /** For comparisons that go through the app's own chat. */
+  chat: ChatService;
+  store: Store;
+  now?: () => Date; random?: (n: number) => number }): WritingBenchService {
   const { db, engines, scheduler, log } = deps;
   const now = deps.now ?? (() => new Date());
   const random = deps.random ?? ((n: number) => randomInt(n));
@@ -184,19 +244,19 @@ export function createWritingBench(deps: { db: DatabaseSync; engines: EnginesSer
     deleteCase: db.prepare("DELETE FROM writing_cases WHERE id = ?"),
     countAll: db.prepare("SELECT (SELECT COUNT(*) FROM writing_cases) + (SELECT COUNT(*) FROM writing_answers) AS n"),
     insertAnswer: db.prepare(
-      "INSERT INTO writing_answers (id, run_id, case_id, provider, model, answer, duration_ms, verdicts_json, score, judge_model, self_judged, error, judge_error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO writing_answers (id, run_id, case_id, provider, model, answer, duration_ms, verdicts_json, score, judge_model, self_judged, error, judge_error, created_at, version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     ),
     getAnswer: db.prepare("SELECT * FROM writing_answers WHERE id = ?"),
     // The latest successful answer of each model to each case: what comparisons and the summary use.
     latestAnswers: db.prepare(
       `SELECT a.* FROM writing_answers a
        WHERE a.error IS NULL AND a.id = (
-         SELECT b.id FROM writing_answers b WHERE b.case_id = a.case_id AND b.provider = a.provider AND b.model = a.model AND b.error IS NULL
+         SELECT b.id FROM writing_answers b WHERE b.case_id = a.case_id AND b.provider = a.provider AND b.model = a.model AND b.version = a.version AND b.error IS NULL
          ORDER BY b.created_at DESC, b.id DESC LIMIT 1)`,
     ),
     insertPreference: db.prepare("INSERT INTO writing_preferences (id, case_id, a_answer_id, b_answer_id, choice, created_at) VALUES (?, ?, ?, ?, ?, ?)"),
     preferences: db.prepare(
-      `SELECT p.choice, p.case_id, a.provider AS a_provider, a.model AS a_model, a.score AS a_score, b.provider AS b_provider, b.model AS b_model, b.score AS b_score
+      `SELECT p.choice, p.case_id, a.provider AS a_provider, a.model AS a_model, a.version AS a_version, a.score AS a_score, b.provider AS b_provider, b.model AS b_model, b.version AS b_version, b.score AS b_score
        FROM writing_preferences p JOIN writing_answers a ON a.id = p.a_answer_id JOIN writing_answers b ON b.id = p.b_answer_id`,
     ),
     pairCounts: db.prepare(
@@ -215,15 +275,21 @@ export function createWritingBench(deps: { db: DatabaseSync; engines: EnginesSer
     }
   }
 
-  function insertCase(body: WritingCaseBody, source: WritingCase["source"]): WritingCase {
+  function parseCase(body: WritingCaseBody): WritingCaseBody {
     const parsed = WritingCaseBody.parse(body);
+    if (parsed.checklist.length + parsed.facts.length === 0) throw new AppError("validation_failed", "Add at least one thing to check: a checklist item, or a fact the answer must contain.");
+    return parsed;
+  }
+
+  function insertCase(body: WritingCaseBody, source: WritingCase["source"]): WritingCase {
+    const parsed = parseCase(body);
     const c = WritingCase.parse({ ...parsed, id: randomUUID(), source, createdAt: now().toISOString() });
     stmt.insertCase.run(c.id, c.title, c.task, JSON.stringify(parsed), c.source, c.createdAt);
     return c;
   }
 
   // A fresh install gets the sample cases, once; deleting them later is respected.
-  if (Number((stmt.countAll.get() as { n: number }).n) === 0) for (const s of SAMPLE_CASES) insertCase(s, "sample");
+  if (Number((stmt.countAll.get() as { n: number }).n) === 0) for (const s of SAMPLE_CASES) insertCase({ ...s, facts: [] }, "sample");
 
   const listCases = () => (stmt.listCases.all() as unknown[]).map(rowToCase).filter((c): c is WritingCase => c !== null);
   const getCase = (id: string) => rowToCase(stmt.getCase.get(id));
@@ -261,6 +327,114 @@ export function createWritingBench(deps: { db: DatabaseSync; engines: EnginesSer
     );
   }
 
+  /** One case through the app's own chat, in a conversation that is deleted afterwards. */
+  async function completeInApp(v: BenchVersion, c: WritingCase, seed: number, signal: AbortSignal): Promise<string> {
+    const conversation = deps.store.createConversation("Writing test (removed when it finishes)");
+    const id: ConversationId = conversation.id;
+    try {
+      let answer: string | null = null;
+      let failure = "The app gave no answer.";
+      await deps.chat.send(
+        id,
+        {
+          content: c.instructions,
+          provider: v.candidate.provider,
+          model: v.candidate.model,
+          ...(c.material.trim() ? { attachment: { name: "material.txt", content: c.material } } : {}),
+          ...(c.task === "academic" ? { writingMode: "academic_ieee" as const } : {}),
+        },
+        (ev) => {
+          if (ev.type === "done" && ev.message.status === "complete") answer = ev.message.content;
+          else if (ev.type === "error") failure = ev.message;
+        },
+        signal,
+        // Never with the mailbox: a test about an email must not read the user's real ones.
+        { switches: v.switches, seed, mail: false },
+      );
+      if (signal.aborted) throw new AppError("aborted", "Stopped.");
+      if (answer === null) throw new AppError("engine_error", failure);
+      return answer;
+    } finally {
+      deps.store.deleteConversation(id);
+    }
+  }
+
+  interface RecordInput {
+    readonly runId: string;
+    readonly c: WritingCase;
+    readonly candidate: ModelPick;
+    readonly version: string;
+    readonly judge: { judge: ModelPick; selfJudged: boolean };
+    readonly answer: () => Promise<string>;
+  }
+
+  /** Gets one answer, grades it, stores it and returns it. A failed answer or judge is recorded, not thrown. */
+  async function answerAndGrade(input: RecordInput, signal: AbortSignal): Promise<WritingAnswer> {
+    const { c, candidate } = input;
+    const started = performance.now();
+    let answer = "";
+    let verdicts: CriterionVerdict[] = [];
+    let error: string | null = null;
+    let judgeError: string | null = null;
+    try {
+      answer = (await input.answer()).trim();
+      if (!answer) throw new AppError("engine_error", "The model returned an empty answer.");
+    } catch (err) {
+      if (signal.aborted || isAbortError(err)) throw err;
+      error = err instanceof Error ? err.message : String(err);
+    }
+    const durationMs = Math.round(performance.now() - started);
+    if (!error) {
+      verdicts = [...factVerdicts(answer, c.facts), ...bannedPhraseVerdicts(answer, c.bannedPhrases)];
+      if (c.checklist.length > 0) {
+        try {
+          verdicts = [...(await judge(c, answer, input.judge.judge, signal)), ...verdicts];
+        } catch (err) {
+          if (signal.aborted || isAbortError(err)) throw err;
+          judgeError = err instanceof Error ? err.message : String(err);
+          log.warn("writing_judge_failed", { caseId: c.id, reason: err instanceof AppError ? err.code : "unknown" });
+        }
+      }
+    }
+    const record = WritingAnswer.parse({
+      id: randomUUID(),
+      runId: input.runId,
+      caseId: c.id,
+      provider: candidate.provider,
+      model: candidate.model,
+      answer,
+      durationMs,
+      verdicts,
+      // Without the judge's verdicts the score would rest on the code checks alone, so it stays unscored.
+      score: error || judgeError ? null : scoreOf(verdicts),
+      judgeModel: error || c.checklist.length === 0 ? null : input.judge.judge.model,
+      selfJudged: input.judge.selfJudged,
+      error,
+      // A judge failure keeps the answer usable for blind comparisons; only a failed answer is excluded.
+      judgeError,
+      version: input.version,
+      createdAt: now().toISOString(),
+    });
+    stmt.insertAnswer.run(
+      record.id,
+      record.runId,
+      record.caseId,
+      record.provider,
+      record.model,
+      record.answer,
+      record.durationMs,
+      JSON.stringify(record.verdicts),
+      record.score,
+      record.judgeModel,
+      record.selfJudged ? 1 : 0,
+      record.error,
+      record.judgeError,
+      record.createdAt,
+      record.version,
+    );
+    return record;
+  }
+
   async function judge(c: WritingCase, answer: string, ref: ModelPick, signal: AbortSignal): Promise<CriterionVerdict[]> {
     const raw = await complete(ref, { system: JUDGE_SYSTEM, user: judgePrompt(c, answer), json: true }, signal);
     let parsed: z.infer<typeof JudgeReply>;
@@ -282,7 +456,7 @@ export function createWritingBench(deps: { db: DatabaseSync; engines: EnginesSer
     updateCase(id, body) {
       const existing = getCase(id);
       if (!existing) throw new AppError("not_found", "That writing case doesn't exist.");
-      const parsed = WritingCaseBody.parse(body);
+      const parsed = parseCase(body);
       stmt.updateCase.run(parsed.title, parsed.task, JSON.stringify(parsed), id);
       return WritingCase.parse({ ...parsed, id, source: "user", createdAt: existing.createdAt });
     },
@@ -299,68 +473,57 @@ export function createWritingBench(deps: { db: DatabaseSync; engines: EnginesSer
       emit({ type: "started", runId, total: cases.length, judgeModel: picked.judge.model, selfJudged: picked.selfJudged });
       const scores: number[] = [];
       for (const [index, c] of cases.entries()) {
-        const started = performance.now();
-        let answer = "";
-        let verdicts: CriterionVerdict[] = [];
-        let error: string | null = null;
-        let judgeError: string | null = null;
-        try {
-          answer = (await complete(body.candidate, { system: TASK_SYSTEM[c.task], user: userPrompt(c) }, signal)).trim();
-          if (!answer) throw new AppError("engine_error", "The model returned an empty answer.");
-        } catch (err) {
-          if (signal.aborted || isAbortError(err)) throw err;
-          error = err instanceof Error ? err.message : String(err);
-        }
-        const durationMs = Math.round(performance.now() - started);
-        if (!error) {
-          verdicts = bannedPhraseVerdicts(answer, c.bannedPhrases);
-          try {
-            verdicts = [...(await judge(c, answer, picked.judge, signal)), ...verdicts];
-          } catch (err) {
-            if (signal.aborted || isAbortError(err)) throw err;
-            judgeError = err instanceof Error ? err.message : String(err);
-            log.warn("writing_judge_failed", { caseId: c.id, reason: err instanceof AppError ? err.code : "unknown" });
-          }
-        }
-        // Without the judge's verdicts the score would rest on banned phrases alone, so it stays unscored.
-        const score = error || judgeError ? null : scoreOf(verdicts);
-        if (score !== null) scores.push(score);
-        const record = WritingAnswer.parse({
-          id: randomUUID(),
-          runId,
-          caseId: c.id,
-          provider: body.candidate.provider,
-          model: body.candidate.model,
-          answer,
-          durationMs,
-          verdicts,
-          score,
-          judgeModel: error ? null : picked.judge.model,
-          selfJudged: picked.selfJudged,
-          error,
-          judgeError,
-          createdAt: now().toISOString(),
-        });
-        stmt.insertAnswer.run(
-          record.id,
-          runId,
-          c.id,
-          record.provider,
-          record.model,
-          record.answer,
-          record.durationMs,
-          JSON.stringify(record.verdicts),
-          record.score,
-          record.judgeModel,
-          record.selfJudged ? 1 : 0,
-          record.error,
-          // A judge failure keeps the answer usable for blind comparisons; only a failed answer is excluded.
-          record.judgeError,
-          record.createdAt,
+        const record = await answerAndGrade(
+          {
+            runId,
+            c,
+            candidate: body.candidate,
+            version: "",
+            judge: picked,
+            answer: () => complete(body.candidate, { system: TASK_SYSTEM[c.task], user: userPrompt(c) }, signal),
+          },
+          signal,
         );
+        if (record.score !== null) scores.push(record.score);
         emit({ type: "answer", index, answer: record });
       }
       emit({ type: "done", runId, meanScore: scores.length ? scores.reduce((s, x) => s + x, 0) / scores.length : null });
+    },
+
+    async compare(body, emit, signal) {
+      if (body.a.label === body.b.label) throw new AppError("validation_failed", "Give the two versions different names.");
+      const all = listCases();
+      const cases = body.caseIds ? all.filter((c) => body.caseIds!.includes(c.id)) : all;
+      if (cases.length === 0) throw new AppError("validation_failed", "There are no writing tests to run.");
+      // One grader for both sides: two graders would add their own difference to the result.
+      const picked = body.judge
+        ? { judge: body.judge, selfJudged: [body.a, body.b].some((v) => v.candidate.provider === body.judge!.provider && v.candidate.model === body.judge!.model) }
+        : pickJudge(engines.lastScan(), body.a.candidate);
+      const runId = randomUUID();
+      const total = cases.length * body.repeats * 2;
+      emit({ type: "started", total, judgeModel: cases.some((c) => c.checklist.length) ? picked.judge.model : null, selfJudged: picked.selfJudged });
+      const answers: { side: "a" | "b"; c: WritingCase; answer: WritingAnswer }[] = [];
+      // All answers of one version before the other: switching models back and forth would spend the time on loading.
+      for (const side of ["a", "b"] as const) {
+        const version = body[side];
+        for (let repeat = 0; repeat < body.repeats; repeat++) {
+          for (const c of cases) {
+            const answer = await answerAndGrade(
+              // The same seed on both sides, so a version that changes nothing gives the same answer.
+              { runId, c, candidate: version.candidate, version: version.label, judge: picked, answer: () => completeInApp(version, c, body.seed + repeat, signal) },
+              signal,
+            );
+            answers.push({ side, c, answer });
+            emit({ type: "answer", index: answers.length - 1, answer });
+          }
+        }
+      }
+      const scoresOf = (side: "a" | "b", c: WritingCase) => answers.filter((x) => x.side === side && x.c.id === c.id).flatMap((x) => x.answer.score ?? []);
+      const diff = pairedDifference(cases.map((c) => ({ a: scoresOf("a", c), b: scoresOf("b", c) })), body.seed);
+      if (!diff) throw new AppError("engine_error", "No test was answered and graded by both versions, so there is nothing to compare.");
+      const { uninformative, checks } = uninformativeChecks(answers.map((x) => ({ caseTitle: x.c.title, verdicts: x.answer.verdicts })));
+      log.info("writing_versions_compared", { cases: diff.cases, repeats: body.repeats, difference: diff.difference, outcome: diff.outcome });
+      emit({ type: "done", comparison: { a: body.a.label, b: body.b.label, repeats: body.repeats, ...diff, uninformative, checks } });
     },
 
     nextPair() {
@@ -374,6 +537,8 @@ export function createWritingBench(deps: { db: DatabaseSync; engines: EnginesSer
           for (let j = i + 1; j < answers.length; j++) {
             const a = answers[i]!;
             const b = answers[j]!;
+            // Versions are compared with versions, and plain model runs with each other.
+            if ((a.version === "") !== (b.version === "")) continue;
             candidates.push({ a, b, n: seen.get(pairKey(a.caseId, a.id, b.id)) ?? 0 });
           }
         }
@@ -397,10 +562,11 @@ export function createWritingBench(deps: { db: DatabaseSync; engines: EnginesSer
       const b = rowToAnswer(stmt.getAnswer.get(body.bAnswerId));
       if (!a || !b) throw new AppError("not_found", "One of those answers no longer exists.");
       if (a.caseId !== b.caseId) throw new AppError("validation_failed", "Both answers must be to the same case.");
-      if (a.provider === b.provider && a.model === b.model) throw new AppError("validation_failed", "Both answers are from the same model.");
+      if (a.provider === b.provider && a.model === b.model && a.version === b.version) throw new AppError("validation_failed", "Both answers are from the same model.");
       stmt.insertPreference.run(randomUUID(), a.caseId, a.id, b.id, body.choice, now().toISOString());
       const judgeAgreed = body.choice === "tie" || a.score === null || b.score === null || a.score === b.score ? null : (a.score > b.score) === (body.choice === "a");
-      return { a: { model: a.model, score: a.score }, b: { model: b.model, score: b.score }, judgeAgreed };
+      const nameOf = (x: WritingAnswer) => (x.version ? `${x.version} (${x.model})` : x.model);
+      return { a: { model: nameOf(a), score: a.score }, b: { model: nameOf(b), score: b.score }, judgeAgreed };
     },
 
     summary() {
@@ -417,7 +583,8 @@ export function createWritingBench(deps: { db: DatabaseSync; engines: EnginesSer
       };
       for (const a of latestAnswers()) {
         const c = cases.get(a.caseId);
-        if (!c) continue;
+        // Answers from a comparison of versions aren't a measure of the model on its own.
+        if (!c || a.version) continue;
         const s = entry(c.task, a.provider, a.model);
         s.answered++;
         s.seconds.push(a.durationMs / 1000);
@@ -430,14 +597,27 @@ export function createWritingBench(deps: { db: DatabaseSync; engines: EnginesSer
         case_id: string;
         a_provider: ProviderId;
         a_model: string;
+        a_version: string;
         a_score: number | null;
         b_provider: ProviderId;
         b_model: string;
+        b_version: string;
         b_score: number | null;
       }[];
+      const versions = new Map<string, { a: string; b: string; aWins: number; bWins: number; ties: number }>();
       for (const p of prefs) {
         const c = cases.get(p.case_id);
         if (!c) continue;
+        if (p.a_version || p.b_version) {
+          const swap = p.a_version > p.b_version;
+          const [a, b] = swap ? [p.b_version, p.a_version] : [p.a_version, p.b_version];
+          const v = versions.get(`${a}\n${b}`) ?? { a, b, aWins: 0, bWins: 0, ties: 0 };
+          if (p.choice === "tie") v.ties++;
+          else if ((p.choice === "a") !== swap) v.aWins++;
+          else v.bWins++;
+          versions.set(`${a}\n${b}`, v);
+          continue;
+        }
         const sa = entry(c.task, p.a_provider, p.a_model);
         const sb = entry(c.task, p.b_provider, p.b_model);
         if (p.choice === "tie") (sa.ties++, sb.ties++);
@@ -461,7 +641,7 @@ export function createWritingBench(deps: { db: DatabaseSync; engines: EnginesSer
         meanSeconds: mean(s.seconds),
       }));
       out.sort((x, y) => x.task.localeCompare(y.task) || (y.meanScore ?? -1) - (x.meanScore ?? -1) || x.model.localeCompare(y.model));
-      return { stats: out, judgeAgreement: { agreed, compared }, comparisons: prefs.length };
+      return { stats: out, judgeAgreement: { agreed, compared }, comparisons: prefs.length, versionChoices: [...versions.values()].map((v) => ({ ...v, clear: signTestTwoSided(v.aWins, v.bWins) < 0.05 })) };
     },
   };
 }
