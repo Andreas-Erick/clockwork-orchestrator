@@ -138,10 +138,19 @@ export function createEnginesService(deps: {
     );
   }
 
+  /**
+   * Ollama reports some loaded models (Gemma 4 26B) at a fraction of their size. A loaded model can't be smaller than
+   * its file, so such a report is replaced by the file size. A model partly in system memory reports its full total.
+   */
+  function withPlausibleSize(r: ResidentModel): ResidentModel {
+    const fileBytes = scan.find((s) => s.id === r.provider)?.models.find((m) => m.id === r.model)?.sizeBytes;
+    return fileBytes && r.reportedTotalBytes !== undefined && r.reportedTotalBytes < fileBytes / 2 ? { ...r, reportedVramBytes: fileBytes, reportedTotalBytes: fileBytes } : r;
+  }
+
   async function readResident(signal: AbortSignal): Promise<ResidentModel[]> {
     const reachable = scan.filter((s) => s.reachable).map((s) => deps.providers.get(s.id));
     const results = await Promise.allSettled(reachable.map((p) => (p?.loaded ? p.loaded(signal) : Promise.resolve([]))));
-    const list = results.flatMap((r) => (r.status === "fulfilled" ? r.value : []));
+    const list = results.flatMap((r) => (r.status === "fulfilled" ? r.value : [])).map(withPlausibleSize);
     for (const r of list) {
       if (r.reportedVramBytes) measuredFootprintMb.set(key(r.provider, r.model), Math.round((r.reportedVramBytes * PS_UNDER_REPORT_FACTOR) / (1024 * 1024)));
     }

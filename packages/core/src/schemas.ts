@@ -42,6 +42,11 @@ export const ModelArchitecture = z.strictObject({
   fullAttentionInterval: z.number().int().positive().optional(),
   kvHeads: z.number().int().positive().optional(),
   headDim: z.number().int().positive().optional(),
+  /**
+   * Models where most layers attend only to a sliding window (Gemma): KV heads x head size, summed over the layers that
+   * see the whole context and over those that see only the window. Their cache grows far slower than layers x heads says.
+   */
+  slidingAttention: z.strictObject({ globalWidth: z.number().int().nonnegative(), windowWidth: z.number().int().positive(), window: z.number().int().positive() }).optional(),
   quantization: z.string().optional(),
   bitsPerWeight: z.number().positive().optional(),
   capabilities: z.array(z.string()).optional(),
@@ -86,6 +91,8 @@ export const ResidentModel = z.strictObject({
   model: z.string(),
   numCtx: z.number().int().positive().optional(),
   reportedVramBytes: z.number().int().nonnegative().optional(),
+  /** Total size the engine reports for the loaded model, GPU and system memory together. */
+  reportedTotalBytes: z.number().nonnegative().optional(),
 });
 export type ResidentModel = z.infer<typeof ResidentModel>;
 

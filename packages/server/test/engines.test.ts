@@ -6,6 +6,7 @@ import { detachedSpawner } from "../src/engine-host.ts";
 import { createEnginesService } from "../src/engines.ts";
 import { createLogger } from "../src/log.ts";
 import { EngineScheduler } from "../src/scheduler.ts";
+import { bootApp } from "./harness.ts";
 
 const CAPS: Capabilities = { tools: true, thinking: true, structuredOutput: "json_schema", ctxControl: true, loadUnload: true, vramIntrospection: true, streamingToolDeltas: "whole", minP: true, pull: true };
 const SIZE = 10e9;
@@ -110,5 +111,38 @@ describe("engines: failures are logged with their cause", () => {
     expect(scan[0]).toMatchObject({ reachable: true, models: [] });
     expect(lines.find((l) => l.event === "engine_list_models_failed")).toMatchObject({ level: "WARN", context: { engine: "ollama", err: { message: "HTTP 500 from /api/tags" } } });
     svc.dispose();
+  });
+});
+
+describe("Gemma 4 on a 24 GB card", () => {
+  it("gets its full context, and a loaded size the engine can't mean is replaced by the file size", async () => {
+    const pattern = Array.from({ length: 30 }, (_, i) => (i + 1) % 6 !== 0);
+    const model_info = {
+      "gemma4.block_count": 30,
+      "gemma4.attention.head_count": 16,
+      "gemma4.attention.head_count_kv": pattern.map((sliding) => (sliding ? 8 : 2)),
+      "gemma4.attention.key_length": 512,
+      "gemma4.attention.key_length_swa": 256,
+      "gemma4.attention.sliding_window": 1_024,
+      "gemma4.attention.sliding_window_pattern": pattern,
+    };
+    const models = [{ name: "gemma4:26b-a4b", size: 18.7e9, details: { parameter_size: "25.2B" } }, { name: "qwen3-embedding:0.6b", size: 6.4e8 }];
+    const { app } = await bootApp({
+      host: { gpu: async () => ({ name: "GPU", usedMb: 1_200, totalMb: 24_463 }) },
+      ollama: (req, _body, res) => {
+        const reply: Record<string, unknown> = {
+          "/api/version": { version: "t" },
+          "/api/tags": { models },
+          "/api/ps": { models: [{ name: "gemma4:26b-a4b", size: 1.1e9, size_vram: 1.1e9, context_length: 32_768 }] },
+          "/api/show": { model_info, capabilities: ["completion"] },
+        };
+        res.end(JSON.stringify(reply[req.url ?? ""] ?? {}));
+      },
+    });
+    const signal = new AbortController().signal;
+    await app.engines.rescan(signal);
+    const status = await app.engines.status(signal);
+    expect(status.resident[0]?.reportedVramBytes).toBe(18.7e9);
+    expect(app.engines.defaultNumCtx("ollama", "gemma4:26b-a4b")).toBe(32_768);
   });
 });

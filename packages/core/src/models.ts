@@ -10,6 +10,7 @@ export const OS_HEADROOM_MB = 1_536;
 const FOOTPRINT_FACTOR = 1.25;
 export const PS_UNDER_REPORT_FACTOR = 1.15;
 const MB = 1024 * 1024;
+const SLIDING_BATCH_TOKENS = 512;
 
 export function estimateFootprintMb(sizeBytes: number | undefined): number {
   return Math.round(((sizeBytes ?? 8e9) * FOOTPRINT_FACTOR) / MB);
@@ -123,6 +124,12 @@ export function computeKvCacheMb(
   fallbackWeightBytes?: number,
 ): number {
   const bElem = kvBytesPerElement(precision);
+  if (arch?.slidingAttention) {
+    const { globalWidth, windowWidth, window } = arch.slidingAttention;
+    // The engine keeps one processing batch beyond the window.
+    const windowTokens = Math.min(numCtx, window + SLIDING_BATCH_TOKENS);
+    return Math.round((2 * (globalWidth * numCtx + windowWidth * windowTokens) * Math.max(1, slots) * bElem) / MB);
+  }
   if (arch?.layers && arch.kvHeads && arch.headDim) {
     const interval = arch.fullAttentionInterval && arch.fullAttentionInterval > 1 ? arch.fullAttentionInterval : 1;
     const fullLayers = Math.ceil(arch.layers / interval);

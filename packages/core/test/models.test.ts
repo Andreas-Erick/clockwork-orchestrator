@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { embeddingPrompts, embeddingTag, estimateLoadMs, isChatModel, fitsInVram, pickFastModel, pickMainModel } from "../src/index.ts";
+import { computeKvCacheMb, embeddingPrompts, embeddingTag, estimateLoadMs, isChatModel, fitsInVram, pickFastModel, pickMainModel } from "../src/index.ts";
 
 const m = (model: string, sizeBytes?: number) => ({ provider: "ollama", model, sizeBytes });
 const RTX_5090_LAPTOP_MB = 24_463;
@@ -44,5 +44,16 @@ describe("which models can chat", () => {
     expect(embeddingPrompts("embeddinggemma-2:270m").document("text")).toBe("title: none | text: text");
     expect(embeddingPrompts("bge-m3").query("cats")).toBe("cats");
     expect(embeddingTag("bge-m3")).not.toBe(embeddingTag("qwen3-embedding:0.6b"));
+  });
+});
+
+describe("memory for models with sliding-window attention", () => {
+  // Gemma 4 26B-A4B, from its model file: 25 layers see 1,024 tokens, 5 see everything.
+  const gemma = { layers: 30, kvHeads: 16, headDim: 512, slidingAttention: { globalWidth: 5 * 2 * 512, windowWidth: 25 * 8 * 256, window: 1_024 } };
+  it("grows slowly with the context, as measured (about 0.2 GB from 8K to 32K)", () => {
+    const at = (ctx: number) => computeKvCacheMb(gemma, ctx);
+    expect(at(32_768) - at(8_192)).toBeGreaterThan(150);
+    expect(at(32_768) - at(8_192)).toBeLessThan(300);
+    expect(at(512)).toBeLessThan(at(8_192));
   });
 });

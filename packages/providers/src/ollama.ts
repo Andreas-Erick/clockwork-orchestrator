@@ -42,7 +42,7 @@ const TagsRes = z.looseObject({
   ),
 });
 const PsRes = z.looseObject({
-  models: z.array(z.looseObject({ name: z.string(), size_vram: z.number().optional(), context_length: z.number().optional() })),
+  models: z.array(z.looseObject({ name: z.string(), size: z.number().optional(), size_vram: z.number().optional(), context_length: z.number().optional() })),
 });
 const ShowRes = z.looseObject({
   license: z.string().optional(),
@@ -159,6 +159,27 @@ function findNumericInfo(info: Record<string, unknown>, suffix: string): number 
   return undefined;
 }
 
+/** Per-layer head counts and window flags, as Gemma's model files give them. Undefined for other models. */
+function slidingAttention(info: Record<string, unknown>): ModelArchitecture["slidingAttention"] {
+  const list = (suffix: string) => Object.entries(info).find(([k, v]) => k.endsWith(`.${suffix}`) && Array.isArray(v))?.[1] as unknown[] | undefined;
+  const pattern = list("attention.sliding_window_pattern");
+  const window = findNumericInfo(info, "attention.sliding_window");
+  const dim = findNumericInfo(info, "attention.key_length");
+  if (!pattern || !window || !dim) return undefined;
+  const windowDim = findNumericInfo(info, "attention.key_length_swa") ?? dim;
+  const heads = list("attention.head_count_kv");
+  const sameHeads = findNumericInfo(info, "attention.head_count_kv");
+  let globalWidth = 0;
+  let windowWidth = 0;
+  for (const [i, sliding] of pattern.entries()) {
+    const h = heads?.[i] ?? sameHeads;
+    if (typeof h !== "number") return undefined;
+    if (sliding === true) windowWidth += h * windowDim;
+    else globalWidth += h * dim;
+  }
+  return windowWidth > 0 ? { globalWidth: Math.round(globalWidth), windowWidth: Math.round(windowWidth), window: Math.round(window) } : undefined;
+}
+
 function detectLicenseName(raw: string | undefined): string | undefined {
   if (!raw) return undefined;
   if (/apache\s+license[\s\S]{0,40}2\.0/i.test(raw)) return "Apache-2.0";
@@ -177,7 +198,9 @@ export function parseOllamaShowArchitecture(raw: z.infer<typeof ShowRes>): Model
   const qHeads = findNumericInfo(info, "attention.head_count");
   const headDim = explicitHeadDim ?? (embLen && qHeads ? Math.round(embLen / qHeads) : undefined);
   const license = detectLicenseName(raw.license);
+  const sliding = slidingAttention(info);
   return {
+    ...(sliding ? { slidingAttention: sliding } : {}),
     ...(layers ? { layers: Math.round(layers) } : {}),
     ...(fullAttentionInterval ? { fullAttentionInterval: Math.round(fullAttentionInterval) } : {}),
     ...(kvHeads ? { kvHeads: Math.round(kvHeads) } : {}),
@@ -306,6 +329,7 @@ export function createOllamaProvider(config: OllamaConfig): ModelProvider {
           model: m.name,
           ...(m.context_length !== undefined ? { numCtx: m.context_length } : {}),
           ...(m.size_vram !== undefined ? { reportedVramBytes: m.size_vram } : {}),
+          ...(m.size !== undefined ? { reportedTotalBytes: m.size } : {}),
         }),
       );
     },
