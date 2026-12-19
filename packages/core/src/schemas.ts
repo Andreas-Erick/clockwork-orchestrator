@@ -50,6 +50,8 @@ export const ModelArchitecture = z.strictObject({
   quantization: z.string().optional(),
   bitsPerWeight: z.number().positive().optional(),
   capabilities: z.array(z.string()).optional(),
+  /** Thinking settings the engine accepts for this model: on/off and/or named levels (Ollama /api/show `thinking.values`). */
+  thinkingLevels: z.array(z.union([z.boolean(), z.string()])).optional(),
   license: z.string().optional(),
 });
 export type ModelArchitecture = z.infer<typeof ModelArchitecture>;
@@ -68,6 +70,8 @@ export const ModelInfo = z.strictObject({
   rulerEffectiveCtx: z.number().int().positive().optional(),
   qualityWarnings: z.array(z.string()).optional(),
   isEmbeddingOnly: z.boolean().optional(),
+  /** Runs on someone else's servers through the local engine (an Ollama cloud model): whatever it is sent leaves this PC. */
+  remote: z.boolean().optional(),
 });
 export type ModelInfo = z.infer<typeof ModelInfo>;
 
@@ -147,7 +151,7 @@ export type CognitiveEffort = z.infer<typeof CognitiveEffort>;
 export const ResolvedEffort = z.enum(["instant", "balanced", "deep"]);
 export type ResolvedEffort = z.infer<typeof ResolvedEffort>;
 
-export const ThinkParam = z.union([z.boolean(), z.enum(["low", "medium", "high"])]);
+export const ThinkParam = z.union([z.boolean(), z.enum(["low", "medium", "high", "xhigh", "max"])]);
 export type ThinkParam = z.infer<typeof ThinkParam>;
 
 export const PalCallSummary = z.strictObject({
@@ -341,6 +345,8 @@ export interface ChatRequest {
   /** Fixed sampling seed, so a bench can repeat a run. */
   readonly seed?: number;
   readonly keepAlive?: string;
+  /** Only plain chat sets this, for a model the user picked: without it a provider refuses a model that runs elsewhere. */
+  readonly allowRemote?: boolean;
 }
 
 export const DoneReason = z.enum(["stop", "length", "tool_calls", "aborted", "error"]);

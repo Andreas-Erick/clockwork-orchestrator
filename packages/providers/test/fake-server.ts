@@ -38,3 +38,18 @@ export async function refusingServer(): Promise<{ url: string; close: () => Prom
   const { port } = s.address() as AddressInfo;
   return { url: `http://127.0.0.1:${port}`, close: () => new Promise<void>((resolve) => s.close(() => resolve())) };
 }
+
+/** A fake Ollama: lists its models the way the real one does, and leaves every other request to the test. */
+export async function startFakeOllama(handler: Handler, models: readonly Record<string, unknown>[] = []): ReturnType<typeof startFakeServer> {
+  const srv = await startFakeServer((req, body, res) => {
+    if (req.url === "/api/tags") return void res.end(JSON.stringify({ models }));
+    return handler(req, body, res);
+  });
+  return {
+    ...srv,
+    /** Everything but the model list. */
+    get requests() {
+      return srv.requests.filter((r) => r.url !== "/api/tags");
+    },
+  };
+}

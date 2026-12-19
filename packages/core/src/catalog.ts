@@ -49,7 +49,7 @@ export const CURATED_CATALOG: readonly CatalogEntry[] = [
     license: "Apache-2.0",
     rulerSafeCtx: 32_768,
     summary: "A 26B model that uses about 4B of its parameters per word, so it answers much faster than a full model of its size. Reads images too.",
-    caution: "Weaker than Qwen 3.8 27B on very long texts. Use that one for long documents.",
+    caution: "Often guesses instead of saying it doesn't know, so give it the source. Weaker than Qwen 3.8 27B on very long texts.",
   },
   {
     id: "qwen3:14b",
@@ -99,7 +99,7 @@ export const CURATED_CATALOG: readonly CatalogEntry[] = [
     license: "Apache-2.0",
     rulerSafeCtx: 16_384,
     summary: "High math and scientific reasoning efficiency on 12–16 GB laptops (78.8% GPQA, 77.5% AIME).",
-    caution: "Use for math, science and visual QA; prefer Qwen models for multi-file SWE bug-fixing loops.",
+    caution: "Often guesses instead of saying it doesn't know, so give it the source. Use for math, science and visual QA; prefer Qwen models for multi-file SWE bug-fixing loops.",
   },
   {
     id: "qwen3-embedding:0.6b",

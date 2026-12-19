@@ -114,7 +114,9 @@ export function Home(p: Props) {
             <>
               <div className="panel-card__big">{p.selection.model}</div>
               <p className="panel-card__meta num">
-                {resident
+                {p.selection.info.remote
+                  ? "Runs on Ollama's servers: what you type leaves this PC, and it can't use files, folders or email"
+                  : resident
                   ? "Ready, loaded on your graphics card"
                   : p.selection.provider === "ollama"
                     ? `${formatBytes(p.selection.info.sizeBytes)} · the first reply takes ~${formatSeconds(estimateLoadMs(p.selection.info.sizeBytes))} longer while it loads`

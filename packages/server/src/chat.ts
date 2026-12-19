@@ -6,6 +6,8 @@ import {
   analyzeThinkingStream,
   classifyCognitiveEffort,
   isAbortError,
+  isCloudModelName,
+  remoteModelMessage,
   sanitizePromptForThinkingModel,
   shouldForceWaitBudget,
   type ChatMessage,
@@ -188,6 +190,15 @@ export function createChatService(deps: {
       const provider = deps.engines.provider(body.provider);
       if (!provider) throw new AppError("validation_failed", `Unknown engine "${body.provider}".`);
 
+      // A model on Ollama's servers gets plain conversation only: never files, folders or email, also not from earlier turns.
+      const remote = deps.engines.modelInfo(body.provider, body.model)?.remote ?? (body.provider === "ollama" && isCloudModelName(body.model));
+      if (remote) {
+        const usedPrivateText = deps.store.listMessages(conversationId).some((m) => m.receipt?.document || m.receipt?.rag || m.receipt?.mailLookups?.length || m.receipt?.learnedFromEdits);
+        if (body.attachment || body.workspaceId || usedPrivateText || deps.store.getDocument(conversationId)) {
+          throw new AppError("forbidden", `${remoteModelMessage(body.model)} To use it anyway, start a new conversation without files or folders.`);
+        }
+      }
+
       const storedUserContent = body.attachment
         ? `${body.content}\n\n[Attached: ${body.attachment.name} (${body.attachment.content.length.toLocaleString("en-US")} chars)]`
         : body.content;
@@ -240,7 +251,7 @@ export function createChatService(deps: {
       let toolMs = 0;
       let turnFailure: { type: string; message?: string } | undefined;
       const traced = (purpose: string) => (request: ChatRequest, callSignal: AbortSignal) =>
-        traceInference(tracer, { provider: body.provider, parent: turnSpan, conversationId, purpose, totals: turnUsage }, request, provider.chat(request, callSignal));
+        traceInference(tracer, { provider: body.provider, parent: turnSpan, conversationId, purpose, totals: turnUsage }, request, provider.chat(remote ? { ...request, allowRemote: true } : request, callSignal));
 
       const finish = (status: "complete" | "aborted" | "error", error: string | null) => {
         turnSpan.setAttributes({
@@ -305,7 +316,7 @@ export function createChatService(deps: {
               body.content,
               requestedEffort,
               caps.thinking,
-              Boolean(caps.thinkLevels),
+              modelInfo?.architecture?.thinkingLevels ?? Boolean(caps.thinkLevels),
             );
             const thinkingActive = Boolean(effortDecision.thinkParam);
             const sanitized = sanitizePromptForThinkingModel(body.content, thinkingActive);
@@ -334,7 +345,7 @@ export function createChatService(deps: {
               });
 
             const today = (deps.now ?? (() => new Date()))();
-            const mail = mailAccess(options.mail === false ? undefined : deps.gmail, caps.tools, sensitive);
+            const mail = mailAccess(options.mail === false || remote ? undefined : deps.gmail, caps.tools, sensitive);
             const mailNote = mailDirective(mail, today);
             /** The system text every turn shares. With a document, anything that changes per turn goes after it. */
             const baseSystem = [SYSTEM_PROMPT, dateContext(today), ...(mailNote ? [mailNote] : [])];
@@ -408,7 +419,7 @@ export function createChatService(deps: {
             // A writing request without a chosen style gets guidance for its kind (ADR-0020); a style brings its own.
             if (writingKind && switches.directives) turnParts.push(writingDirective(writingKind));
             // Not in benches (their result would depend on what was stored) and not in sensitive folders.
-            const lessons = writingKind === "email" && !sensitive && options.mail !== false ? (deps.lessons?.examplesFor("email", body.content) ?? "") : "";
+            const lessons = writingKind === "email" && !sensitive && !remote && options.mail !== false ? (deps.lessons?.examplesFor("email", body.content) ?? "") : "";
             if (lessons) turnParts.push(lessons);
             if (effortDecision.applyConciseCot) turnParts.push(CONCISE_COT_DIRECTIVE);
             if (palActive) {

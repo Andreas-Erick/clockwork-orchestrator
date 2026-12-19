@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { createOllamaProvider } from "../src/ollama.ts";
 import { createProviders, providerFactories } from "../src/registry.ts";
-import { startFakeServer } from "./fake-server.ts";
+import { startFakeOllama, startFakeServer } from "./fake-server.ts";
 
 const closers: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -61,7 +61,7 @@ describe("llama.cpp /v1/rerank", () => {
 
 describe("ollama /api/embed dimensions", () => {
   async function embedBody(config: { embedDimensions?: number } | Readonly<Record<string, string>>, viaEnv = false) {
-    const srv = await startFakeServer((_req, _body, res) => void res.end(JSON.stringify({ embeddings: [[0.1, 0.2]] })));
+    const srv = await startFakeOllama((_req, _body, res) => void res.end(JSON.stringify({ embeddings: [[0.1, 0.2]] })));
     closers.push(srv.close);
     const provider = viaEnv
       ? createProviders({ ...(config as Record<string, string>), CO_OLLAMA_URL: srv.url }).get("ollama")!

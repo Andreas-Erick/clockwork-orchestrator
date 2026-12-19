@@ -310,7 +310,7 @@ export function createRagService(deps: {
     const candidates = engines
       .lastScan()
       .filter((e) => e.reachable && engines.provider(e.id)?.embed !== undefined)
-      .flatMap((e) => e.models.map((m) => ({ provider: e.id, model: m.id, sizeBytes: m.sizeBytes })));
+      .flatMap((e) => e.models.map((m) => ({ provider: e.id, model: m.id, sizeBytes: m.sizeBytes, remote: m.remote })));
     return pickEmbeddingModel(candidates);
   }
 

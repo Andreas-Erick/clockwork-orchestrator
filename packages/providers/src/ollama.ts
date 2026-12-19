@@ -1,6 +1,8 @@
 import { z } from "zod";
 import {
   AppError,
+  isCloudModelName,
+  remoteModelMessage,
   type Capabilities,
   type ChatEvent,
   type ChatMessage,
@@ -31,6 +33,9 @@ const TagsRes = z.looseObject({
     z.looseObject({
       name: z.string(),
       size: z.number().optional(),
+      // Set when the model runs on Ollama's servers and only a stub is on disk.
+      remote_model: z.string().optional(),
+      remote_host: z.string().optional(),
       details: z
         .looseObject({
           family: z.string().optional(),
@@ -49,6 +54,7 @@ const ShowRes = z.looseObject({
   capabilities: z.array(z.string()).optional(),
   details: z.looseObject({ quantization_level: z.string().optional() }).optional(),
   model_info: z.record(z.string(), z.unknown()).optional(),
+  thinking: z.looseObject({ values: z.array(z.union([z.boolean(), z.string()])).optional() }).nullish(),
 });
 const EmbedRes = z.looseObject({
   embeddings: z.array(z.array(z.number())),
@@ -207,6 +213,7 @@ export function parseOllamaShowArchitecture(raw: z.infer<typeof ShowRes>): Model
     ...(headDim ? { headDim: Math.round(headDim) } : {}),
     ...(raw.details?.quantization_level ? { quantization: raw.details.quantization_level } : {}),
     ...(raw.capabilities?.length ? { capabilities: raw.capabilities } : {}),
+    ...(raw.thinking?.values?.length ? { thinkingLevels: raw.thinking.values } : {}),
     ...(license ? { license } : {}),
   };
 }
@@ -230,6 +237,27 @@ export function createOllamaProvider(config: OllamaConfig): ModelProvider {
     return parsed.data;
   }
 
+  /** Every listed model, and whether it runs on Ollama's servers. */
+  const runsElsewhere = new Map<string, boolean>();
+
+  async function listTags(signal: AbortSignal): Promise<z.infer<typeof TagsRes>["models"]> {
+    const { models } = await getJson("/api/tags", TagsRes, signal);
+    runsElsewhere.clear();
+    for (const m of models) runsElsewhere.set(m.name, Boolean(m.remote_host || m.remote_model) || isCloudModelName(m.name));
+    return models;
+  }
+
+  /**
+   * The one place every request passes: text for a model that runs on Ollama's servers is refused before anything is
+   * sent, unless the caller says the user chose that. A name not seen yet is looked up, so a renamed cloud model
+   * can't pass for a local one.
+   */
+  async function refuseRemote(model: string, signal: AbortSignal): Promise<void> {
+    if (!isCloudModelName(model) && !runsElsewhere.has(model)) await listTags(signal);
+    // Ollama also accepts a name without its ":latest" tag.
+    if (isCloudModelName(model) || (runsElsewhere.get(model) ?? runsElsewhere.get(`${model}:latest`))) throw new AppError("forbidden", remoteModelMessage(model));
+  }
+
   return {
     id: "ollama",
     label: "Ollama",
@@ -246,14 +274,15 @@ export function createOllamaProvider(config: OllamaConfig): ModelProvider {
     },
 
     async listModels(signal) {
-      const tags = await getJson("/api/tags", TagsRes, signal);
-      return tags.models.map(
+      const models = await listTags(signal);
+      return models.map(
         (m): ModelInfo => ({
           id: m.name,
           ...(m.size !== undefined ? { sizeBytes: m.size } : {}),
           ...(m.details?.family ? { family: m.details.family } : {}),
           ...(m.details?.parameter_size ? { parameterSize: m.details.parameter_size } : {}),
           ...(m.details?.quantization_level ? { quantization: m.details.quantization_level } : {}),
+          ...(runsElsewhere.get(m.name) ? { remote: true } : {}),
         }),
       );
     },
@@ -261,6 +290,7 @@ export function createOllamaProvider(config: OllamaConfig): ModelProvider {
     capabilities: () => CAPABILITIES,
 
     async *chat(request, signal): AsyncGenerator<ChatEvent> {
+      if (!request.allowRemote) await refuseRemote(request.model, signal);
       const res = await fetchWithTimeout(
         `${baseUrl}/api/chat`,
         { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(buildOllamaChatBody(request)) },
@@ -354,6 +384,7 @@ export function createOllamaProvider(config: OllamaConfig): ModelProvider {
     },
 
     async embed(model, inputs, signal) {
+      await refuseRemote(model, signal);
       const res = await fetchWithTimeout(
         `${baseUrl}/api/embed`,
         { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model, input: inputs, ...(config.embedDimensions !== undefined ? { dimensions: config.embedDimensions } : {}) }) },

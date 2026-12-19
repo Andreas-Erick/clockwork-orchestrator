@@ -43,11 +43,22 @@ const QUANT_OR_DATA_PATTERN =
 const TRIVIAL_PATTERNS =
   /^(?:hi|hello|hey|thanks|thank you|ok|okay|summarize|translate|rewrite|shorten|paraphrase|format|fix typos?|what is|who is|define|list \d+)\b/i;
 
+/**
+ * The setting to send. An engine replaces a level the model doesn't have with the model's own default, silently, so
+ * only listed ones are sent. "xhigh" and "max" come last: they are meant to run far past the app's thinking limit.
+ */
+function thinkLevel(effort: "balanced" | "deep", levels: boolean | readonly (boolean | string)[]): ThinkParam {
+  if (typeof levels === "boolean") return levels ? (effort === "balanced" ? "low" : "high") : true;
+  const order = effort === "balanced" ? (["low", "medium", "high", "xhigh", "max"] as const) : (["high", "medium", "low", "xhigh", "max"] as const);
+  return order.find((l) => levels.includes(l)) ?? true;
+}
+
 export function classifyCognitiveEffort(
   prompt: string,
   requested: CognitiveEffort,
   supportsThinking: boolean,
-  supportsThinkLevels = false,
+  /** Settings the model accepts; a backend that can't say gets true for named levels, false for on/off only. */
+  levels: boolean | readonly (boolean | string)[] = false,
 ): EffortDecision {
   const trimmed = prompt.trim();
   const suggestPal = QUANT_OR_DATA_PATTERN.test(trimmed);
@@ -122,7 +133,7 @@ export function classifyCognitiveEffort(
     return {
       requested,
       resolved,
-      thinkParam: supportsThinkLevels ? "low" : true,
+      thinkParam: thinkLevel("balanced", levels),
       thinkingBudgetTokens: BALANCED_THINKING_BUDGET,
       maxOutputTokens: BALANCED_THINKING_BUDGET + 3_072,
       savedTokensEstimate: 0,
@@ -135,7 +146,7 @@ export function classifyCognitiveEffort(
   return {
     requested,
     resolved: "deep",
-    thinkParam: supportsThinkLevels ? "high" : true,
+    thinkParam: thinkLevel("deep", levels),
     thinkingBudgetTokens: DEEP_THINKING_BUDGET,
     maxOutputTokens: DEEP_THINKING_BUDGET + 4_096,
     savedTokensEstimate: 0,

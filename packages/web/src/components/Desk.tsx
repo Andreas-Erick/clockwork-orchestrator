@@ -232,10 +232,10 @@ export function Desk() {
     () =>
       (engines ?? [])
         .filter((e) => e.reachable)
-        .flatMap((e) => e.models.filter((m) => !m.isEmbeddingOnly && isChatModel(m.id, m.capabilities)).map((m) => ({ provider: e.id, model: m.id, sizeBytes: m.sizeBytes, info: m }))),
+        .flatMap((e) => e.models.filter((m) => !m.isEmbeddingOnly && isChatModel(m.id, m.capabilities)).map((m) => ({ provider: e.id, model: m.id, sizeBytes: m.sizeBytes, remote: m.remote, info: m }))),
     [engines],
   );
-  const installedRefs = useMemo(() => available.map((a) => ({ provider: a.provider, model: a.model })), [available]);
+  const installedRefs = useMemo(() => available.filter((a) => !a.remote).map((a) => ({ provider: a.provider, model: a.model })), [available]);
   const gpuTotalMb = status?.gpu?.totalMb ?? null;
   const mainModel = useMemo(() => pickMainModel(available, gpuTotalMb), [available, gpuTotalMb]);
   const fastModel = useMemo(() => pickFastModel(available), [available]);
@@ -622,7 +622,7 @@ export function Desk() {
         group: "Models",
         title: `${a.model}${mainModel === a && fastModel !== a ? " (main)" : fastModel === a && mainModel !== a ? " (fast)" : ""}`,
         keywords: `model ${a.provider} ${a.info.family ?? ""} ${a.info.parameterSize ?? ""}`,
-        meta: isSelected ? "in use" : resident ? "loaded" : a.provider === "ollama" ? `${formatBytes(a.info.sizeBytes)} · ~${formatSeconds(estimateLoadMs(a.info.sizeBytes))} to load` : a.provider,
+        meta: isSelected ? "in use" : a.remote ? "runs on Ollama's servers" : resident ? "loaded" : a.provider === "ollama" ? `${formatBytes(a.info.sizeBytes)} · ~${formatSeconds(estimateLoadMs(a.info.sizeBytes))} to load` : a.provider,
         ...(cert.badge ? { badge: { label: cert.badge, title: cert.badgeTitle, tone: cert.tone } } : {}),
         run: () => selectModel(a.provider, a.model),
       });

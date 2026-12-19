@@ -46,7 +46,7 @@ export function pickVisionModel(scan: readonly ProviderStatus[]): ModelRef | nul
     .filter((e) => e.reachable)
     .flatMap((e) =>
       e.models
-        .filter((m) => !m.isEmbeddingOnly && (m.capabilities ? m.capabilities.includes("vision") : VISION_NAME.test(m.id)))
+        .filter((m) => !m.remote && !m.isEmbeddingOnly && (m.capabilities ? m.capabilities.includes("vision") : VISION_NAME.test(m.id)))
         .map((m) => ({ provider: e.id, model: m.id, size: m.sizeBytes ?? Number.MAX_SAFE_INTEGER })),
     );
   // A model made for reading pages first. Otherwise the smallest: OCR is many short calls, and a small VL model

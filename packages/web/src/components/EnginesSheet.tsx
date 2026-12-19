@@ -286,6 +286,7 @@ export function EnginesSheet({ open, engines, scanning, scanError, status, selec
                                 {m.quantization ? <span className="pill" style={{ marginInlineStart: "var(--s-2)" }} title="Compression level (quantization)">{m.quantization}</span> : null}
                                 {m.bitsPerWeight ? <span className="num" style={{ color: "var(--ink-2)", fontSize: "var(--fs-meta)", marginInlineStart: "var(--s-1)" }}>({m.bitsPerWeight} bpw)</span> : null}
                                 {m.isEmbeddingOnly ? <span className="pill pill--accent" style={{ marginInlineStart: "var(--s-2)" }} title="Embedding model used by RAG">Helper for file search</span> : null}
+                                {m.remote ? <span className="pill pill--warn" style={{ marginInlineStart: "var(--s-2)" }} title="What you send to this model leaves your PC. It is never chosen automatically and can't be used with files, folders, email or tasks.">Runs on Ollama's servers</span> : null}
                               </div>
                               {m.qualityWarnings?.map((qw) => (
                                 <div key={qw} className="downloads__warning" style={{ marginBlockStart: "2px" }}>
@@ -293,10 +294,10 @@ export function EnginesSheet({ open, engines, scanning, scanError, status, selec
                                 </div>
                               ))}
                             </td>
-                            <td className="num">{formatBytes(m.sizeBytes)}</td>
+                            <td className="num">{m.remote ? "–" : formatBytes(m.sizeBytes)}</td>
                             <td style={{ color: "var(--ink-2)", fontVariantNumeric: "tabular-nums" }}>
                               {m.rulerEffectiveCtx ? <span title={`Reliable context (RULER): ${m.rulerEffectiveCtx} tokens`}>remembers ~{Math.round((m.rulerEffectiveCtx * 0.75) / 1000)}K words · </span> : null}
-                              {resident ? "Ready" : e.id === "ollama" ? `~${formatSeconds(estimateLoadMs(m.sizeBytes))} to load` : "Managed by the engine"}
+                              {m.remote ? "Not on this PC" : resident ? "Ready" : e.id === "ollama" ? `~${formatSeconds(estimateLoadMs(m.sizeBytes))} to load` : "Managed by the engine"}
                             </td>
                             <td style={{ textAlign: "end" }}>
                               {m.isEmbeddingOnly ? (

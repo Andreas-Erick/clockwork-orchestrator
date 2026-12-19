@@ -138,7 +138,7 @@ export const scoreOf = (verdicts: readonly CriterionVerdict[]): number | null =>
 export function pickJudge(scan: readonly ProviderStatus[], candidate: ModelPick): { judge: ModelPick; selfJudged: boolean } {
   const others = scan
     .filter((e) => e.reachable)
-    .flatMap((e) => e.models.filter((m) => !m.isEmbeddingOnly && isChatModel(m.id, m.capabilities)).map((m) => ({ provider: e.id, model: m.id, size: m.sizeBytes ?? 0 })))
+    .flatMap((e) => e.models.filter((m) => !m.remote && !m.isEmbeddingOnly && isChatModel(m.id, m.capabilities)).map((m) => ({ provider: e.id, model: m.id, size: m.sizeBytes ?? 0 })))
     .filter((m) => !(m.provider === candidate.provider && m.model === candidate.model))
     .sort((a, b) => b.size - a.size);
   const best = others[0];

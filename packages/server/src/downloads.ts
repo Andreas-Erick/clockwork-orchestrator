@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { statfs } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { AppError, fitsInVram, isAbortError, type Download, type GpuStatus, type ProviderId } from "@co/core";
+import { AppError, fitsInVram, isAbortError, isCloudModelName, type Download, type GpuStatus, type ProviderId } from "@co/core";
 import type { EnginesService } from "./engines.ts";
 import type { Logger } from "./log.ts";
 
@@ -114,7 +114,8 @@ export function createDownloadsService(deps: {
       if (!deps.engines.provider(provider)?.pull) throw new AppError("validation_failed", "This engine can't download models from the app. Use the engine's own tools.");
       const id = randomUUID();
       const download: Download = {
-        id, provider, model, status: "starting", completedBytes: 0, totalBytes: null, bytesPerSec: null, warnings: [], error: null, startedAt: new Date().toISOString(), finishedAt: null,
+        id, provider, model, status: "starting", completedBytes: 0, totalBytes: null, bytesPerSec: null,
+        warnings: provider === "ollama" && isCloudModelName(model) ? [`${model} runs on Ollama's servers: what you send to it leaves this PC. Clockwork never picks it by itself and won't use it with files, folders, email or tasks.`] : [], error: null, startedAt: new Date().toISOString(), finishedAt: null,
       };
       downloads.set(id, download);
       const ac = new AbortController();

@@ -2,7 +2,7 @@ import type { ServerResponse } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ChatEvent, ProviderId } from "@co/core";
 import { providerFactories } from "../src/registry.ts";
-import { refusingServer, startFakeServer } from "./fake-server.ts";
+import { refusingServer, startFakeOllama } from "./fake-server.ts";
 
 /**
  * One behavioural contract every engine adapter must meet, run against each registry entry over real HTTP.
@@ -80,7 +80,7 @@ describe.each(Object.keys(providerFactories) as ProviderId[])("provider contract
   });
 
   it("streams text and ends with usage then done", async () => {
-    const srv = await startFakeServer((_req, _body, res) => {
+    const srv = await startFakeOllama((_req, _body, res) => {
       dialect.firstText(res);
       dialect.finishWithUsage(res);
     });
@@ -92,7 +92,7 @@ describe.each(Object.keys(providerFactories) as ProviderId[])("provider contract
   });
 
   it("turns an engine error into an engine_error carrying the engine's message", async () => {
-    const srv = await startFakeServer((_req, _body, res) => dialect.error(res));
+    const srv = await startFakeOllama((_req, _body, res) => dialect.error(res));
     close = srv.close;
     await expect(collect(providerFactories[id]({ baseUrl: srv.url }).chat(request, new AbortController().signal))).rejects.toMatchObject({
       code: "engine_error",
@@ -101,7 +101,7 @@ describe.each(Object.keys(providerFactories) as ProviderId[])("provider contract
   });
 
   it("reports a caller abort mid-stream as aborted", async () => {
-    const srv = await startFakeServer((_req, _body, res) => dialect.firstText(res)); // never finishes
+    const srv = await startFakeOllama((_req, _body, res) => dialect.firstText(res)); // never finishes
     close = srv.close;
     const ac = new AbortController();
     const run = (async () => {

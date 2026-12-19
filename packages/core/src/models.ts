@@ -24,7 +24,19 @@ export interface ModelCandidate {
   readonly provider: string;
   readonly model: string;
   readonly sizeBytes?: number | undefined;
+  readonly remote?: boolean | undefined;
 }
+
+/** Ollama's names for models that run on its servers: "gemma4:cloud", "gpt-oss:120b-cloud". */
+export function isCloudModelName(modelId: string): boolean {
+  return /[:-]cloud$/i.test(modelId);
+}
+
+export const remoteModelMessage = (model: string): string =>
+  `${model} runs on Ollama's servers, not on this computer, so Clockwork only uses it for plain chat: no files, folders, email or tasks. Pick a model that is installed here.`;
+
+/** Models an automatic choice may use. One that runs on someone else's servers is only ever the user's own pick. */
+const localOnly = <T extends ModelCandidate>(candidates: readonly T[]): T[] => candidates.filter((c) => !c.remote && !isCloudModelName(c.model));
 
 export function isEmbeddingModelName(modelId: string): boolean {
   return /(?:^|[/:_-])(embed|embedding|bge-m3|bge-large|bge-small|nomic-embed|mxbai-embed|snowflake-arctic-embed|harrier)/i.test(modelId);
@@ -51,8 +63,9 @@ export function isChatModel(modelId: string, capabilities?: readonly string[]): 
 
 /** The default "main" model: the largest generative one that fits in GPU memory; without size data, the first one. */
 export function pickMainModel<T extends ModelCandidate>(candidates: readonly T[], totalMb: number | null): T | null {
-  const generative = candidates.filter((c) => isChatModel(c.model));
-  const pool = generative.length > 0 ? generative : candidates;
+  const local = localOnly(candidates);
+  const generative = local.filter((c) => isChatModel(c.model));
+  const pool = generative.length > 0 ? generative : local;
   const sized = pool.filter((c) => c.sizeBytes !== undefined);
   if (totalMb === null || sized.length === 0) return pool[0] ?? null;
   const fitting = sized.filter((c) => fitsInVram(c.sizeBytes, totalMb)).sort((a, b) => (b.sizeBytes ?? 0) - (a.sizeBytes ?? 0));
@@ -61,15 +74,16 @@ export function pickMainModel<T extends ModelCandidate>(candidates: readonly T[]
 
 /** The "fast" model: the smallest generative one, for quick questions and routing ([MS] p.1–3 tiers). */
 export function pickFastModel<T extends ModelCandidate>(candidates: readonly T[]): T | null {
-  const generative = candidates.filter((c) => isChatModel(c.model));
-  const pool = generative.length > 0 ? generative : candidates;
+  const local = localOnly(candidates);
+  const generative = local.filter((c) => isChatModel(c.model));
+  const pool = generative.length > 0 ? generative : local;
   const sized = pool.filter((c) => c.sizeBytes !== undefined).sort((a, b) => (a.sizeBytes ?? 0) - (b.sizeBytes ?? 0));
   return sized[0] ?? null;
 }
 
 /** Pick an installed embedding checkpoint if one exists (prefers tiny CPU/co-resident friendly ones first). */
 export function pickEmbeddingModel<T extends ModelCandidate>(candidates: readonly T[]): T | null {
-  const embedders = candidates.filter((c) => isEmbeddingModelName(c.model));
+  const embedders = localOnly(candidates).filter((c) => isEmbeddingModelName(c.model));
   if (embedders.length === 0) return null;
   return [...embedders].sort((a, b) => (a.sizeBytes ?? 5e8) - (b.sizeBytes ?? 5e8))[0] ?? null;
 }
@@ -256,6 +270,7 @@ export function inferModelDiagnostics(
   }
   if (/gemma[-_:]?4/i.test(modelId)) {
     qualityWarnings.push("Strong at math, algorithms and visual reasoning, but avoid assigning multi-file repository bug-fixing loops.");
+    qualityWarnings.push("Often guesses instead of saying it doesn't know. Give it the source when facts matter.");
   }
   if (/muse[-_:]?glimmer/i.test(modelId)) {
     qualityWarnings.push("High MCP tool-calling accuracy, but high open-domain hallucination rate—pair with Workspace RAG grounding.");

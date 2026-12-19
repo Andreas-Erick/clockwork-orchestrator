@@ -109,7 +109,7 @@ export function createEnginesService(deps: {
 
   /** GPU memory the installed search model takes while it stays loaded beside the chat model. */
   function embedderMb(): number {
-    const installed = scan.filter((s) => s.reachable && deps.providers.get(s.id)?.embed).flatMap((s) => s.models.map((m) => ({ provider: s.id, model: m.id, sizeBytes: m.sizeBytes })));
+    const installed = scan.filter((s) => s.reachable && deps.providers.get(s.id)?.embed).flatMap((s) => s.models.map((m) => ({ provider: s.id, model: m.id, sizeBytes: m.sizeBytes, remote: m.remote })));
     const embedder = pickEmbeddingModel(installed);
     return embedder ? (measuredFootprintMb.get(key(embedder.provider, embedder.model)) ?? estimateFootprintMb(embedder.sizeBytes ?? 6e8)) : 0;
   }
@@ -351,6 +351,7 @@ export function createEnginesService(deps: {
     estimateSwapMs(provider, model) {
       const p = deps.providers.get(provider);
       if (!p?.capabilities(model).loadUnload) return 0;
+      if (service.modelInfo(provider, model)?.remote) return 0;
       if (resident.some((r) => r.provider === provider && r.model === model)) return 0;
       const measured = measuredLoadMs.get(key(provider, model));
       if (measured !== undefined) return Math.round(measured);
