@@ -114,7 +114,7 @@ export interface ChatSwitches {
   readonly queryRewrite: boolean;
   /** Documents that fit the context are sent whole instead of in parts. */
   readonly wholeDocument: boolean;
-  /** Auto thinks before answering questions that combine parts of a document or folder. */
+  /** Auto thinks before answering a question about a document or folder (ADR-0029). */
   readonly sourceThinking: boolean;
 }
 export const ALL_SWITCHES: ChatSwitches = { directives: true, claimCheck: true, queryRewrite: true, wholeDocument: true, sourceThinking: true };

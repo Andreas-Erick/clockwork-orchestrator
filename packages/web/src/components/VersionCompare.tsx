@@ -14,7 +14,7 @@ const SWITCHES: readonly { id: keyof BenchVersion["switches"]; label: string; hi
   { id: "directives", label: "Writing guidance", hint: "The short instructions added for emails, summaries and other writing." },
   { id: "claimCheck", label: "Statement check", hint: "Compares statements with the source and rewrites those it doesn't support." },
   { id: "wholeDocument", label: "Read documents whole", hint: "Sends a document in one piece when it fits, instead of reading it in parts." },
-  { id: "sourceThinking", label: "Think when combining", hint: "Lets the model think first when a question needs several parts of a document." },
+  { id: "sourceThinking", label: "Think about documents", hint: "Lets the model think before it answers a question about a document. Not used for summaries." },
   { id: "queryRewrite", label: "Rewrite follow-ups", hint: "Turns a follow-up into a full question before searching. Single-question tests don't use it." },
 ];
 const TONE = { ok: "pill pill--ok", danger: "pill pill--warn", muted: "pill" } as const;

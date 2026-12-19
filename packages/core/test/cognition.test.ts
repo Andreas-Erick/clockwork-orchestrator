@@ -52,6 +52,16 @@ describe("cognitive effort router", () => {
     expect([level("balanced", false), level("deep", true)]).toEqual([true, "high"]);
   });
 
+  it("thinks before answering a question about a given text, but not for summaries, writing or without a text", () => {
+    const auto = (message: string, hasSource: boolean) => classifyCognitiveEffort(message, "auto", true, true, hasSource).resolved;
+    for (const q of ["How many patients finished the trial?", "And what were the limitations?", "Compare the two offers", "What is the deadline?"]) {
+      expect(auto(q, true), q).toBe("balanced");
+      expect(auto(q, false), q).toBe("instant");
+    }
+    for (const q of ["Summarise this paper in 5 bullet points", "Can you draft a reply to this?", "Translate this", "Thanks!"]) expect(auto(q, true), q).toBe("instant");
+    expect(classifyCognitiveEffort("How many finished?", "instant", true, true, true).resolved).toBe("instant"); // the user's choice wins
+  });
+
   it("applies concise CoT directive on non-thinking models without setting thinkParam", () => {
     const d = classifyCognitiveEffort("Prove that sqrt(2) is irrational.", "deep", false, false);
     expect(d.thinkParam).toBeUndefined();

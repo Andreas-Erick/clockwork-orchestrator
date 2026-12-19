@@ -278,6 +278,8 @@ Each is written up as an ADR with the alternatives that lost.
   Answers that rest on the model's memory are marked.
 - [0028](docs/adr/0028-sorting-email-from-the-users-own-decisions.md)
   Sorting email from the user's own decisions, as a second opinion.
+- [0029](docs/adr/0029-thinking-about-documents.md)
+  Thinking before answering questions about a document, as measured.
 
 ## Goals and non-goals
 

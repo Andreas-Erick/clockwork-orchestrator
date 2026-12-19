@@ -44,11 +44,14 @@ const TRIVIAL_PATTERNS =
   /^(?:hi|hello|hey|thanks|thank you|ok|okay|summarize|translate|rewrite|shorten|paraphrase|format|fix typos?|what is|who is|define|list \d+)\b/i;
 
 const ABOUT_WRITING = /\b(?:summari[sz]e|summary|sum up|tl;?dr|overview|key (?:points|findings|takeaways)|main points|translate|rewrite|rephrase|proofread|write|draft|reply|shorten)\b/i;
-const COMBINES =
-  /\b(?:compare[ds]?|comparison|contrast|differ(?:s|ent|ence|ences)?|versus|vs|both|between|combined?|overall|in total|total|altogether|sum|left|remain(?:s|ing)?|more than|less than|largest|smallest|highest|lowest|most|least|best|worst|earliest|latest|actually|really|in the end|consistent|contradict\w*|agree|conflict\w*|why|explain|how (?:many|much|long|large|big)|if|suitable|eligible|qualif(?:y|ies)|on what date|by what date)\b/i;
+const ASKS = /\?|^\s*(?:who|what|when|where|which|whose|how|why|is|are|was|were|do|does|did|can|could|should|has|have|compare|contrast|explain|find|check|list|tell me|by|on|at|in)\b/i;
 
-/** A question about a given text whose answer usually needs several places in it, not one lookup. */
-const combinesSource = (question: string): boolean => COMBINES.test(question) && !ABOUT_WRITING.test(question);
+/**
+ * A question about a given text, rather than a request to write. It isn't narrowed to questions that look hard: the
+ * wording doesn't show whether an answer needs one place or three, and on plain lookups thinking cost seconds, not
+ * accuracy (ADR-0029).
+ */
+const asksAboutSource = (message: string): boolean => ASKS.test(message) && !ABOUT_WRITING.test(message);
 
 /**
  * The setting to send. An engine replaces a level the model doesn't have with the model's own default, silently, so
@@ -66,7 +69,7 @@ export function classifyCognitiveEffort(
   supportsThinking: boolean,
   /** Settings the model accepts; a backend that can't say gets true for named levels, false for on/off only. */
   levels: boolean | readonly (boolean | string)[] = false,
-  /** A document or passages go with the question: Auto then thinks when the answer needs more than one place in them. */
+  /** A document or passages go with the question: Auto then thinks before answering. */
   hasSource = false,
 ): EffortDecision {
   const trimmed = prompt.trim();
@@ -96,9 +99,9 @@ export function classifyCognitiveEffort(
     if (TRIVIAL_PATTERNS.test(trimmed) && score < 3) {
       score = 0;
     }
-    if (hasSource && score < 2 && combinesSource(trimmed)) {
+    if (hasSource && score < 2 && asksAboutSource(trimmed)) {
       score = 2;
-      matched.unshift("combines parts of your text");
+      matched.unshift("question about your text");
     }
 
     if (score >= 4) {
