@@ -3,11 +3,13 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import type { ServerResponse } from "node:http";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { assessPlanRisk, type ChatStreamEvent } from "@co/core";
+import { assessPlanRisk, type ChatStreamEvent, type TriageReply } from "@co/core";
 import { startFakeServer } from "../../providers/test/fake-server.ts";
 import { CREDENTIALS_FILE, ACCESS_DENIED_MESSAGE, EXPIRED_MESSAGE, GMAIL_SCOPE, buildDraftMime, createGmailService, htmlToText, type GmailService } from "../src/gmail.ts";
 import { UNTRUSTED_EMAIL_NOTE, gmailDraft, gmailLabel, gmailRead, gmailSearch } from "../src/gmail-tools.ts";
 import { createLogger } from "../src/log.ts";
+import { openStore } from "../src/store.ts";
+import { createTriageService } from "../src/triage.ts";
 import { dpapiSecretStore, plainSecretStore } from "../src/secret-store.ts";
 import { isSecretFile } from "../src/path-guard.ts";
 import { TOOLS, toolCatalog, type ToolContext } from "../src/tools.ts";
@@ -362,6 +364,66 @@ describe("Gmail over the API and in a delegated run", () => {
     await waitForTaskState(app, id, "done");
     expect(JSON.parse(apiCalls(g).find((c) => c.url.endsWith("batchModify"))!.body)).toEqual({ ids: ["msg00002"], addLabelIds: [], removeLabelIds: ["INBOX"] });
     expect((await taskView(app, id)).toolCalls[0]?.status).toBe("done");
+  });
+
+  it("learns labels only from a change or a ticked confirmation, shows them next time, and never in a sensitive folder", async () => {
+    const g = await fakeGoogle();
+    const plan = { reasoning: "Sort.", subtasks: [{ goal: "Archive msg00001 and msg00002", tools: ["gmail_label", "gmail_search"], check: { kind: "none" } }] };
+    const { app } = await bootApp({
+      host: { gmailEndpoints: endpointsFor(g) },
+      ollama: fakeOllama({
+        chat: (_req, raw, res) => {
+          const body = JSON.parse(raw) as { format?: { properties?: Record<string, unknown> }; messages: { role: string }[] };
+          const props = body.format?.properties ?? {};
+          const say = (o: unknown) => void res.end(ndjson([{ message: { content: JSON.stringify(o) } }, { done: true }]));
+          if ("subtasks" in props) return say(plan);
+          if ("outcome" in props) return say({ reasoning: "ok", outcome: "completed", summary: "Done." });
+          const answered = body.messages.some((m) => m.role === "tool");
+          res.end(ndjson(answered ? [{ message: { content: "Done." } }, { done: true }] : [{ message: { tool_calls: [{ function: { name: "gmail_label", arguments: { ids: ["msg00001", "msg00002"], remove: ["INBOX"] } } }] } }, { done: true }]));
+        },
+      }),
+    });
+    const { authUrl } = (await (await postJson(app, "/api/gmail/connect", CLIENT)).json()) as { authUrl: string };
+    await finishSignIn(g, authUrl);
+    const ws = await createWorkspace(app, tempDir("co-ws-"));
+    const run = async (workspaceId: string, decision: object) => {
+      const id = await startTask(app, workspaceId, "Sort my mail");
+      await waitForTaskState(app, id, "awaiting_plan_approval");
+      await postJson(app, `/api/tasks/${id}/approve`);
+      const call = (await waitForTaskState(app, id, "awaiting_tool_approval")).toolCalls.find((c) => c.status === "pending_approval")!;
+      await postJson(app, `/api/tool-calls/${call.id}/decision`, decision);
+      await waitForTaskState(app, id, "done");
+      return call.preview.kind === "email_labels" ? call.preview.usual : null;
+    };
+    const learned = () => getJson<TriageReply>(app, "/api/triage");
+
+    expect(await run(ws, { decision: "approve" })).toEqual([]);
+    expect((await learned()).total).toBe(0);
+
+    // The user keeps only the receipt in the change, so the other email's "leave it" is a decision too.
+    await run(ws, { decision: "edit", args: { ids: ["msg00002"], remove: ["INBOX"] } });
+    expect((await learned()).entries.map((e) => [e.sender, e.chosen]).sort()).toEqual([[expect.any(String), ""], ["shop@example.com", "-INBOX"]].sort());
+
+    await run(ws, { decision: "approve", rememberLabels: true });
+    expect((await learned()).total).toBe(2); // the same two emails, decided again
+
+    const secret = ((await (await postJson(app, "/api/workspaces", { path: tempDir("co-secret-"), sensitive: true })).json()) as { workspace: { id: string } }).workspace.id;
+    await fetch(`${app.url}/api/triage`, { method: "DELETE" });
+    expect(await run(secret, { decision: "approve", rememberLabels: true })).toBeUndefined();
+    expect((await learned()).total).toBe(0);
+  });
+
+  it("tells the model what the user usually chose for a sender, and forgets it with the account", async () => {
+    const { ctx } = await connected();
+    const store = openStore(":memory:");
+    onCleanup(() => store.close());
+    const triage = createTriageService(store.database);
+    for (const id of ["old1", "old2"]) triage.record("me@example.com", { id, threadId: id, from: "shop@example.com", subject: "Receipt", snippet: "" }, { add: [], remove: [] }, { add: ["Money"], remove: ["INBOX"] });
+    const found = await gmailSearch.run({ query: "in:inbox", max: 5 }, { ...ctx, triage });
+    expect(found).toContain("The user's own choice for this sender, 2 times so far: add Money, archive.");
+    expect(found.match(/The user's own choice/g)).toHaveLength(1);
+    const preview = await gmailLabel.preview({ ids: ["msg00002"], add: [], remove: ["INBOX"] }, { ...ctx, triage });
+    expect(preview).toMatchObject({ usual: [{ id: "msg00002", change: "+Money · -INBOX", basis: "sender", times: 2, differs: true }] });
   });
 });
 

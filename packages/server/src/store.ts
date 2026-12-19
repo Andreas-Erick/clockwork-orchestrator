@@ -393,6 +393,25 @@ export const MIGRATIONS: readonly { version: number; sql: string }[] = [
     `,
   },
   {
+    // The user's own decisions about email labels (ADR-0028): the sender and word counts, never the text.
+    version: 19,
+    sql: `
+      CREATE TABLE triage_labels (
+        id TEXT PRIMARY KEY,
+        message_id TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        account TEXT NOT NULL,
+        sender TEXT NOT NULL,
+        words_json TEXT NOT NULL,
+        proposed TEXT NOT NULL,
+        chosen TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE (account, message_id)
+      );
+      CREATE INDEX triage_labels_sender ON triage_labels(account, sender);
+    `,
+  },
+  {
     // Writing Bench comparisons between two versions of the app (ADR-0024).
     version: 17,
     sql: "ALTER TABLE writing_answers ADD COLUMN version TEXT NOT NULL DEFAULT '';",

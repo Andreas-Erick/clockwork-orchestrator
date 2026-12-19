@@ -5,6 +5,7 @@ import {
   SUBTASK_TOKEN_BUDGET,
   assertNever,
   assessPlanRisk,
+  describeLabelChange,
   searchesWithoutAskingBlocker,
   isTerminalTask,
   outsideContentBefore,
@@ -19,6 +20,7 @@ import {
 import { ApiError, api, subscribeTask } from "../api/client.ts";
 import { useArmed, useNow } from "../lib/hooks.ts";
 import { modKey } from "../lib/format.ts";
+import { usualTitle } from "../lib/triage-view.ts";
 import { draftEditProblem, labelEditProblem, recipientsOf, splitList, webEditProblem } from "../lib/gate-edit.ts";
 import { gateShortcut } from "../lib/gate-keys.ts";
 import { outsideSummary } from "../lib/outside-view.ts";
@@ -290,6 +292,7 @@ export function ApprovalGate({
   const [mode, setMode] = useState<"review" | "edit" | "deny">("review");
   const [reason, setReason] = useState("");
   const [rememberRule, setRememberRule] = useState(false);
+  const [rememberLabels, setRememberLabels] = useState(false);
   const p = call.preview;
   const initialEditText =
     p.kind === "write"
@@ -331,6 +334,8 @@ export function ApprovalGate({
     }
   };
 
+  const approve = () => void decide({ decision: "approve", ...(p.kind === "email_labels" && p.usual && rememberLabels ? { rememberLabels: true } : {}) });
+
   const submitEdit = () => {
     try {
       let nextArgs: Record<string, unknown>;
@@ -358,7 +363,7 @@ export function ApprovalGate({
         const remove = splitList(removeText);
         const problem = labelEditProblem(keepIds.size, add, remove);
         if (problem) return onError(problem);
-        nextArgs = { ids: [...keepIds], add, remove };
+        nextArgs = { ...call.args, ids: [...keepIds], add, remove };
       } else {
         nextArgs = JSON.parse(editedText) as Record<string, unknown>;
       }
@@ -393,7 +398,7 @@ export function ApprovalGate({
       targetTag: target?.tagName ?? "",
       targetEditable: target?.isContentEditable ?? false,
     });
-    if (action === "approve") (e.preventDefault(), void decide({ decision: "approve" }));
+    if (action === "approve") (e.preventDefault(), approve());
     if (action === "edit" && canEdit) (e.preventDefault(), setMode("edit"));
     if (action === "deny") (e.preventDefault(), setMode("deny"));
   };
@@ -592,15 +597,33 @@ export function ApprovalGate({
               ) : null}
             </p>
             <ul className="gate__list" aria-label="Emails">
-              {p.messages.map((m) => (
-                <li key={m.id}>
-                  {m.subject || "(no subject)"} <span className="muted">· {m.from}</span>
-                </li>
-              ))}
+              {p.messages.map((m) => {
+                const usual = p.usual?.find((u) => u.id === m.id);
+                return (
+                  <li key={m.id}>
+                    {m.subject || "(no subject)"} <span className="muted">· {m.from}</span>
+                    {usual ? (
+                      <>
+                        {" "}
+                        <span className={usual.differs ? "pill pill--warn pill--wrap" : "pill pill--wrap"} title={usualTitle(usual)}>
+                          {usual.differs ? "You usually chose: " : "As you usually chose: "}
+                          {describeLabelChange(usual.change)}
+                        </span>
+                      </>
+                    ) : null}
+                  </li>
+                );
+              })}
             </ul>
             <p className="gate__path">
               in <code>{p.account}</code>
             </p>
+            {p.usual ? (
+              <label className="toggle toggle--block" title="Changes you make with Edit are always remembered. Approving without this tick teaches nothing. See or delete what is remembered under Connections.">
+                <input type="checkbox" checked={rememberLabels} onChange={(e) => setRememberLabels(e.target.checked)} />
+                These labels are right: remember them for emails like these
+              </label>
+            ) : null}
           </>
         )
       ) : p.kind === "web" && mode === "edit" ? (
@@ -682,7 +705,7 @@ export function ApprovalGate({
           </>
         ) : (
           <>
-            <button type="button" className="btn btn--primary" disabled={pending} onClick={() => void decide({ decision: "approve" })} aria-keyshortcuts="A">
+            <button type="button" className="btn btn--primary" disabled={pending} onClick={() => approve()} aria-keyshortcuts="A">
               Approve <kbd>A</kbd>
             </button>
             {canEdit ? (

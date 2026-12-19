@@ -7,6 +7,7 @@ import { AppError, type ToolPreview, type ToolSpec } from "@co/core";
 import { lineDiff } from "./diff.ts";
 import type { GmailMailboxes } from "./gmail.ts";
 import { GMAIL_TOOL_NAMES, gmailDraft, gmailLabel, gmailRead, gmailSearch } from "./gmail-tools.ts";
+import type { TriageService } from "./triage.ts";
 import type { WebClient } from "./web-search.ts";
 import { WEB_TOOL_NAMES, webRead, webSearch } from "./web-tools.ts";
 import { isInsideAppData, isSecretFile, resolveInside } from "./path-guard.ts";
@@ -136,6 +137,8 @@ export interface ToolContext {
   readonly signal: AbortSignal;
   /** The connected mailboxes, when Gmail is connected (ADR-0009, ADR-0019 for several accounts). */
   readonly gmail?: GmailMailboxes | undefined;
+  /** The user's earlier label decisions (ADR-0028). Absent in sensitive folders. */
+  readonly triage?: TriageService | undefined;
   /** OCR readings already made for a PDF (by SHA-256), so scanned pages read once show up here too. */
   readonly ocrCache?: (sha256: string) => ReadonlyMap<number, string>;
   /** Present only when the task was started with web research (ADR-0014). */

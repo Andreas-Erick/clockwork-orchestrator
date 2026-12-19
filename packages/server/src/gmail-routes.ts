@@ -1,8 +1,9 @@
 import { AppError, ConnectGmailBody, GmailSignInBody } from "@co/core";
 import type { GmailService } from "./gmail.ts";
 import { SECURITY_HEADERS, readJsonBody, sendJson, type Route } from "./http.ts";
+import type { TriageService } from "./triage.ts";
 
-export function buildGmailRoutes(gmail: GmailService): Route[] {
+export function buildGmailRoutes(gmail: GmailService, triage: TriageService): Route[] {
   const noContent = (res: Parameters<Route["handler"]>[0]["res"]) => {
     res.writeHead(204, SECURITY_HEADERS);
     res.end();
@@ -43,6 +44,7 @@ export function buildGmailRoutes(gmail: GmailService): Route[] {
           throw new AppError("validation_failed", "That isn't an email address.");
         }
         await gmail.disconnect(account);
+        triage.removeAccount(account);
         noContent(res);
       },
     },

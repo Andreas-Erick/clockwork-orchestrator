@@ -41,6 +41,7 @@ import { GmailDraftInput } from "./gmail-tools.ts";
 import type { OcrService } from "./ocr.ts";
 import type { WebClient } from "./web-search.ts";
 import { audienceOf, type LessonService } from "./lessons.ts";
+import type { TriageService } from "./triage.ts";
 import type { RagService } from "./rag.ts";
 import { WEB_TOOL_NAMES } from "./web-tools.ts";
 import type { ProfileRegistry } from "./profiles.ts";
@@ -316,6 +317,8 @@ export function createDelegationService(deps: {
   web?: WebClient;
   /** Remembers how the user changes email drafts before approving them. */
   lessons?: LessonService;
+  /** The user's label decisions, learned from approvals they changed or confirmed (ADR-0028). */
+  triage?: TriageService;
   /** The folder index, for folder_search. */
   rag?: RagService;
 }): DelegationService {
@@ -666,6 +669,7 @@ export function createDelegationService(deps: {
       readOnly: ws.readOnly,
       signal,
       gmail: deps.gmail?.isConnected() ? deps.gmail.mailboxes() : undefined,
+      triage: ws.sensitive ? undefined : deps.triage,
       ...(deps.ocr ? { ocrCache: deps.ocr.cached } : {}),
       web: task.webResearch ? deps.web : undefined,
       folderSearch: folderIndexed(ws)
@@ -694,6 +698,8 @@ export function createDelegationService(deps: {
     }
     let effectiveData = parsed.data;
     let editedByUser = false;
+    let labelsConfirmed = false;
+    const proposedPreview = preview;
     let record = tasks.insertToolCall({
       taskId: task.id,
       subtaskId: sub.id,
@@ -763,9 +769,25 @@ export function createDelegationService(deps: {
           editedByUser: true,
         });
       } else {
+        labelsConfirmed = decision.rememberLabels === true;
         record = tasks.updateToolCall(record.id, { status: "running", decidedAt });
       }
       emit(task.id);
+    }
+
+    // Only a change or a ticked confirmation is a decision. Agreeing without reading would teach the model's own mistakes.
+    if (ctx.triage && ctx.gmail && preview.kind === "email_labels" && proposedPreview.kind === "email_labels" && (editedByUser || labelsConfirmed)) {
+      try {
+        const account = preview.account;
+        const kept = new Set(preview.messages.map((m) => m.id));
+        for (const email of await ctx.gmail.pick(account).summaries(proposedPreview.messages.map((m) => m.id), signal)) {
+          // An email the user took out of the change stays as it was, which is a decision too.
+          ctx.triage.record(account, email, proposedPreview, kept.has(email.id) ? preview : { add: [], remove: [] });
+        }
+      } catch (err) {
+        if (signal.aborted) throw err;
+        deps.log.warn("triage_record_failed", { err });
+      }
     }
 
     // What the user made of an email draft is the lesson; a sensitive folder's text is never kept.

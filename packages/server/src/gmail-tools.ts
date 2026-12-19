@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AppError, GMAIL_FORBIDDEN_LABELS, GmailMessageId, type ToolPreview } from "@co/core";
+import { AppError, GMAIL_FORBIDDEN_LABELS, GmailMessageId, describeLabelChange, labelChangeKey, type ToolPreview } from "@co/core";
 import { buildDraftMime, type DraftParts, type GmailClient, type GmailLabel, type GmailMailboxes, type GmailSummary } from "./gmail.ts";
 import type { ToolContext, ToolDefinition } from "./tools.ts";
 
@@ -32,9 +32,16 @@ const oneLine = (s: string, max: number) => {
   return t.length > max ? `${t.slice(0, max - 1)}…` : t;
 };
 
-function formatSummary(m: GmailSummary & { readonly account?: string }, i: number): string {
+/** For the model: what the user did with earlier mail from this sender, or mail like it. */
+function habitNote(m: GmailSummary, account: string, ctx: ToolContext): string {
+  const usual = ctx.triage?.usual(account, m);
+  if (!usual) return "";
+  return usual.basis === "sender" ? `The user's own choice for this sender, ${usual.times} times so far: ${describeLabelChange(usual.change)}.` : `For emails like this the user usually chose: ${describeLabelChange(usual.change)}.`;
+}
+
+function formatSummary(m: GmailSummary & { readonly account?: string; readonly habit?: string }, i: number): string {
   const subject = oneLine(m.subject, 120) || "(no subject)";
-  return `${i + 1}. id=${m.id}${m.account ? ` · account=${m.account}` : ""} · ${m.date} UTC · From: ${oneLine(m.from, 80)} · Subject: ${subject} · [${m.labels.join(", ")}]\n   ${oneLine(m.snippet, 200)}`;
+  return `${i + 1}. id=${m.id}${m.account ? ` · account=${m.account}` : ""} · ${m.date} UTC · From: ${oneLine(m.from, 80)} · Subject: ${subject} · [${m.labels.join(", ")}]\n   ${oneLine(m.snippet, 200)}${m.habit ? `\n   ${m.habit}` : ""}`;
 }
 
 export const gmailSearch = define({
@@ -53,14 +60,15 @@ export const gmailSearch = define({
     if (targets.length === 1) {
       const found = await targets[0]!.search(args.query, args.max, ctx.signal);
       if (found.length === 0) return `No emails match "${args.query}"${boxes.all.length > 1 ? ` in ${targets[0]!.account}` : ""}.`;
-      const tagged = boxes.all.length > 1 ? found.map((m) => ({ ...m, account: targets[0]!.account })) : found;
+      const box = targets[0]!.account;
+      const tagged = found.map((m) => ({ ...m, habit: habitNote(m, box, ctx), ...(boxes.all.length > 1 ? { account: box } : {}) }));
       return `${UNTRUSTED_EMAIL_NOTE}\n${found.length} email${found.length === 1 ? "" : "s"} for "${args.query}", newest first:\n${tagged.map(formatSummary).join("\n")}`;
     }
     // Every account, newest first across them, still at most `max` in all. One account failing doesn't hide the others.
     const results = await Promise.allSettled(targets.map((c) => c.search(args.query, args.max, ctx.signal)));
     if (ctx.signal.aborted) throw ctx.signal.reason;
     const found = results
-      .flatMap((r, i) => (r.status === "fulfilled" ? r.value.map((m) => ({ ...m, account: targets[i]!.account })) : []))
+      .flatMap((r, i) => (r.status === "fulfilled" ? r.value.map((m) => ({ ...m, account: targets[i]!.account, habit: habitNote(m, targets[i]!.account, ctx) })) : []))
       .sort((a, b) => b.date.localeCompare(a.date))
       .slice(0, args.max);
     const failed = results.flatMap((r, i) => (r.status === "rejected" ? [`${targets[i]!.account}: ${r.reason instanceof Error ? r.reason.message : String(r.reason)}`] : []));
@@ -155,6 +163,11 @@ export const gmailLabel = define({
   async preview(args, ctx): Promise<ToolPreview> {
     const gmail = gmailOf(ctx, args.account);
     const [{ add, remove }, messages] = await Promise.all([planLabels(args, gmail, ctx.signal), gmail.summaries(args.ids, ctx.signal)]);
+    const proposed = labelChangeKey({ add: [...add.found.map((l) => l.name), ...add.missing], remove: remove.found.map((l) => l.name) });
+    const usual = messages.flatMap((m) => {
+      const u = ctx.triage?.usual(gmail.account, m);
+      return u ? [{ ...u, differs: u.change !== proposed }] : [];
+    });
     return {
       kind: "email_labels",
       account: gmail.account,
@@ -162,6 +175,7 @@ export const gmailLabel = define({
       add: [...add.found.map((l) => l.name), ...add.missing],
       remove: remove.found.map((l) => l.name),
       created: add.missing,
+      ...(ctx.triage ? { usual } : {}),
     };
   },
   async run(args, ctx) {

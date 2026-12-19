@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ProviderId } from "./schemas.ts";
+import { UsualLabels } from "./triage.ts";
 import { SUBTASK_TRANSITIONS, TASK_TRANSITIONS, type SubtaskState, type TaskState } from "./lifecycle.ts";
 
 /**
@@ -282,6 +283,8 @@ export const ToolPreview = z.discriminatedUnion("kind", [
     remove: z.array(z.string()),
     /** Labels that don't exist yet and will be created. */
     created: z.array(z.string()),
+    /** What the user usually does with these emails. Absent where nothing is learned (sensitive folders). */
+    usual: z.array(UsualLabels).optional(),
   }),
   z.strictObject({ kind: z.literal("none") }),
 ]);
@@ -387,7 +390,11 @@ export function searchesWithoutAskingBlocker(plan: Plan, opts: { webResearch: bo
   return null;
 }
 export const DecideToolCallBody = z.discriminatedUnion("decision", [
-  z.strictObject({ decision: z.literal("approve") }),
+  z.strictObject({
+    decision: z.literal("approve"),
+    /** Email labels: the user ticked that these are right and should be remembered. A plain approval teaches nothing. */
+    rememberLabels: z.boolean().optional(),
+  }),
   z.strictObject({
     decision: z.literal("edit"),
     args: z.record(z.string(), z.unknown()),

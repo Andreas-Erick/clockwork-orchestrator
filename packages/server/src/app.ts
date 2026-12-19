@@ -49,6 +49,8 @@ import { buildResearchRoutes } from "./research-routes.ts";
 import { createEditsService } from "./edits.ts";
 import { buildLessonRoutes } from "./lesson-routes.ts";
 import { createLessonService } from "./lessons.ts";
+import { createTriageService } from "./triage.ts";
+import { buildTriageRoutes } from "./triage-routes.ts";
 import { buildEditsRoutes } from "./edits-routes.ts";
 import { createTracer, type Tracer } from "./telemetry.ts";
 
@@ -141,10 +143,12 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
     secrets,
   });
   const lessons = createLessonService(store.database);
+  const triage = createTriageService(store.database);
   const delegation = createDelegationService({
     web,
     rag,
     lessons,
+    triage,
     tasks,
     engines,
     scheduler,
@@ -201,7 +205,8 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
     ...buildBenchRoutes(bench),
     ...buildGoldenRoutes({ golden, horologist, profiles, regulator, tasks }),
     ...buildIntelRoutes(intel),
-    ...buildGmailRoutes(gmail),
+    ...buildGmailRoutes(gmail, triage),
+    ...buildTriageRoutes(triage),
     ...buildDocumentRoutes(ocr),
     ...buildWritingRoutes(writing),
     ...buildWebRoutes(webSettings, web),
