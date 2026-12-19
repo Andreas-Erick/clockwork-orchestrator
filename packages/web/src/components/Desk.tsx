@@ -58,7 +58,7 @@ type Overlay =
   | { kind: "connections"; focus: ConnectionFocus }
   | { kind: "intel" }
   | { kind: "schedules"; goal: string }
-  | { kind: "research" }
+  | { kind: "research"; question: string }
   | { kind: "editor" };
 
 interface Toast {
@@ -361,6 +361,9 @@ export function Desk() {
     [selection, workspaceId, loadRuns, prefs.workerModel, prefs.escalationModel, prefs.webResearch, installedRefs],
   );
 
+  /** Stable, so finished turns don't re-render while a reply streams. */
+  const onLookUp = useCallback((question: string) => setOverlay({ kind: "research", question }), []);
+
   const newConversation = useCallback(() => {
     stop();
     setConversationId(null);
@@ -598,7 +601,7 @@ export function Desk() {
         run: () => openCatalog(),
       },
       { id: "editor", group: "Actions", title: "Edit with suggestions…", keywords: "edit proofread grammar rewrite improve suggestions track changes essay paper email", run: () => setOverlay({ kind: "editor" }) },
-      { id: "research", group: "Actions", title: "Research report…", keywords: "research report sources citations papers literature review web search ieee", run: () => setOverlay({ kind: "research" }) },
+      { id: "research", group: "Actions", title: "Research report…", keywords: "research report sources citations papers literature review web search ieee", run: () => setOverlay({ kind: "research", question: "" }) },
       { id: "schedules", group: "Actions", title: "Scheduled tasks…", keywords: "schedule repeat daily morning every weekday recurring automatic timer", run: () => setOverlay({ kind: "schedules", goal: "" }) },
       { id: "workspaces", group: "Actions", title: "Project folders…", keywords: "folders workspaces delegate rag instincts rules mcp tools", run: () => setOverlay({ kind: "workspaces" }) },
       { id: "connect-gmail", group: "Actions", title: gmailConnected ? "Gmail accounts…" : "Connect Gmail…", keywords: "gmail email inbox mail google connect account", run: () => setOverlay({ kind: "connections", focus: "gmail" }) },
@@ -668,7 +671,7 @@ export function Desk() {
         onOpenIntel={() => setOverlay({ kind: "intel" })}
         onOpenBench={() => setOverlay({ kind: "bench" })}
         onOpenWriting={() => setOverlay({ kind: "writing" })}
-        onOpenResearch={() => setOverlay({ kind: "research" })}
+        onOpenResearch={() => setOverlay({ kind: "research", question: "" })}
         onOpenEditor={() => setOverlay({ kind: "editor" })}
         onOpenWorkspaces={() => setOverlay({ kind: "workspaces" })}
         onOpenConnections={() => setOverlay({ kind: "connections", focus: null })}
@@ -705,6 +708,7 @@ export function Desk() {
             webResearch={prefs.webResearch}
             onWebResearchChange={(webResearch) => setPrefs({ webResearch })}
             onSend={onSend}
+            onLookUp={onLookUp}
             onRemoveDocument={() => void removeDocument()}
             largerModel={largerModel?.model ?? null}
             onUseLargerModel={() => largerModel && selectModel(largerModel.provider, largerModel.model)}
@@ -875,6 +879,7 @@ export function Desk() {
 
       <ResearchSheet
         open={overlay.kind === "research"}
+        initialQuestion={overlay.kind === "research" ? overlay.question : ""}
         workspaces={workspaces}
         workspaceId={workspaceId}
         selection={selection ? { provider: selection.provider, model: selection.model } : null}

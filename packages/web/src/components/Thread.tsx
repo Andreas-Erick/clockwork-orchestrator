@@ -41,6 +41,7 @@ interface Props {
   readonly onWritingModeChange: (mode: "normal" | "academic_ieee") => void;
   readonly webResearch: boolean;
   readonly onWebResearchChange: (on: boolean) => void;
+  readonly onLookUp: (question: string) => void;
   readonly onSend: (content: string, attachment?: ChatAttachment) => Promise<boolean>;
   readonly onRemoveDocument: () => void;
   readonly largerModel: string | null;
@@ -328,12 +329,15 @@ const Turn = memo(function Turn({
   onRetry,
   prompt,
   onPin,
+  onLookUp,
 }: {
   message: StoredMessage;
   onRetry: (() => void) | null;
   /** The user message this answer replied to; null when there is none to pin. */
   prompt: string | null;
   onPin: (target: PinTarget) => void;
+  /** Opens a research report with this question filled in. */
+  onLookUp: (question: string) => void;
 }) {
   if (message.role === "user") {
     return (
@@ -356,6 +360,16 @@ const Turn = memo(function Turn({
         </details>
       ) : null}
       {message.content ? <Markdown source={message.content} /> : null}
+      {message.receipt?.fromMemory && message.status === "complete" ? (
+        <p className="memory-note">
+          From the model's memory. Nothing was looked up.
+          {prompt ? (
+            <button type="button" className="btn btn--quiet" title="Opens a research report with this question. You approve each search before it is sent." onClick={() => onLookUp(prompt)}>
+              Look this up
+            </button>
+          ) : null}
+        </p>
+      ) : null}
       {message.receipt ? <GlassBoxReceipt message={message} /> : null}
       {prompt && message.content && message.status === "complete" ? (
         <div className="turn__actions">
@@ -706,6 +720,7 @@ export function Thread(props: Props) {
               onRetry={m.status === "error" && i === messages.length - 1 && lastUserContent && !streaming ? () => void submit(lastUserContent) : null}
               prompt={promptFor.get(m.id) ?? null}
               onPin={onPin}
+              onLookUp={props.onLookUp}
             />
           ))}
           {thread.notice ? (

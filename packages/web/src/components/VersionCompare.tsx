@@ -9,11 +9,12 @@ type Side = { readonly name: string; readonly model: string; readonly switches: 
 
 const hint = { margin: 0, color: "var(--ink-2)", fontSize: "var(--fs-small)" } as const;
 const keyOf = (m: ModelRef) => `${m.provider}|${m.model}`;
-const ALL_ON: BenchVersion["switches"] = { directives: true, claimCheck: true, queryRewrite: true, wholeDocument: true };
+const ALL_ON: BenchVersion["switches"] = { directives: true, claimCheck: true, queryRewrite: true, wholeDocument: true, sourceThinking: true };
 const SWITCHES: readonly { id: keyof BenchVersion["switches"]; label: string; hint: string }[] = [
   { id: "directives", label: "Writing guidance", hint: "The short instructions added for emails, summaries and other writing." },
   { id: "claimCheck", label: "Statement check", hint: "Compares statements with the source and rewrites those it doesn't support." },
   { id: "wholeDocument", label: "Read documents whole", hint: "Sends a document in one piece when it fits, instead of reading it in parts." },
+  { id: "sourceThinking", label: "Think when combining", hint: "Lets the model think first when a question needs several parts of a document." },
   { id: "queryRewrite", label: "Rewrite follow-ups", hint: "Turns a follow-up into a full question before searching. Single-question tests don't use it." },
 ];
 const TONE = { ok: "pill pill--ok", danger: "pill pill--warn", muted: "pill" } as const;

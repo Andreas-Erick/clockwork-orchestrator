@@ -19,6 +19,8 @@ import { SOURCE_KIND_LABEL, defaultPicks, gapSteps, mergeGathered, mergePicks, p
 
 interface Props {
   readonly open: boolean;
+  /** Filled in when the sheet is opened from a reply ("Look this up"); empty otherwise. */
+  readonly initialQuestion: string;
   readonly workspaces: readonly Workspace[];
   readonly workspaceId: string | null;
   readonly selection: { readonly provider: ProviderId; readonly model: string } | null;
@@ -37,7 +39,7 @@ const SOURCES: readonly { id: ResearchSearchSource; label: string }[] = [
 ];
 
 /** Research reports (ADR-0017): question → sub-questions and searches you approve → sources you pick → cited report. */
-export function ResearchSheet({ open, workspaces, workspaceId, selection, onClose }: Props) {
+export function ResearchSheet({ open, initialQuestion, workspaces, workspaceId, selection, onClose }: Props) {
   const ref = useModalDialog(open, onClose);
   const [stage, setStage] = useState<Stage>("ask");
   const [question, setQuestion] = useState("");
@@ -61,6 +63,14 @@ export function ResearchSheet({ open, workspaces, workspaceId, selection, onClos
   useEffect(() => {
     if (!open) abortRef.current?.abort();
   }, [open]);
+  useEffect(() => {
+    if (!open || !initialQuestion) return;
+    setQuestion(initialQuestion.slice(0, 2_000));
+    setUseWeb(true);
+    // A report that is still open isn't thrown away for a new question.
+    setError(stage === "ask" ? null : "Your last research is still open. Press Start over to look up the new question.");
+    // only opening the sheet with a question fills it in
+  }, [open, initialQuestion]);
 
   const folder = workspaces.find((w) => w.id === workspaceId) ?? null;
   const folderUsable = folder !== null && !folder.sensitive;

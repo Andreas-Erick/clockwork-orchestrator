@@ -43,6 +43,13 @@ const QUANT_OR_DATA_PATTERN =
 const TRIVIAL_PATTERNS =
   /^(?:hi|hello|hey|thanks|thank you|ok|okay|summarize|translate|rewrite|shorten|paraphrase|format|fix typos?|what is|who is|define|list \d+)\b/i;
 
+const ABOUT_WRITING = /\b(?:summari[sz]e|summary|sum up|tl;?dr|overview|key (?:points|findings|takeaways)|main points|translate|rewrite|rephrase|proofread|write|draft|reply|shorten)\b/i;
+const COMBINES =
+  /\b(?:compare[ds]?|comparison|contrast|differ(?:s|ent|ence|ences)?|versus|vs|both|between|combined?|overall|in total|total|altogether|sum|left|remain(?:s|ing)?|more than|less than|largest|smallest|highest|lowest|most|least|best|worst|earliest|latest|actually|really|in the end|consistent|contradict\w*|agree|conflict\w*|why|explain|how (?:many|much|long|large|big)|if|suitable|eligible|qualif(?:y|ies)|on what date|by what date)\b/i;
+
+/** A question about a given text whose answer usually needs several places in it, not one lookup. */
+const combinesSource = (question: string): boolean => COMBINES.test(question) && !ABOUT_WRITING.test(question);
+
 /**
  * The setting to send. An engine replaces a level the model doesn't have with the model's own default, silently, so
  * only listed ones are sent. "xhigh" and "max" come last: they are meant to run far past the app's thinking limit.
@@ -59,6 +66,8 @@ export function classifyCognitiveEffort(
   supportsThinking: boolean,
   /** Settings the model accepts; a backend that can't say gets true for named levels, false for on/off only. */
   levels: boolean | readonly (boolean | string)[] = false,
+  /** A document or passages go with the question: Auto then thinks when the answer needs more than one place in them. */
+  hasSource = false,
 ): EffortDecision {
   const trimmed = prompt.trim();
   const suggestPal = QUANT_OR_DATA_PATTERN.test(trimmed);
@@ -86,6 +95,10 @@ export function classifyCognitiveEffort(
     }
     if (TRIVIAL_PATTERNS.test(trimmed) && score < 3) {
       score = 0;
+    }
+    if (hasSource && score < 2 && combinesSource(trimmed)) {
+      score = 2;
+      matched.unshift("combines parts of your text");
     }
 
     if (score >= 4) {

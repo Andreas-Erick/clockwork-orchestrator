@@ -31,6 +31,7 @@ import type { Logger } from "./log.ts";
 import type { ProfileRegistry } from "./profiles.ts";
 import { academicDirective, checkIeeeCitations, citationErrors, citationRepairPrompt, numberSources, withoutReferences } from "./academic.ts";
 import { checkAgainstSource, checkConstraints, describeConstraints, detectWritingKind, hasConstraints, parseConstraints, writingDirective, writingRepairPrompt } from "./writing-checks.ts";
+import { restsOnMemory } from "./memory-note.ts";
 import { readYes } from "./answer-probability.ts";
 import { checkClaims, claimRepairPrompt, openClaims, summarizeClaims, type CheckedClaim, type Evidence } from "./claim-check.ts";
 import { readDocument, readsWhole, type ActiveDocument } from "./document-reading.ts";
@@ -113,8 +114,10 @@ export interface ChatSwitches {
   readonly queryRewrite: boolean;
   /** Documents that fit the context are sent whole instead of in parts. */
   readonly wholeDocument: boolean;
+  /** Auto thinks before answering questions that combine parts of a document or folder. */
+  readonly sourceThinking: boolean;
 }
-export const ALL_SWITCHES: ChatSwitches = { directives: true, claimCheck: true, queryRewrite: true, wholeDocument: true };
+export const ALL_SWITCHES: ChatSwitches = { directives: true, claimCheck: true, queryRewrite: true, wholeDocument: true, sourceThinking: true };
 
 export interface SendOptions {
   readonly switches?: Partial<ChatSwitches>;
@@ -317,6 +320,7 @@ export function createChatService(deps: {
               requestedEffort,
               caps.thinking,
               modelInfo?.architecture?.thinkingLevels ?? Boolean(caps.thinkLevels),
+              switches.sourceThinking && (activeDoc !== null || Boolean(body.workspaceId && deps.rag)),
             );
             const thinkingActive = Boolean(effortDecision.thinkParam);
             const sanitized = sanitizePromptForThinkingModel(body.content, thinkingActive);
@@ -719,7 +723,7 @@ export function createChatService(deps: {
               let writingCheck: IntelligenceReceipt["writingCheck"];
               const constraints = writingKind || body.writingMode ? parseConstraints(body.content) : {};
               const sourceText = writingKind === "summary" && activeDoc ? activeDoc.content : null;
-              // Figures the user gave earlier in the conversation are theirs to use, whatever the document says.
+              // What the user wrote in this conversation, so far: their own figures and names aren't the model's claims.
               const userFigures = [body.content, ...earlier.filter((m) => m.role === "user").map((m) => m.content)].join("\n");
               if (content.trim() && (hasConstraints(constraints) || sourceText)) {
                 const problemsIn = (text: string) => [
@@ -906,6 +910,7 @@ export function createChatService(deps: {
                       },
                     }
                   : {}),
+                ...(!reading && !ragResult?.citations.length && !mailLookups.length && !palCalls.length && restsOnMemory(content, body.content, userFigures) ? { fromMemory: true } : {}),
                 ...(searchedAs ? { searchedAs } : {}),
                 ...(palCalls.length > 0 ? { palCalls } : {}),
                 ...(mailLookups.length > 0 ? { mailLookups } : {}),

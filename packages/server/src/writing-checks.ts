@@ -174,23 +174,22 @@ function figuresIn(text: string): Set<string> {
   return out;
 }
 
+const isSignificant = (raw: string): boolean => /[.%$€£¥]/.test(raw) || /\d[,.]\d{3}/.test(raw) || canonical(raw).replace(/\D/g, "").length >= 2;
+
+/** Figures worth checking in a text that `known` doesn't contain, as written. */
+export function significantFigures(text: string, known: string): string[] {
+  const allowed = figuresIn(known);
+  return [...new Set([...text.matchAll(FIGURE)].map((m) => m[0].trim()).filter((raw) => isSignificant(raw) && !allowed.has(canonical(raw)) && !allowed.has(canonical(raw).replace(/\.0+$/, ""))))];
+}
+
 /** Figures and page references in a summary that the source (or the user's own request) doesn't contain. */
 export function checkAgainstSource(reply: string, source: string, request: string): WritingProblem[] {
-  const allowed = new Set([...figuresIn(source), ...figuresIn(request)]);
   const pages = new Set(pagesInText(source));
   const body = reply.replace(FENCE, "");
   // Page references are checked as pages, not as figures; list numbering isn't a figure either.
   const withoutPages = body.replace(PAGE_REF, " ").replace(/^\s{0,3}\d{1,3}[.)]\s/gm, " ").replace(/\[\d{1,3}(?:[,–-]\s*\d{1,3})*\]/g, " ");
   const problems: WritingProblem[] = [];
-  const unknown: string[] = [];
-  for (const m of withoutPages.matchAll(FIGURE)) {
-    const raw = m[0].trim();
-    const c = canonical(raw);
-    const digits = c.replace(/\D/g, "");
-    const significant = /[.%$€£¥]/.test(raw) || /\d[,.]\d{3}/.test(raw) || digits.length >= 2;
-    if (!significant || allowed.has(c) || allowed.has(c.replace(/\.0+$/, ""))) continue;
-    if (!unknown.includes(raw)) unknown.push(raw);
-  }
+  const unknown = significantFigures(withoutPages, `${source}\n${request}`);
   if (unknown.length) {
     problems.push({ kind: "figure_not_in_source", detail: `These figures aren't in the document: ${unknown.slice(0, 8).join(", ")}${unknown.length > 8 ? ", …" : ""}.` });
   }

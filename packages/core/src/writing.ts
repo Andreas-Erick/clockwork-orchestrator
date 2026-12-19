@@ -109,7 +109,7 @@ export type WritingStreamEvent = z.infer<typeof WritingStreamEvent>;
 export const BenchVersion = z.strictObject({
   label: z.string().trim().min(1).max(60),
   candidate: ModelPick,
-  switches: z.strictObject({ directives: z.boolean(), claimCheck: z.boolean(), queryRewrite: z.boolean(), wholeDocument: z.boolean() }),
+  switches: z.strictObject({ directives: z.boolean(), claimCheck: z.boolean(), queryRewrite: z.boolean(), wholeDocument: z.boolean(), sourceThinking: z.boolean().default(true) }),
 });
 export type BenchVersion = z.infer<typeof BenchVersion>;
 

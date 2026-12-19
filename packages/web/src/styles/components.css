@@ -1115,6 +1115,8 @@ dialog.drawer[open] { animation: slide-in var(--t-space) var(--ease-out); }
 .bench-dial__fill { display: block; block-size: 100%; background: var(--ok); }
 .bench-dial__fill--stated { background: var(--accent); }
 
+.memory-note { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-1) var(--s-2); margin: 0; color: var(--ink-2); font-size: var(--fs-small); }
+.memory-note .btn { min-block-size: 28px; padding-inline: var(--s-2); font-size: var(--fs-meta); }
 .turn__actions { display: flex; gap: var(--s-2); margin-block-start: var(--s-1); }
 .turn__actions .btn { min-block-size: 28px; padding-inline: var(--s-2); font-size: var(--fs-meta); }
 

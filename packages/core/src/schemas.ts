@@ -290,6 +290,8 @@ export const IntelligenceReceipt = z.strictObject({
       rerankTopScore: z.number().optional(),
     })
     .optional(),
+  /** The reply states names, dates or figures that came only from the model's memory: nothing was looked up (ADR-0027). */
+  fromMemory: z.boolean().optional(),
   /** The Movement Profile (sampling + chat conventions) the call used, e.g. "qwen3/thinking@1". */
   profile: z.string().max(80).optional(),
   /** Receipt "complications": where the turn's time went. */
