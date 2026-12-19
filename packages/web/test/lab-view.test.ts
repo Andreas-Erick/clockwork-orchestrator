@@ -6,6 +6,7 @@ const run = { model: "m", totalCases: 24, difference: 0.08, low: -0.04, high: 0.
 describe("what a test of the model shows", () => {
   it("claims a gain only when the interval does", () => {
     expect(labVerdict({ ...run, verdict: "unclear" })).toMatchObject({ label: "Can't tell them apart", tone: "muted", detail: expect.stringContaining("+8 points with Clockwork, likely between −4 and +20, on 24 questions") });
+    expect(labVerdict({ ...run, low: -0.001, verdict: "unclear" }).detail).toContain("between 0 and +20");
     expect(labVerdict({ ...run, verdict: "better" }).label).toBe("Clockwork helps m");
     expect(labVerdict({ ...run, verdict: "worse" })).toMatchObject({ label: "m does better alone", tone: "danger" });
   });

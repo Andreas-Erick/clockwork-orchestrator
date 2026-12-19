@@ -101,14 +101,20 @@ for tasks you start with it (each call approved).
 - **Gmail** (optional): delegated runs can search and read your mail,
   and, after you approve each one, add labels, archive and save reply
   drafts. Nothing is ever sent or deleted. Drafts you rewrite become
-  examples for the next one; you can see and delete them.
+  examples for the next one, and label changes you correct or confirm
+  are shown as "you usually chose…"; you can see and delete both.
 - **Observability**: optional OpenTelemetry GenAI spans to a local
   collector (no message content by default, never for sensitive
   workspaces), and a "where the time went" breakdown on each reply.
 - **Models & engines**: VRAM breakdown, model catalog fitted to your
   GPU, one-click engine start with `q8_0` KV cache.
-- **Test my model**: an A/B run comparing the model alone vs. with
-  Clockwork, on your hardware (`Ctrl+Shift+L`).
+- **Test my model**: the same questions and documents, answered by the
+  model alone and by Clockwork, checked by code. Wrong answers and
+  honest "I don't know" answers are counted apart (`Ctrl+Shift+L`).
+- **Answers from memory are marked**: a reply that states names, dates
+  or figures without a source says so, with a button to look it up.
+- **Local means local**: Ollama's cloud models are never chosen
+  automatically and are refused for files, folders, email and tasks.
 - **AI News**: on demand, ranks current open-weight models per task
   from 9 allowlisted sources (`Ctrl+Shift+I`).
 - **3D ops floor** (Three.js) where agents walk between stations and
@@ -266,6 +272,12 @@ Each is written up as an ADR with the alternatives that lost.
   Comparing versions of the app, with "can't tell" as a result.
 - [0025](docs/adr/0025-learning-from-the-users-edits.md)
   Learning from the user's edits, by example only.
+- [0026](docs/adr/0026-models-that-run-elsewhere.md)
+  Models that run on Ollama's servers are refused by default.
+- [0027](docs/adr/0027-answers-from-memory-are-marked.md)
+  Answers that rest on the model's memory are marked.
+- [0028](docs/adr/0028-sorting-email-from-the-users-own-decisions.md)
+  Sorting email from the user's own decisions, as a second opinion.
 
 ## Goals and non-goals
 

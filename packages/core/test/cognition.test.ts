@@ -43,6 +43,15 @@ describe("cognitive effort router", () => {
     expect(d.thinkingBudgetTokens).toBe(6_144);
   });
 
+  it("sends only a thinking level the model has, because engines swap an unknown one for the default without saying so", () => {
+    const qwen38 = [false, "low", "medium", "xhigh"];
+    const level = (effort: "balanced" | "deep", levels: boolean | (boolean | string)[]) => classifyCognitiveEffort("x", effort, true, levels).thinkParam;
+    expect([level("balanced", qwen38), level("deep", qwen38)]).toEqual(["low", "medium"]);
+    expect([level("balanced", ["low", "medium", "high"]), level("deep", ["low", "medium", "high"])]).toEqual(["low", "high"]);
+    expect([level("balanced", [false, true]), level("deep", [false, true])]).toEqual([true, true]); // on/off only
+    expect([level("balanced", false), level("deep", true)]).toEqual([true, "high"]);
+  });
+
   it("applies concise CoT directive on non-thinking models without setting thinkParam", () => {
     const d = classifyCognitiveEffort("Prove that sqrt(2) is irrational.", "deep", false, false);
     expect(d.thinkParam).toBeUndefined();

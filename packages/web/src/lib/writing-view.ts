@@ -14,7 +14,11 @@ export function parseFacts(text: string): string[] {
   return [...new Set(text.split(/\r?\n/).map((l) => l.trim().slice(0, 200)).filter(Boolean))].slice(0, 20);
 }
 
-const points = (x: number): string => `${x > 0 ? "+" : x < 0 ? "−" : ""}${Math.abs(Math.round(x * 100))}`;
+/** A share as signed points: "+8", "−4", "0". */
+export function points(x: number): string {
+  const p = Math.round(x * 100);
+  return `${p > 0 ? "+" : p < 0 ? "−" : ""}${Math.abs(p)}`;
+}
 
 /** The result in one plain sentence. "Can't tell" is a real outcome, and it says how big a gain would have shown. */
 export function comparisonVerdict(c: WritingComparison): { label: string; tone: "ok" | "danger" | "muted"; detail: string } {
