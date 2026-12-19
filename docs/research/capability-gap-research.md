@@ -417,6 +417,27 @@ This needs a user who has signed in to Ollama and pulled a cloud model. **It fol
 
 ---
 
+## 7a. What was built, and what measuring it showed (2026-12-19)
+
+| Recommendation | Result |
+|---|---|
+| 5.1 Cloud models | Built as proposed, with the check in the provider so that it fails closed ([ADR-0026](../adr/0026-models-that-run-elsewhere.md)) |
+| 5.2 Thinking about documents | Built, for questions ([ADR-0029](../adr/0029-thinking-about-documents.md)). An 8B went from 35% to 85% on questions that combine passages; for the 27B the gain could be chance. Not tried for reports |
+| 5.3 Answers from memory | Built ([ADR-0027](../adr/0027-answers-from-memory-are-marked.md)). The extra sentence in the system prompt had no effect and was left out |
+| 5.4 Sorting email | Built ([ADR-0028](../adr/0028-sorting-email-from-the-users-own-decisions.md)). The word model tests itself on the user's decisions and stays off until it clearly beats going by the sender |
+| 5.5 Benches | Built. Both sides of the Lab get the same material, and guesses are counted apart from "doesn't know" |
+| 5.6 Catalogue | Gemma 4 warning added. **Muse Glimmer 1.5 was not measured:** it needs Ollama 0.40.25, which is only a release candidate so far |
+| 5.7 Start again | **Dropped, as proposed for this outcome.** Ten writing tasks, each given in four messages and as one restated request, graded by code: 8B 92% against 96% (-7 to +18 points, three runs), 27B 94% against 99% (0 to +13, two runs). Neither is clear. What went missing was mostly a length or format limit from an earlier message, which the app's own check reads only from the latest one |
+
+Answers to the questions in 7.2:
+
+- **1.** A cloud stub did win the choice for reading pages whenever it reported vision. Now it is never considered.
+- **2.** Yes for an 8B at 4 bits, see above. Unproven for the 27B.
+- **3.** Ollama lists `low`, `medium` and `xhigh` for Qwen3.8-27B, with `medium` as the default. Deep had been running at `medium`.
+- **4.** Not measured directly. On 36 easier questions the installed 4-bit files never said that they didn't know.
+
+---
+
 ## 8. Sources
 
 **Benchmarks, first-party pages (read 2026-12-19)**

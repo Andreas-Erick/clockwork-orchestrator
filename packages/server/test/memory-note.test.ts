@@ -25,7 +25,7 @@ describe("a reply that rests on the model's memory", () => {
     ["Write a short story about a lighthouse", "The keeper, whose name was Elias Thorn, had lived there since 1911."],
     ["I have 3 apples and Dana Cole has 14. Who has more?", "It is clear that Dana Cole has more, with 14."],
     ["How do I stay focused while working?", "Take short breaks, turn off notifications and work on one thing at a time."],
-    ["Shorten my email to Ms Ortiz", "Dear Ms Ortiz, I will send it by Friday. Best, Andre Novak"],
+    ["Shorten my email to Ms Ortiz", "Dear Ms Ortiz, I will send it by Friday. Best, Tom Novak"],
     ["Draft a polite reply that says no", "Thank you for asking. I can't make it this time, but I hope it goes well."],
     ["What should I cook tonight?", "A vegetable soup is quick. Serve it with bread."],
   ])("is left alone: %s", (request, reply) => expect(note(request, reply)).toBe(false));
