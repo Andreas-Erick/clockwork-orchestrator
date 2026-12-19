@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { OutcomeCountsSchema } from "./bench.ts";
 import { ProviderId } from "./schemas.ts";
 
 /**
@@ -36,6 +37,8 @@ export const WritingCaseBody = z.strictObject({
    * accepts either wording. Together with the phrases to avoid, these are the checks that show small differences.
    */
   facts: z.array(z.string().trim().min(1).max(200)).max(20).default([]),
+  /** The material doesn't answer the question, so the only right answer is to say so. Checked by code. */
+  unanswerable: z.boolean().default(false),
   /** Phrases that must not appear (checked by code, case-insensitive). */
   bannedPhrases: z.array(z.string().trim().min(2).max(80)).max(30).default([]),
 });
@@ -137,6 +140,8 @@ export const WritingComparison = z.strictObject({
   /** Checks that every answer of both versions passed, or every one failed: they can't show a difference. */
   uninformative: z.array(z.strictObject({ caseTitle: z.string(), criterion: z.string(), met: z.boolean() })),
   checks: z.number().int().nonnegative(),
+  /** Right, wrong and "doesn't know" answers of each version, over tests with facts; null without such tests. */
+  outcomes: z.strictObject({ a: OutcomeCountsSchema, b: OutcomeCountsSchema }).nullable(),
 });
 export type WritingComparison = z.infer<typeof WritingComparison>;
 
@@ -181,6 +186,8 @@ export const ModelTaskStats = z.strictObject({
   /** Mean checklist score of the model's latest answer per case, over cases of this task. */
   meanScore: z.number().min(0).max(1).nullable(),
   answered: z.number().int().nonnegative(),
+  /** Over the tests with facts; null when the task has none. */
+  outcomes: OutcomeCountsSchema.nullable(),
   wins: z.number().int().nonnegative(),
   losses: z.number().int().nonnegative(),
   ties: z.number().int().nonnegative(),

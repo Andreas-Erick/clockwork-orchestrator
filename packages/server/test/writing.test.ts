@@ -205,6 +205,7 @@ describe("comparing two versions of the app", () => {
     expect([reveal.a.model, reveal.b.model].sort()).toEqual(["With (m)", "Without (m)"]);
     const summary = await getJson<WritingSummary>(app, "/api/writing/summary");
     expect(summary.versionChoices).toEqual([{ a: "With", b: "Without", aWins: 1, bWins: 0, ties: 0, clear: false }]);
+    expect(done?.type === "done" && done.comparison.outcomes).toEqual({ a: { right: 0, wrong: 12, declined: 0 }, b: { right: 12, wrong: 0, declined: 0 } });
     expect(summary.stats).toEqual([]); // a comparison of versions isn't a measure of the model alone
   });
 });

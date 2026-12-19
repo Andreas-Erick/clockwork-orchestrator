@@ -142,9 +142,15 @@ engine version, and compared with the previous one case by case.
 
 ## Test my model (A/B)
 
-Runs a fixed set of cases twice on your model, once raw and once with
-the compound techniques above, and reports pass rate, tokens and
-time for each.
+Asks your model the same questions twice: once on its own, with the
+engine's default settings, and once through Clockwork's own chat. Both
+sides get the same question and the same document. Most questions are
+about short invented documents: find a fact, combine two pages, or
+notice that the answer isn't there. The rest are calculations and SQL.
+Code checks the answers, so there is no grading model. Wrong answers
+and honest "I don't know" answers are counted apart, tokens and time
+are shown beside the result, and the verdict is "can't tell" unless the
+95% interval rules out chance.
 
 ## AI News
 

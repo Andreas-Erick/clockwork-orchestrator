@@ -17,13 +17,14 @@ import {
 // ---------- assertions ----------
 
 /** The checks a chat case can use. Planner/report checks come from pinned task runs, not from this form. */
-export type ChatAssertionKind = "contains" | "not_contains" | "regex" | "number_close" | "json_valid" | "code_verified";
+export type ChatAssertionKind = "contains" | "not_contains" | "regex" | "number_close" | "declines" | "json_valid" | "code_verified";
 
 export const CHAT_ASSERTION_KINDS: readonly { kind: ChatAssertionKind; label: string; hint: string }[] = [
   { kind: "contains", label: "Contains", hint: "The answer must include this text (not case-sensitive unless ticked)." },
   { kind: "not_contains", label: "Doesn't contain", hint: "The answer must not include this text." },
   { kind: "regex", label: "Matches pattern", hint: "A regular expression the answer must match, e.g. \\b42\\b." },
   { kind: "number_close", label: "Number close to", hint: "Some number in the answer must be within the tolerance of this value." },
+  { kind: "declines", label: "Says it doesn't know", hint: "For a question without an answer: guessing fails, saying so passes." },
   { kind: "json_valid", label: "Valid JSON", hint: "The whole answer must parse as JSON." },
   { kind: "code_verified", label: "Code checks out", hint: "The answer's code blocks must run without errors in the sandbox." },
 ];
@@ -39,7 +40,7 @@ export interface AssertionDraft {
 export const EMPTY_DRAFT: AssertionDraft = { kind: "contains", value: "", tolerance: "0", caseSensitive: false };
 
 export function draftNeedsValue(kind: ChatAssertionKind): boolean {
-  return kind !== "json_valid" && kind !== "code_verified";
+  return kind !== "declines" && kind !== "json_valid" && kind !== "code_verified";
 }
 
 /** Same number reading as the server's grader: commas dropped, optional minus and decimals. */
@@ -106,6 +107,8 @@ export function draftToAssertion(d: AssertionDraft): DraftResult {
       if (tol === null || tol < 0 || tol > 1e9) return { ok: false, error: "The tolerance must be zero or a positive number." };
       return { ok: true, assertion: { kind: "number_close", value: n, tolerance: tol } };
     }
+    case "declines":
+      return { ok: true, assertion: { kind: "declines" } };
     case "json_valid":
       return { ok: true, assertion: { kind: "json_valid" } };
     case "code_verified":
@@ -147,6 +150,8 @@ export function describeAssertion(a: GoldenAssertion): string {
       return `matches /${a.pattern}/`;
     case "number_close":
       return a.tolerance === 0 ? `has the number ${a.value}` : `has a number within ±${a.tolerance} of ${a.value}`;
+    case "declines":
+      return "says it doesn't know";
     case "json_valid":
       return "is valid JSON";
     case "code_verified":

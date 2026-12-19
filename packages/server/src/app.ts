@@ -183,7 +183,7 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
     },
   });
   const downloads = createDownloadsService({ engines, gpu, env, log: log.child({ domain: "downloads" }) });
-  const bench = createBenchService({ engines, scheduler, log: log.child({ domain: "bench" }) });
+  const bench = createBenchService({ engines, scheduler, chat, store, log: log.child({ domain: "bench" }) });
   const intel = createIntelRadarService({
     db: store.database,
     engines,

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { BenchVersion, ProviderId, WritingCase, WritingComparison } from "@co/core";
 import { ApiError, streamWritingCompare } from "../api/client.ts";
+import { outcomeLine } from "../lib/lab-view.ts";
 import { comparisonVerdict } from "../lib/writing-view.ts";
 
 type ModelRef = { readonly provider: ProviderId; readonly model: string };
@@ -146,6 +147,11 @@ export function VersionCompare({
             {verdict.label}
           </span>
           <p style={{ margin: 0, overflowWrap: "anywhere" }}>{verdict.detail}</p>
+          {result.outcomes ? (
+            <p style={{ margin: 0, overflowWrap: "anywhere" }}>
+              Tests with facts: {result.a}: {outcomeLine(result.outcomes.a)}. {result.b}: {outcomeLine(result.outcomes.b)}.
+            </p>
+          ) : null}
           {result.uninformative.length ? (
             <details>
               <summary>

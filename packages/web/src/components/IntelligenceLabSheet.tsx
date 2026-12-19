@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import type { BenchCaseInfo, BenchCaseResult, BenchRunSummary, ProviderId } from "@co/core";
+import { BENCH_CATEGORY_LABELS, type BenchCaseInfo, type BenchCaseResult, type BenchRunSummary, type ProviderId } from "@co/core";
 import { ApiError, api, streamBenchRun } from "../api/client.ts";
 import { useModalDialog } from "../lib/hooks.ts";
+import { OUTCOME_LABELS, OUTCOME_MARKS, labVerdict, outcomeLine } from "../lib/lab-view.ts";
+
+const SIDE_LABELS = { raw: "Model alone", compound: "Model + Clockwork" } as const;
+const TONE = { ok: "pill pill--ok", danger: "pill pill--warn", muted: "pill" } as const;
 
 interface Props {
   readonly open: boolean;
@@ -73,6 +77,7 @@ export function IntelligenceLabSheet({ open, selection, onClose }: Props) {
     setProgressLabel(null);
   };
 
+  const verdict = summary ? labVerdict(summary) : null;
   return (
     <dialog ref={ref} className="sheet" aria-labelledby="lab-title" style={{ inlineSize: "min(860px, calc(100vw - 32px))" }}>
       {open ? (
@@ -82,9 +87,8 @@ export function IntelligenceLabSheet({ open, selection, onClose }: Props) {
               <h2 id="lab-title">Test my model</h2>
               <p
                 style={{ margin: "var(--s-1) 0 0", fontSize: "var(--fs-small)", color: "var(--ink-2)" }}
-                title="A/B test: the same local checkpoint runs 6 sealed, deterministic challenges once as an ordinary single-pass chat wrapper and once through Clockwork's compound AI pipeline."
               >
-                Does Clockwork make your model smarter? Run the same questions with and without it.
+                Does Clockwork make your model smarter? Both sides get the same questions and documents{cases.length ? ` (${cases.length})` : ""}, and the app checks the answers itself.
               </p>
             </div>
             <div style={{ display: "flex", gap: "var(--s-2)" }}>
@@ -115,30 +119,27 @@ export function IntelligenceLabSheet({ open, selection, onClose }: Props) {
             </p>
           ) : null}
 
-          {summary ? (
-            <section className="lab-scorecard" aria-label="Test summary">
-              <div className="lab-stat">
-                <span className="lab-stat__label" title="Ordinary single-pass chat (raw baseline)">Model alone</span>
-                <span className="lab-stat__value num">
-                  {summary.rawAccuracyPct}% <small>({summary.rawPassed}/{summary.totalCases})</small>
+          {summary && verdict ? (
+            <>
+              <section className="lab-scorecard" aria-label="Test summary">
+                {(["raw", "compound"] as const).map((side) => (
+                  <div key={side} className={side === "compound" ? "lab-stat lab-stat--highlight" : "lab-stat"}>
+                    <span className="lab-stat__label">{SIDE_LABELS[side]}</span>
+                    <span className="lab-stat__value num">
+                      {Math.round((summary[side].outcomes.right / summary.totalCases) * 100)}% <small>right</small>
+                    </span>
+                    <span className="lab-stat__meta num">{outcomeLine(summary[side].outcomes)}</span>
+                    <span className="lab-stat__meta num">{summary[side].tokens.toLocaleString()} tok · {(summary[side].durationMs / 1000).toFixed(1)} s</span>
+                  </div>
+                ))}
+              </section>
+              <div role="status" style={{ display: "grid", gap: "var(--s-1)" }}>
+                <span className={`${TONE[verdict.tone]} pill--wrap`} style={{ justifySelf: "start" }}>
+                  {verdict.label}
                 </span>
-                <span className="lab-stat__meta num">{summary.rawTotalTokens.toLocaleString()} tok · {(summary.rawTotalDurationMs / 1000).toFixed(1)} s</span>
+                <p style={{ margin: 0 }}>{verdict.detail}</p>
               </div>
-              <div className="lab-stat lab-stat--highlight">
-                <span className="lab-stat__label" title="Clockwork compound AI pipeline">Model + Clockwork</span>
-                <span className="lab-stat__value num">
-                  {summary.compoundAccuracyPct}% <small>({summary.compoundPassed}/{summary.totalCases})</small>
-                </span>
-                <span className="lab-stat__meta num">{summary.compoundTotalTokens.toLocaleString()} tok · {(summary.compoundTotalDurationMs / 1000).toFixed(1)} s</span>
-              </div>
-              <div className="lab-stat">
-                <span className="lab-stat__label" title="Accuracy gain with the same model weights">Improvement</span>
-                <span className="lab-stat__value num" style={{ color: summary.accuracyDeltaPct >= 0 ? "var(--ok)" : "var(--warn)" }}>
-                  {summary.accuracyDeltaPct >= 0 ? `+${summary.accuracyDeltaPct}%` : `${summary.accuracyDeltaPct}%`}
-                </span>
-                <span className="lab-stat__meta num">100% offline · {summary.model}</span>
-              </div>
-            </section>
+            </>
           ) : null}
 
           <div className="lab-cases">
@@ -148,32 +149,31 @@ export function IntelligenceLabSheet({ open, selection, onClose }: Props) {
                 <article key={c.id} className="lab-case">
                   <header className="lab-case__head">
                     <strong>{c.title}</strong>
-                    <span className="lab-case__cite">{c.researchCitation}</span>
+                    <span className="lab-case__cite">{BENCH_CATEGORY_LABELS[c.category]}</span>
                   </header>
-                  <p className="lab-case__desc">{c.description}</p>
+                  <p className="lab-case__desc" style={{ overflowWrap: "anywhere" }}>{c.question}</p>
                   {r ? (
                     <div className="lab-case__arms">
-                      <div className="lab-arm" data-pass={r.raw.passed}>
-                        <div className="lab-arm__head num">
-                          <span title="Raw baseline">{r.raw.passed ? "✓" : "✕"} Model alone</span>
-                          <span>{r.raw.tokensUsed} tok · {(r.raw.durationMs / 1000).toFixed(1)} s</span>
-                        </div>
-                        <p className="lab-arm__reason">{r.raw.reason}</p>
-                      </div>
-                      <div className="lab-arm" data-pass={r.compound.passed}>
-                        <div className="lab-arm__head num">
-                          <span title="Clockwork compound pipeline">{r.compound.passed ? "✓" : "✕"} Model + Clockwork</span>
-                          <span>{r.compound.tokensUsed} tok · {(r.compound.durationMs / 1000).toFixed(1)} s</span>
-                        </div>
-                        <p className="lab-arm__reason">{r.compound.reason}</p>
-                        <div className="receipt-badges">
-                          {r.compound.mechanismsUsed.map((m) => (
-                            <span key={m} className="pill">
-                              {m}
+                      {(["raw", "compound"] as const).map((side) => (
+                        <div key={side} className="lab-arm" data-pass={r[side].outcome === "right"}>
+                          <div className="lab-arm__head num">
+                            <span>
+                              {OUTCOME_MARKS[r[side].outcome]} {SIDE_LABELS[side]}: {OUTCOME_LABELS[r[side].outcome]}
                             </span>
-                          ))}
+                            <span>{r[side].tokensUsed} tok · {(r[side].durationMs / 1000).toFixed(1)} s</span>
+                          </div>
+                          <p className="lab-arm__reason" style={{ overflowWrap: "anywhere" }}>{r[side].error ?? r[side].answer}</p>
+                          {r[side].mechanismsUsed.length ? (
+                            <div className="receipt-badges">
+                              {r[side].mechanismsUsed.map((m) => (
+                                <span key={m} className="pill">
+                                  {m}
+                                </span>
+                              ))}
+                            </div>
+                          ) : null}
                         </div>
-                      </div>
+                      ))}
                     </div>
                   ) : null}
                 </article>

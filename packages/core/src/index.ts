@@ -12,6 +12,7 @@ export * from "./schema-compat.ts";
 export * from "./golden.ts";
 export * from "./gmail.ts";
 export * from "./paired-stats.ts";
+export * from "./answer-outcome.ts";
 export * from "./writing.ts";
 export type * from "./ports.ts";
 export * from "./llamacpp-presets.ts";

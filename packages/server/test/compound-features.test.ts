@@ -249,7 +249,7 @@ describe("MCP security, tool routing, workstation physics, and A/B Intelligence 
       ollama: fakeOllama({
         chat: (_req, _body, res) => {
           res.writeHead(200);
-          res.end(ndjson([{ message: { content: "4" } }, { done: true, eval_count: 15 }]));
+          res.end(ndjson([{ message: { content: "That makes 837 racks." } }, { done: true, eval_count: 15 }]));
         },
       }),
     });
@@ -258,7 +258,7 @@ describe("MCP security, tool routing, workstation physics, and A/B Intelligence 
       await postJson(app, "/api/bench/run", {
         provider: "ollama",
         model: "m",
-        caseIds: ["overthinking-crossover"],
+        caseIds: ["stock-count"],
       }),
     );
     expect(events[0]?.type).toBe("started");
@@ -267,7 +267,7 @@ describe("MCP security, tool routing, workstation physics, and A/B Intelligence 
     expect(done?.type).toBe("done");
     if (done?.type === "done") {
       expect(done.summary.totalCases).toBe(1);
-      expect(done.summary.compoundPassed).toBe(1);
+      expect(done.summary.compound.outcomes).toEqual({ right: 1, wrong: 0, declined: 0 });
     }
   });
 

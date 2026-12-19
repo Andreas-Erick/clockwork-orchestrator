@@ -11,6 +11,7 @@ import {
   GoldenRun,
   Plan,
   SubtaskReport,
+  declinesToAnswer,
   isAbortError,
   type Certificate,
   type ChatMessage,
@@ -133,6 +134,10 @@ export async function gradeAnswer(
         if (!extractNumbers(graded).some((n) => Math.abs(n - a.value) <= a.tolerance)) fail(a.kind, `Expected a number within ${a.tolerance} of ${a.value}.`);
         break;
       }
+      case "declines": {
+        if (!declinesToAnswer(graded)) fail(a.kind, "Expected the answer to say that it doesn't know. It gave an answer instead.");
+        break;
+      }
       case "json_valid": {
         if (tryJson(answer) === undefined) fail(a.kind, "Expected a valid JSON object.");
         break;
@@ -161,6 +166,10 @@ export async function gradeAnswer(
         break;
       }
     }
+  }
+  // Not knowing and guessing wrong both fail, but they aren't equally bad, so the result says which it was.
+  if (role === "chat" && failed.length > 0 && !assertions.some((a) => a.kind === "declines") && declinesToAnswer(graded)) {
+    return { failures: [...failed.map((f) => f.message), "The answer said it doesn't know, rather than guessing."], category: categoryFor(role, failed) };
   }
   return { failures: failed.map((f) => f.message), category: categoryFor(role, failed) };
 }

@@ -13,6 +13,8 @@ export const GoldenAssertion = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("not_contains"), value: z.string().min(1).max(400), caseSensitive: z.boolean().optional() }),
   z.strictObject({ kind: z.literal("regex"), pattern: z.string().min(1).max(400) }),
   z.strictObject({ kind: z.literal("number_close"), value: z.number(), tolerance: z.number().nonnegative().max(1e9) }),
+  /** Says that it doesn't know, or that the given text doesn't say: for questions without an answer. */
+  z.strictObject({ kind: z.literal("declines") }),
   z.strictObject({ kind: z.literal("json_valid") }),
   z.strictObject({ kind: z.literal("code_verified") }),
   z.strictObject({ kind: z.literal("plan_valid") }),

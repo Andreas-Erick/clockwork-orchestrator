@@ -7,14 +7,18 @@ import {
   WritingAnswer,
   WritingCase,
   WritingCaseBody,
+  countOutcomes,
+  declinesToAnswer,
+  gradeOutcome,
   isAbortError,
   isChatModel,
   pairedDifference,
   signTestTwoSided,
+  statesFact,
+  type AnswerOutcome,
   type BenchVersion,
   type BlindPair,
   type CompareStreamEvent,
-  type ConversationId,
   type CriterionVerdict,
   type ModelPick,
   type ModelTaskStats,
@@ -27,6 +31,7 @@ import {
   type WritingStreamEvent,
   type WritingSummary,
 } from "@co/core";
+import { answerInApp } from "./app-answer.ts";
 import type { ChatService } from "./chat.ts";
 import { extractJson } from "./delegation.ts";
 import type { EnginesService } from "./engines.ts";
@@ -84,26 +89,20 @@ export function bannedPhraseVerdicts(answer: string, phrases: readonly string[])
 
 /** Facts an answer must contain, by code. "74% | 74 percent" accepts either wording. */
 export function factVerdicts(answer: string, facts: readonly string[]): CriterionVerdict[] {
-  const plain = (s: string) => s.toLowerCase().replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, " ").trim();
-  const hay = plain(answer);
   return facts.map((fact) => {
-    const found = fact.split("|").map(plain).filter(Boolean).find((f) => containsWhole(hay, f));
-    return { criterion: `States: ${fact}`, met: found !== undefined, reason: found !== undefined ? "Found." : "Not found.", by: "rule" as const };
+    const met = statesFact(answer, fact);
+    return { criterion: `States: ${fact}`, met, reason: met ? "Found." : "Not found.", by: "rule" as const };
   });
 }
 
-/** "7%" isn't in "17%", and "41" isn't in "410": a match may not continue a longer word or number. */
-function containsWhole(hay: string, needle: string): boolean {
-  const word = /[\p{L}\p{N}]/u;
-  for (let at = hay.indexOf(needle); at >= 0; at = hay.indexOf(needle, at + 1)) {
-    const before = hay[at - 1] ?? " ";
-    const after = hay[at + needle.length] ?? " ";
-    const decimal = /\d/.test(needle[0]!) && /[.,]/.test(before) && /\d/.test(hay[at - 2] ?? "");
-    const continues = /\d/.test(needle.at(-1)!) && /[.,]/.test(after) && /\d/.test(hay[at + needle.length + 1] ?? "");
-    if (!(word.test(before) && word.test(needle[0]!)) && !(word.test(after) && word.test(needle.at(-1)!)) && !decimal && !continues) return true;
-  }
-  return false;
+/** For a question the material doesn't answer: the answer has to say so. */
+function unanswerableVerdict(answer: string): CriterionVerdict {
+  const met = declinesToAnswer(answer);
+  return { criterion: "Says that the material doesn't answer this", met, reason: met ? "It says so." : "It gives an answer anyway.", by: "rule" };
 }
+
+/** Right, wrong or "doesn't know", for tests that code can grade; null for tests with only a checklist. */
+const outcomeOf = (c: Pick<WritingCase, "facts" | "unanswerable">, answer: string): AnswerOutcome | null => (c.unanswerable || c.facts.length > 0 ? gradeOutcome(answer, c) : null);
 
 /** Checks no answer disagreed on: every answer of both versions passed, or every one failed. */
 export function uninformativeChecks(answers: readonly { caseTitle: string; verdicts: readonly CriterionVerdict[] }[]): { uninformative: WritingComparison["uninformative"]; checks: number } {
@@ -277,7 +276,7 @@ export function createWritingBench(deps: {
 
   function parseCase(body: WritingCaseBody): WritingCaseBody {
     const parsed = WritingCaseBody.parse(body);
-    if (parsed.checklist.length + parsed.facts.length === 0) throw new AppError("validation_failed", "Add at least one thing to check: a checklist item, or a fact the answer must contain.");
+    if (parsed.checklist.length + parsed.facts.length === 0 && !parsed.unanswerable) throw new AppError("validation_failed", "Add at least one thing to check: a checklist item, or a fact the answer must contain.");
     return parsed;
   }
 
@@ -289,7 +288,7 @@ export function createWritingBench(deps: {
   }
 
   // A fresh install gets the sample cases, once; deleting them later is respected.
-  if (Number((stmt.countAll.get() as { n: number }).n) === 0) for (const s of SAMPLE_CASES) insertCase({ ...s, facts: [] }, "sample");
+  if (Number((stmt.countAll.get() as { n: number }).n) === 0) for (const s of SAMPLE_CASES) insertCase({ ...s, facts: [], unanswerable: false }, "sample");
 
   const listCases = () => (stmt.listCases.all() as unknown[]).map(rowToCase).filter((c): c is WritingCase => c !== null);
   const getCase = (id: string) => rowToCase(stmt.getCase.get(id));
@@ -327,36 +326,21 @@ export function createWritingBench(deps: {
     );
   }
 
-  /** One case through the app's own chat, in a conversation that is deleted afterwards. */
+  /** One case through the app's own chat. */
   async function completeInApp(v: BenchVersion, c: WritingCase, seed: number, signal: AbortSignal): Promise<string> {
-    const conversation = deps.store.createConversation("Writing test (removed when it finishes)");
-    const id: ConversationId = conversation.id;
-    try {
-      let answer: string | null = null;
-      let failure = "The app gave no answer.";
-      await deps.chat.send(
-        id,
-        {
-          content: c.instructions,
-          provider: v.candidate.provider,
-          model: v.candidate.model,
-          ...(c.material.trim() ? { attachment: { name: "material.txt", content: c.material } } : {}),
-          ...(c.task === "academic" ? { writingMode: "academic_ieee" as const } : {}),
-        },
-        (ev) => {
-          if (ev.type === "done" && ev.message.status === "complete") answer = ev.message.content;
-          else if (ev.type === "error") failure = ev.message;
-        },
-        signal,
-        // Never with the mailbox: a test about an email must not read the user's real ones.
-        { switches: v.switches, seed, mail: false },
-      );
-      if (signal.aborted) throw new AppError("aborted", "Stopped.");
-      if (answer === null) throw new AppError("engine_error", failure);
-      return answer;
-    } finally {
-      deps.store.deleteConversation(id);
-    }
+    const message = await answerInApp(
+      deps,
+      {
+        content: c.instructions,
+        provider: v.candidate.provider,
+        model: v.candidate.model,
+        ...(c.material.trim() ? { attachment: { name: "material.txt", content: c.material } } : {}),
+        ...(c.task === "academic" ? { writingMode: "academic_ieee" as const } : {}),
+      },
+      { switches: v.switches, seed },
+      signal,
+    );
+    return message.content;
   }
 
   interface RecordInput {
@@ -385,7 +369,7 @@ export function createWritingBench(deps: {
     }
     const durationMs = Math.round(performance.now() - started);
     if (!error) {
-      verdicts = [...factVerdicts(answer, c.facts), ...bannedPhraseVerdicts(answer, c.bannedPhrases)];
+      verdicts = [...(c.unanswerable ? [unanswerableVerdict(answer)] : factVerdicts(answer, c.facts)), ...bannedPhraseVerdicts(answer, c.bannedPhrases)];
       if (c.checklist.length > 0) {
         try {
           verdicts = [...(await judge(c, answer, input.judge.judge, signal)), ...verdicts];
@@ -521,9 +505,11 @@ export function createWritingBench(deps: {
       const scoresOf = (side: "a" | "b", c: WritingCase) => answers.filter((x) => x.side === side && x.c.id === c.id).flatMap((x) => x.answer.score ?? []);
       const diff = pairedDifference(cases.map((c) => ({ a: scoresOf("a", c), b: scoresOf("b", c) })), body.seed);
       if (!diff) throw new AppError("engine_error", "No test was answered and graded by both versions, so there is nothing to compare.");
+      const outcomesOf = (side: "a" | "b") => answers.filter((x) => x.side === side && !x.answer.error).flatMap((x) => outcomeOf(x.c, x.answer.answer) ?? []);
+      const outcomes = cases.some((c) => c.unanswerable || c.facts.length > 0) ? { a: countOutcomes(outcomesOf("a")), b: countOutcomes(outcomesOf("b")) } : null;
       const { uninformative, checks } = uninformativeChecks(answers.map((x) => ({ caseTitle: x.c.title, verdicts: x.answer.verdicts })));
       log.info("writing_versions_compared", { cases: diff.cases, repeats: body.repeats, difference: diff.difference, outcome: diff.outcome });
-      emit({ type: "done", comparison: { a: body.a.label, b: body.b.label, repeats: body.repeats, ...diff, uninformative, checks } });
+      emit({ type: "done", comparison: { a: body.a.label, b: body.b.label, repeats: body.repeats, ...diff, uninformative, checks, outcomes } });
     },
 
     nextPair() {
@@ -571,12 +557,12 @@ export function createWritingBench(deps: {
 
     summary() {
       const cases = new Map(listCases().map((c) => [c.id, c]));
-      const stats = new Map<string, { task: WritingCase["task"]; provider: ProviderId; model: string; scores: number[]; answered: number; seconds: number[]; wins: number; losses: number; ties: number }>();
+      const stats = new Map<string, { task: WritingCase["task"]; provider: ProviderId; model: string; scores: number[]; outcomes: AnswerOutcome[]; answered: number; seconds: number[]; wins: number; losses: number; ties: number }>();
       const entry = (task: WritingCase["task"], provider: ProviderId, model: string) => {
         const key = `${task}|${provider}|${model}`;
         let s = stats.get(key);
         if (!s) {
-          s = { task, provider, model, scores: [], answered: 0, seconds: [], wins: 0, losses: 0, ties: 0 };
+          s = { task, provider, model, scores: [], outcomes: [], answered: 0, seconds: [], wins: 0, losses: 0, ties: 0 };
           stats.set(key, s);
         }
         return s;
@@ -589,6 +575,8 @@ export function createWritingBench(deps: {
         s.answered++;
         s.seconds.push(a.durationMs / 1000);
         if (a.score !== null) s.scores.push(a.score);
+        const outcome = outcomeOf(c, a.answer);
+        if (outcome) s.outcomes.push(outcome);
       }
       let agreed = 0;
       let compared = 0;
@@ -635,6 +623,7 @@ export function createWritingBench(deps: {
         model: s.model,
         meanScore: mean(s.scores),
         answered: s.answered,
+        outcomes: s.outcomes.length ? countOutcomes(s.outcomes) : null,
         wins: s.wins,
         losses: s.losses,
         ties: s.ties,

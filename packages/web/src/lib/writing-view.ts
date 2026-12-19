@@ -48,13 +48,15 @@ export interface CaseDraft {
   readonly checklist: string;
   /** One fact per line that a good answer must contain. */
   readonly facts: string;
+  /** The material doesn't answer the question: the answer has to say so. */
+  readonly unanswerable: boolean;
   readonly bannedPhrases: string;
 }
 
-export const EMPTY_CASE_DRAFT: CaseDraft = { title: "", task: "email_reply", instructions: "", material: "", checklist: "", facts: "", bannedPhrases: "" };
+export const EMPTY_CASE_DRAFT: CaseDraft = { title: "", task: "email_reply", instructions: "", material: "", checklist: "", facts: "", unanswerable: false, bannedPhrases: "" };
 
 export function draftFromCase(c: WritingCase): CaseDraft {
-  return { title: c.title, task: c.task, instructions: c.instructions, material: c.material, checklist: c.checklist.join("\n"), facts: c.facts.join("\n"), bannedPhrases: c.bannedPhrases.join(", ") };
+  return { title: c.title, task: c.task, instructions: c.instructions, material: c.material, checklist: c.checklist.join("\n"), facts: c.facts.join("\n"), unanswerable: c.unanswerable, bannedPhrases: c.bannedPhrases.join(", ") };
 }
 
 /** The request body, or the first thing missing in plain words. */
@@ -63,7 +65,7 @@ export function caseBodyFromDraft(d: CaseDraft): { body: WritingCaseBody } | { p
   const facts = parseFacts(d.facts);
   if (!d.title.trim()) return { problem: "Give the case a title." };
   if (!d.instructions.trim()) return { problem: "Write what the model should do." };
-  if (checklist.length + facts.length === 0) return { problem: "Add at least one checklist item or fact: something a good answer does or says." };
+  if (checklist.length + facts.length === 0 && !d.unanswerable) return { problem: "Add at least one checklist item or fact: something a good answer does or says." };
   // The server's limits (core WritingCaseBody), said here so the problem shows beside Save instead of after a request.
   if (d.title.trim().length > 200) return { problem: "Keep the title under 200 characters." };
   if (d.instructions.trim().length > 4_000) return { problem: "Keep what the model should do under 4,000 characters." };
@@ -72,7 +74,7 @@ export function caseBodyFromDraft(d: CaseDraft): { body: WritingCaseBody } | { p
   if (longItem >= 0) return { problem: `Checklist item ${longItem + 1} is longer than 300 characters. Split it into shorter checks.` };
   const bannedPhrases = parsePhrases(d.bannedPhrases);
   if (bannedPhrases.some((p) => p.length > 80)) return { problem: "A phrase to avoid is longer than 80 characters. Shorten it." };
-  return { body: { title: d.title.trim(), task: d.task, instructions: d.instructions.trim(), material: d.material, checklist, facts, bannedPhrases } };
+  return { body: { title: d.title.trim(), task: d.task, instructions: d.instructions.trim(), material: d.material, checklist, facts: d.unanswerable ? [] : facts, unanswerable: d.unanswerable, bannedPhrases } };
 }
 
 export const percent = (x: number | null): string => (x === null ? "–" : `${Math.round(x * 100)}%`);

@@ -5,6 +5,7 @@ import { useArmed, useModalDialog } from "../lib/hooks.ts";
 import { VersionCompare } from "./VersionCompare.tsx";
 import { TwoStepLabel } from "./TwoStepLabel.tsx";
 import { formatDuration } from "../lib/receipt-timings.ts";
+import { outcomeLine } from "../lib/lab-view.ts";
 import { EMPTY_CASE_DRAFT, caseBodyFromDraft, draftFromCase, judgeTrust, percent, record, statsByTask, type CaseDraft } from "../lib/writing-view.ts";
 
 type ModelRef = { readonly provider: ProviderId; readonly model: string };
@@ -184,7 +185,10 @@ function Results({
                 {g.rows.map((r) => (
                   <tr key={`${r.provider}|${r.model}`}>
                     <td style={{ overflowWrap: "anywhere", minInlineSize: "16ch" }}>{r.model}</td>
-                    <td className="num">{percent(r.meanScore)}</td>
+                    <td className="num">
+                      {percent(r.meanScore)}
+                      {r.outcomes ? <div style={{ ...hint, whiteSpace: "nowrap" }}>{outcomeLine(r.outcomes)}</div> : null}
+                    </td>
                     <td style={{ whiteSpace: "nowrap" }}>{record(r)}</td>
                     <td className="num">{r.meanSeconds === null ? "–" : formatDuration(r.meanSeconds * 1000)}</td>
                     <td className="num">{r.answered}</td>
@@ -558,7 +562,11 @@ function CasesPanel({ cases, onError, onChanged }: { readonly cases: readonly Wr
           <span title="Checked by the app itself, not by a grading model, so the result doesn't vary. The best way to notice small differences.">
             Facts the answer must contain, one per line (use | between accepted wordings, like 74% | 74 percent)
           </span>
-          <textarea rows={4} value={d.facts} onChange={(e) => set({ facts: e.target.value })} />
+          <textarea rows={4} value={d.facts} disabled={d.unanswerable} onChange={(e) => set({ facts: e.target.value })} />
+        </label>
+        <label className="toggle" title="A test for guessing: an answer passes only if it says that the material doesn't answer the question.">
+          <input type="checkbox" checked={d.unanswerable} onChange={(e) => set({ unanswerable: e.target.checked })} />
+          The material doesn't answer this question; a good answer says so
         </label>
         <label className="field">
           <span>Words, phrases or wrong figures to avoid (separate with commas, checked automatically)</span>
@@ -601,7 +609,7 @@ function CasesPanel({ cases, onError, onChanged }: { readonly cases: readonly Wr
               {c.title}
             </span>
             <span className="engine__state">
-              {WRITING_TASK_LABELS[c.task]} · {c.checklist.length + c.facts.length + c.bannedPhrases.length} checks{c.source === "sample" ? " · sample" : ""}
+              {WRITING_TASK_LABELS[c.task]} · {c.checklist.length + c.facts.length + (c.unanswerable ? 1 : 0) + c.bannedPhrases.length} checks{c.source === "sample" ? " · sample" : ""}
             </span>
             <button type="button" className="btn" onClick={() => setEditing({ id: c.id, draft: draftFromCase(c) })}>
               Edit
