@@ -430,7 +430,6 @@ export function ApprovalGate({
       <h3 className="gate__title" title={p.kind === "mcp" ? `MCP ${p.server} · ${p.tool}` : undefined}>
         ⚑ {title}
       </h3>
-      <p className="ledger__hint">Press A to approve, D to deny, E to edit — after clicking here.</p>
       {outside ? <OutsideNote content={outside} /> : null}
       {p.kind === "write" ? (
         <>
@@ -673,7 +672,7 @@ export function ApprovalGate({
 
       {mode === "deny" ? (
         <div className="field">
-          <label htmlFor={`deny-${call.id}`}>Reason for the model (optional)</label>
+          <label htmlFor={`deny-${call.id}`}>Tell the AI why (optional)</label>
           <input
             id={`deny-${call.id}`}
             autoFocus
@@ -737,6 +736,7 @@ export function RunLedger({
   sharedConnected,
   onUpdateView,
   onToast,
+  onRepeat,
 }: {
   taskId: string;
   onClose: () => void;
@@ -746,6 +746,8 @@ export function RunLedger({
   onUpdateView?: ((next: TaskView | null) => void) | undefined;
   /** The app's toast; without it, feedback shows inline in the pane. */
   onToast?: ((message: string) => void) | undefined;
+  /** Opens Scheduled tasks with this task filled in. */
+  onRepeat?: ((goal: string) => void) | undefined;
 }) {
   const usesShared = sharedView !== undefined;
   const [localView, setLocalView] = useState<TaskView | null>(null);
@@ -780,8 +782,8 @@ export function RunLedger({
 
   if (!view)
     return (
-      <aside className="ledger" aria-label="Run" aria-busy="true">
-        <p className="ledger__hint">Loading run…</p>
+      <aside className="ledger" aria-label="Task" aria-busy="true">
+        <p className="ledger__hint">Loading task…</p>
       </aside>
     );
   const { task, subtasks, toolCalls } = view;
@@ -809,11 +811,11 @@ export function RunLedger({
     try {
       await api.pinTaskAsCase(task.id);
       setPinnedTaskId(task.id);
-      const message = "Saved this run as a test case.";
+      const message = "Saved as a test question.";
       if (onToast) onToast(message);
       else setRevertNotice(message);
     } catch (err) {
-      const message = err instanceof ApiError ? err.message : "Couldn't save this run as a test case.";
+      const message = err instanceof ApiError ? err.message : "Couldn't save this as a test question.";
       if (onToast) onToast(message);
       else setError(message);
     } finally {
@@ -835,10 +837,10 @@ export function RunLedger({
   };
 
   return (
-    <aside className="ledger" aria-label="Run">
+    <aside className="ledger" aria-label="Task">
       <header className="ledger__head">
         <div style={{ minInlineSize: 0 }}>
-          <div className="ledger__eyebrow">RUN · {taskLabel(task.state).toUpperCase()}</div>
+          <div className="ledger__eyebrow">TASK · {taskLabel(task.state).toUpperCase()}</div>
           <h2 className="ledger__title">{task.goal}</h2>
           {rolesLine ? (
             <p className="ledger__hint" title={
@@ -853,7 +855,7 @@ export function RunLedger({
             {task.stage ?? (connected ? "" : "Reconnecting…")}
           </p>
         </div>
-        {/* Cancel run stops the run at once, so keep it well away from the harmless close button. */}
+        {/* Stop task stops it at once, so keep it well away from the harmless close button. */}
         <div style={{ display: "flex", gap: "var(--s-4)", flexShrink: 0 }}>
           {/* Stopping can't be undone: the first click arms it (auto-disarms after 4 s), like Revert. */}
           {active ? (
@@ -865,7 +867,7 @@ export function RunLedger({
                   className="btn btn--danger"
                   onClick={() => {
                     setCancelArmed(false);
-                    void api.cancelTask(task.id).catch((err: unknown) => setError(err instanceof ApiError ? err.message : "Couldn't cancel."));
+                    void api.cancelTask(task.id).catch((err: unknown) => setError(err instanceof ApiError ? err.message : "Couldn't stop the task. Try again."));
                   }}
                 >
                   Yes, stop
@@ -876,11 +878,11 @@ export function RunLedger({
               </div>
             ) : (
               <button type="button" className="btn btn--quiet btn--danger" onClick={() => setCancelArmed(true)}>
-                Cancel run
+                Stop task
               </button>
             )
           ) : null}
-          <button type="button" className="btn btn--quiet icon-btn" aria-label="Close run pane" onClick={onClose}>
+          <button type="button" className="btn btn--quiet icon-btn" aria-label="Close task" title="Close. The task keeps going" onClick={onClose}>
             ✕
           </button>
         </div>
@@ -925,7 +927,7 @@ export function RunLedger({
                     <span>{v.label}</span>
                     {s.escalated ? (
                       <span className="pill pill--accent" title={s.escalationReason ?? "Handed to the bigger model"}>
-                        Escalated
+                        Using the stronger model
                       </span>
                     ) : null}
                     {s.model ? <span title="Model that ran this step">{s.model}</span> : null}
@@ -933,11 +935,11 @@ export function RunLedger({
                       <span title="How sure the model was of its report, from its token probabilities">{confidenceLabel(s.confidence)}</span>
                     ) : null}
                     {depNote ? <span>{depNote}</span> : null}
-                    {s.iterations > 0 ? <span>iteration {s.iterations}/{MAX_TOOL_ITERATIONS}</span> : null}
+                    {s.iterations > 0 ? <span>action {s.iterations} of {MAX_TOOL_ITERATIONS}</span> : null}
                     {s.attempts > 1 ? <span>attempt {s.attempts}</span> : null}
                     {s.tokensUsed > 0 ? (
-                      <span title={`${(s.tokensUsed / 1000).toFixed(1)}K / ${SUBTASK_TOKEN_BUDGET / 1000}K tokens`}>
-                        <meter min={0} max={SUBTASK_TOKEN_BUDGET} value={s.tokensUsed} aria-label="Tokens used" /> {(s.tokensUsed / 1000).toFixed(1)}K / {SUBTASK_TOKEN_BUDGET / 1000}K effort used
+                      <span title={`How much of this step's limit is used: ${(s.tokensUsed / 1000).toFixed(1)}K of ${SUBTASK_TOKEN_BUDGET / 1000}K tokens`}>
+                        <meter min={0} max={SUBTASK_TOKEN_BUDGET} value={s.tokensUsed} aria-label="How much of this step's limit is used" />
                       </span>
                     ) : null}
                     {s.startedAt ? <time>{elapsed(s.startedAt, s.finishedAt, now)}</time> : null}
@@ -968,18 +970,23 @@ export function RunLedger({
         </div>
       ) : null}
 
-      {!active && (view.canRevert || task.state === "failed" || canPin) ? (
+      {!active && (view.canRevert || task.state === "failed" || task.state === "done") ? (
         <div style={{ display: "flex", gap: "var(--s-3)", flexWrap: "wrap", justifyContent: "space-between" }}>
+          {task.state === "done" && onRepeat ? (
+            <button type="button" className="btn" title="Let this task start on its own, for example every weekday at 08:00" onClick={() => onRepeat(task.goal)}>
+              Repeat on a schedule…
+            </button>
+          ) : null}
           {canPin ? (
             <button
               type="button"
               className="btn"
-              title="Saves this goal and the shape of its plan as a test case, so you can check how well other models plan it."
+              title="Saves this goal and the shape of its plan as a test question, so you can check how well other models plan it."
               disabled={pinning}
               aria-busy={pinning}
               onClick={() => void handlePin()}
             >
-              {pinning ? "Saving…" : "Pin as test case"}
+              {pinning ? "Saving…" : "Save as a test question"}
             </button>
           ) : null}
           {task.state === "failed" && onSwitchTask ? (

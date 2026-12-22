@@ -138,7 +138,7 @@ function Results({
       <div className="notice" style={{ flexDirection: "column", alignItems: "flex-start" }}>
         <p>
           No results yet. Test each model you want to compare (start with one test: it takes a minute or two), then pick the better answers. It starts
-          with 6 sample tests; add your own real emails and papers under Writing tests for results that fit your work.
+          with a set of sample tests; add your own real emails and papers under Writing tests for results that fit your work.
         </p>
         <button type="button" className="btn btn--primary" onClick={onRun}>
           Test a model

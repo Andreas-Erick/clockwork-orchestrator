@@ -1,18 +1,21 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { describeSchedule, nextOccurrence, type ModelRoles, type ProviderId, type Schedule, type Workspace } from "@co/core";
+import { describeSchedule, nextOccurrence, type ModelRoles, type ProviderId, type Schedule } from "@co/core";
 import { ApiError, api } from "../api/client.ts";
 import { useArmed, useModalDialog } from "../lib/hooks.ts";
 import { DAY_PRESETS, WEEK, nextRunLabel } from "../lib/schedule-view.ts";
+import { FolderPicker, type FolderControls } from "./FolderPicker.tsx";
+import { NeedsModel } from "./NeedsModel.tsx";
 import { TwoStepLabel } from "./TwoStepLabel.tsx";
 
 interface Props {
   readonly open: boolean;
   /** The task text in the composer, offered as the new schedule's goal. */
   readonly initialGoal: string;
-  readonly workspaces: readonly Workspace[];
-  readonly workspaceId: string | null;
+  readonly folders: FolderControls;
+  readonly onGetModel: () => void;
   readonly planner: { readonly provider: ProviderId; readonly model: string } | null;
   readonly roles: ModelRoles | undefined;
+  /** Whether tasks started now may search the web; the starting value for a new schedule. */
   readonly webResearch: boolean;
   readonly onOpenRun: (taskId: string) => void;
   readonly onClose: () => void;
@@ -30,11 +33,14 @@ export function ScheduleSheet(props: Props) {
   const [time, setTime] = useState("08:00");
   const [days, setDays] = useState<readonly number[]>([1, 2, 3, 4, 5]);
   const [startWithoutAsking, setStartWithoutAsking] = useState(true);
+  const [webResearch, setWebResearch] = useState(props.webResearch);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (!open) return;
-    setGoal(props.initialGoal.trim());
+    // Without a new task text, keep what was typed: the user may be back from adding a folder.
+    if (props.initialGoal.trim()) setGoal(props.initialGoal.trim());
+    setWebResearch(props.webResearch);
     setError(null);
     void api
       .schedules()
@@ -43,21 +49,21 @@ export function ScheduleSheet(props: Props) {
     // The composer can't change while this modal is open, so initialGoal only matters when it opens.
   }, [open, props.initialGoal]);
 
-  const workspaceName = props.workspaces.find((w) => w.id === props.workspaceId)?.name ?? null;
+  const { workspaces, workspaceId } = props.folders;
   const toggleDay = (d: number) => setDays((cur) => (cur.includes(d) ? cur.filter((x) => x !== d) : [...cur, d].sort((a, b) => a - b)));
 
   const save = async (e: FormEvent) => {
     e.preventDefault();
-    if (saving || !props.planner || !props.workspaceId) return;
+    if (saving || !props.planner || !workspaceId) return;
     setSaving(true);
     setError(null);
     try {
       const { schedule } = await api.createSchedule({
         goal,
-        workspaceId: props.workspaceId,
+        workspaceId,
         ...props.planner,
         ...(props.roles ? { roles: props.roles } : {}),
-        ...(props.webResearch ? { webResearch: true } : {}),
+        ...(webResearch ? { webResearch: true } : {}),
         time,
         days: [...days],
         startWithoutAsking,
@@ -74,7 +80,7 @@ export function ScheduleSheet(props: Props) {
   const replace = (s: Schedule) => setSchedules((cur) => (cur ?? []).map((x) => (x.id === s.id ? s : x)));
   const remove = (id: string) => setSchedules((cur) => (cur ?? []).filter((x) => x.id !== id));
 
-  const blocker = !props.planner ? "Choose a model first." : !props.workspaceId ? "Choose a project folder first." : days.length === 0 ? "Pick at least one day." : goal.trim().length < 3 ? "Describe the task." : null;
+  const blocker = !props.planner ? "Choose a model first." : !workspaceId ? "Choose a folder first." : days.length === 0 ? "Pick at least one day." : goal.trim().length < 3 ? "Describe the task." : null;
 
   return (
     <dialog ref={ref} className="sheet" aria-labelledby="schedules-title" style={{ inlineSize: "min(720px, calc(100vw - 32px))" }}>
@@ -96,7 +102,7 @@ export function ScheduleSheet(props: Props) {
           <form className="panel__body" onSubmit={(e) => void save(e)} style={{ display: "grid", gap: "var(--s-3)" }}>
             <div className="field">
               <label htmlFor="schedule-goal">Task</label>
-              <textarea id="schedule-goal" rows={2} value={goal} maxLength={4000} onChange={(e) => setGoal(e.target.value)} placeholder="Sort my unread email into labels and draft replies to the ones that need an answer" />
+              <textarea id="schedule-goal" data-autofocus rows={2} value={goal} maxLength={4000} onChange={(e) => setGoal(e.target.value)} placeholder="e.g. Sort my unread email and draft replies to the ones that need an answer" />
             </div>
             <div style={{ display: "flex", gap: "var(--s-3)", flexWrap: "wrap", alignItems: "center" }}>
               <label className="field" style={{ margin: 0 }}>
@@ -118,19 +124,21 @@ export function ScheduleSheet(props: Props) {
                 ))}
               </span>
             </div>
+            <FolderPicker {...props.folders} />
+            <label className="toggle">
+              <input type="checkbox" checked={webResearch} onChange={(e) => setWebResearch(e.target.checked)} />
+              Allow web research (asks before each search)
+            </label>
             <label className="toggle">
               <input type="checkbox" checked={startWithoutAsking} onChange={(e) => setStartWithoutAsking(e.target.checked)} />
               Start the plan without asking me. Changes, drafts and web calls still wait for my OK.
             </label>
-            <p style={hint}>
-              {props.planner && workspaceName
-                ? `Runs in ${workspaceName} with ${props.planner.model}${props.webResearch ? ", with web research" : ""}, the same as a task you start now.`
-                : (blocker ?? "")}
-            </p>
-            <div>
+            {props.planner ? <p style={hint}>Runs with {props.planner.model}. If it needs your OK, you'll see a flag at the top of the window.</p> : <NeedsModel onGetModel={props.onGetModel} />}
+            <div style={{ display: "flex", gap: "var(--s-3)", flexWrap: "wrap", alignItems: "center" }}>
               <button type="submit" className="btn btn--primary" disabled={saving || blocker !== null} title={blocker ?? undefined}>
                 {saving ? "Saving…" : "Save schedule"}
               </button>
+              {blocker ? <span style={hint}>{blocker}</span> : null}
             </div>
           </form>
 
@@ -139,14 +147,14 @@ export function ScheduleSheet(props: Props) {
             {schedules === null ? (
               <p style={hint}>Loading…</p>
             ) : schedules.length === 0 ? (
-              <p style={hint}>None yet.</p>
+              <p style={hint}>None yet. For example: “Sort my unread email” every weekday at 08:00.</p>
             ) : (
               <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "grid", gap: "var(--s-2)" }}>
                 {schedules.map((s) => (
                   <ScheduleRow
                     key={s.id}
                     schedule={s}
-                    workspaceName={props.workspaces.find((w) => w.id === s.workspaceId)?.name ?? "a removed folder"}
+                    workspaceName={workspaces.find((w) => w.id === s.workspaceId)?.name ?? "a removed folder"}
                     onChanged={replace}
                     onRemoved={() => remove(s.id)}
                     onOpenRun={props.onOpenRun}

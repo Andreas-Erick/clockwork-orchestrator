@@ -66,6 +66,8 @@ export function useModalDialog(open: boolean, onClose: () => void) {
     if (open && !el.open) {
       closedByApp.current = false;
       el.showModal();
+      // Start in the field the sheet is for, not on Close.
+      el.querySelector<HTMLElement>("[data-autofocus]")?.focus();
     }
     if (!open && el.open) {
       closedByApp.current = true;

@@ -103,7 +103,7 @@ describe("3D Clockwork Atelier deterministic telemetry & agent choreography", ()
     expect(busySpillScene.escapement.spillover).toBe(true);
     const core = busySpillScene.stations.find((s) => s.id === "escapement-core");
     expect(core?.beacon).toBe("error");
-    expect(core?.badge).toBe("PCIe Spillover");
+    expect(core?.badge).toBe("Memory full");
   });
 
   it("choreographs Synthesist, Curator, and Verifier across RAG Archive, PAL Forge, and Synthesis Console", () => {

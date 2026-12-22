@@ -79,7 +79,7 @@ describe("Regression Bench over HTTP", () => {
       expect((await fetch(`${app.url}/api/golden/cases/${c.id}`, { method: "DELETE" })).status).toBe(204);
     }
     const events = await readSse<GoldenStreamEvent>(await postJson(app, "/api/golden/run", RUN));
-    expect(events).toEqual([{ type: "error", code: "validation_failed", message: expect.stringMatching(/no golden cases/) }]);
+    expect(events).toEqual([{ type: "error", code: "validation_failed", message: expect.stringMatching(/no test questions yet/) }]);
   });
 });
 

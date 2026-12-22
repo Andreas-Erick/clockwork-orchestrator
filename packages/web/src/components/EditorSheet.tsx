@@ -3,10 +3,14 @@ import { MAX_EDIT_TEXT, applyEdits, type ProviderId, type SuggestedEdit } from "
 import { ApiError, api, streamSuggestedEdits } from "../api/client.ts";
 import { useModalDialog } from "../lib/hooks.ts";
 import { changedParagraphs } from "../lib/lesson-view.ts";
+import { NeedsModel } from "./NeedsModel.tsx";
 import { EDIT_PRESETS, acceptedOf, segmentsOf, tally, type EditStatus } from "../lib/edit-view.ts";
 
 interface Props {
   readonly open: boolean;
+  /** Text to start with, e.g. a finished research report. */
+  readonly initialText?: string | undefined;
+  readonly onGetModel: () => void;
   readonly selection: { readonly provider: ProviderId; readonly model: string } | null;
   readonly onClose: () => void;
 }
@@ -15,7 +19,7 @@ const hint = { margin: 0, color: "var(--ink-2)", fontSize: "var(--fs-small)" } a
 const TEXT_TYPES = ".txt,.md,.markdown,.tex,.pdf";
 
 /** Suggested edits (ADR-0018): the model proposes small changes with reasons; you accept or reject each one. */
-export function EditorSheet({ open, selection, onClose }: Props) {
+export function EditorSheet({ open, initialText, onGetModel, selection, onClose }: Props) {
   const ref = useModalDialog(open, onClose);
   const [text, setText] = useState("");
   const [fileName, setFileName] = useState<string | null>(null);
@@ -33,6 +37,15 @@ export function EditorSheet({ open, selection, onClose }: Props) {
   useEffect(() => {
     if (!open) abortRef.current?.abort();
   }, [open]);
+
+  useEffect(() => {
+    if (!open || !initialText) return;
+    // Text already here may be the only copy, so it is never replaced.
+    if (text.trim() && text !== initialText) return setError("There is already a text here. Copy or clear it first, then open the report again.");
+    setText(initialText.slice(0, MAX_EDIT_TEXT));
+    setFileName("report.md");
+    // only opening the sheet with a text fills it in
+  }, [open, initialText]);
 
   const reviewing = edits !== null;
   const counts = edits ? tally(edits, status) : null;
@@ -120,8 +133,8 @@ export function EditorSheet({ open, selection, onClose }: Props) {
         <div className="panel">
           <div className="panel__head">
             <div>
-              <h2 id="editor-title">Edit with suggestions</h2>
-              <p style={{ ...hint, marginBlockStart: "var(--s-1)" }}>The model suggests changes with a reason for each. Nothing changes until you accept it.</p>
+              <h2 id="editor-title">Edit text</h2>
+              <p style={{ ...hint, marginBlockStart: "var(--s-1)" }}>The AI suggests changes with a reason for each. Nothing changes until you accept it. The text isn't saved here, so copy or download it when you're done.</p>
             </div>
             <button type="button" className="btn btn--quiet" onClick={onClose}>
               Close
@@ -135,7 +148,7 @@ export function EditorSheet({ open, selection, onClose }: Props) {
                   <label htmlFor="editor-text">
                     Text{fileName ? ` · ${fileName}` : ""} <span style={hint}>({text.length.toLocaleString("en-US")} / {MAX_EDIT_TEXT.toLocaleString("en-US")} characters)</span>
                   </label>
-                  <textarea id="editor-text" rows={14} value={text} maxLength={MAX_EDIT_TEXT} onChange={(e) => setText(e.target.value)} placeholder="Paste your email, essay or paper here, or open a file." />
+                  <textarea id="editor-text" data-autofocus rows={14} value={text} maxLength={MAX_EDIT_TEXT} onChange={(e) => setText(e.target.value)} placeholder="Paste your email, essay or paper here, or open a file." />
                 </div>
                 <div style={{ display: "flex", gap: "var(--s-2)", flexWrap: "wrap", alignItems: "center" }}>
                   <label className="btn btn--quiet">
@@ -160,11 +173,15 @@ export function EditorSheet({ open, selection, onClose }: Props) {
                   </span>
                   <input id="editor-instruction" value={instruction} maxLength={1000} onChange={(e) => setInstruction(e.target.value)} />
                 </div>
-                <div>
-                  <button type="button" className="btn btn--primary" disabled={!selection || !text.trim() || instruction.trim().length < 3 || busy !== null} onClick={() => void suggest()}>
-                    {selection ? "Suggest edits" : "Choose a model first"}
-                  </button>
-                </div>
+                {selection ? (
+                  <div>
+                    <button type="button" className="btn btn--primary" disabled={!text.trim() || instruction.trim().length < 3 || busy !== null} onClick={() => void suggest()}>
+                      Suggest edits
+                    </button>
+                  </div>
+                ) : (
+                  <NeedsModel onGetModel={onGetModel} />
+                )}
               </>
             ) : (
               <>

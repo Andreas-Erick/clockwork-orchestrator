@@ -1789,7 +1789,7 @@ export default function AtelierFloor({
               setSelectedStationId("escapement-core");
               resetOverviewCamera();
             }}
-            title="Reset camera to full Atelier floor overview"
+            title="Show the whole office"
           >
             Overview
           </button>
@@ -1798,7 +1798,7 @@ export default function AtelierFloor({
             className="btn"
             aria-pressed={autoFollow}
             onClick={() => onToggleAutoFollow(!autoFollow)}
-            title="Automatically pan camera to active agents and approval gates"
+            title="The camera follows whoever is working or needs your OK"
             style={autoFollow ? { borderColor: "var(--accent)", color: "var(--accent)" } : undefined}
           >
             {autoFollow ? "● Auto-Follow" : "○ Auto-Follow"}
@@ -1810,20 +1810,20 @@ export default function AtelierFloor({
               style={{ background: "var(--warn)", color: "#1c1200" }}
               onClick={() => focusStation(sceneModel.pendingApprovalStationId!, true)}
             >
-              ⚑ Jump to Pending Gate
+              ⚑ Go to approval
             </button>
           ) : null}
           <button
             type="button"
             className="btn btn--quiet"
             onClick={() => fileInputRef.current?.click()}
-            title="Load a local .glb 3D character model (Mixamo / Synty / custom) — zero cloud"
+            title="Use your own 3D character file (.glb) from this PC"
           >
-            {hasCustomGlb ? "Change .glb Avatar" : "+ Custom .glb Avatar"}
+            Change characters…
           </button>
           {hasCustomGlb ? (
             <button type="button" className="btn btn--quiet" onClick={() => void onResetAvatars()}>
-              Reset Avatars
+              Original characters
             </button>
           ) : null}
           <input ref={fileInputRef} type="file" accept=".glb" hidden onChange={(e) => void onPickGlbFile(e)} />
@@ -1843,7 +1843,7 @@ export default function AtelierFloor({
           </button>
           {fullscreen && onExitFullscreen ? (
             <button type="button" className="btn" onClick={onExitFullscreen}>
-              Split View
+              Side by side
             </button>
           ) : null}
         </div>
@@ -1883,7 +1883,7 @@ export default function AtelierFloor({
 
       {/* Top-Right / Docked Station Inspector + Direct In-3D Approval Gate / Plan Review */}
       {inspectorOpen ? (
-        <aside className="atelier__inspector" aria-label={`Station inspector: ${selectedStation.label}`}>
+        <aside className="atelier__inspector" aria-label={`Details: ${selectedStation.label}`}>
           <div className="atelier__inspector-head">
             <div>
               <div className="ledger__eyebrow">{selectedStation.roleTitle.toUpperCase()}</div>
@@ -1944,14 +1944,14 @@ export default function AtelierFloor({
           {fullscreen && recentRuns.length > 0 ? (
             <div className="atelier__runs-bar">
               <label htmlFor="atelier-run-select" className="ledger__eyebrow">
-                ACTIVE DELEGATION RUN
+                CURRENT TASK
               </label>
               <select
                 id="atelier-run-select"
                 value={activeTask?.task.id ?? ""}
                 onChange={(e) => e.target.value && onSelectRun(e.target.value)}
               >
-                {!activeTask ? <option value="">Select a run to inspect…</option> : null}
+                {!activeTask ? <option value="">Choose a task…</option> : null}
                 {recentRuns.slice(0, 12).map((r) => (
                   <option key={r.id} value={r.id}>
                     [{r.state.replaceAll("_", " ")}] {r.goal.slice(0, 48)}
@@ -1967,14 +1967,14 @@ export default function AtelierFloor({
           className="btn atelier__reopen-btn"
           onClick={() => setInspectorOpen(true)}
         >
-          Inspect: {selectedStation.label}
+          Details: {selectedStation.label}
         </button>
       )}
 
       {/* Fullscreen Quick-Dispatch Composer */}
       {fullscreen ? (
         <form className="atelier__dispatch" onSubmit={(e) => void onQuickSubmit(e)}>
-          <div className="mode-switch" role="group" aria-label="Dispatch mode">
+          <div className="mode-switch" role="group" aria-label="Mode">
             <button type="button" aria-pressed={quickMode === "chat"} onClick={() => setQuickMode("chat")}>
               Chat
             </button>
@@ -1984,7 +1984,7 @@ export default function AtelierFloor({
           </div>
           {quickMode === "delegate" && workspaces.length > 0 ? (
             <select
-              aria-label="Target workspace"
+              aria-label="Folder"
               value={workspaceId ?? ""}
               onChange={(e) => onWorkspaceChange(e.target.value)}
             >
@@ -2015,7 +2015,7 @@ export default function AtelierFloor({
               className="btn btn--primary"
               disabled={quickSending || quickPrompt.trim().length === 0 || (quickMode === "delegate" && !workspaceId)}
             >
-              {quickMode === "chat" ? "Send" : "Plan & Dispatch"}
+              {quickMode === "chat" ? "Send" : "Plan task"}
             </button>
           )}
         </form>

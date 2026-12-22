@@ -90,7 +90,7 @@ export function CommandDeck({ open, initialQuery, scope, commands, onClose }: Pr
 
   let lastGroup = "";
   return (
-    <dialog ref={ref} className="sheet" aria-label={scope?.label ?? "Command deck"}>
+    <dialog ref={ref} className="sheet" aria-label={scope?.label ?? "Find"}>
       {open ? (
         <div className="deck">
           <input
@@ -99,8 +99,8 @@ export function CommandDeck({ open, initialQuery, scope, commands, onClose }: Pr
             aria-expanded="true"
             aria-controls="deck-list"
             aria-activedescendant={results[active] ? `deck-${results[active].id}` : undefined}
-            aria-label={scope ? `Search: ${scope.label}` : "Search commands, models and conversations"}
-            placeholder={scope ? `${scope.label}…` : "Type a command, model or conversation"}
+            aria-label={scope ? `Search: ${scope.label}` : "Search actions, models and chats"}
+            placeholder={scope ? `${scope.label}…` : "Type an action, model or chat"}
             value={query}
             autoFocus
             onChange={(e) => {
@@ -169,9 +169,9 @@ export function CommandDeck({ open, initialQuery, scope, commands, onClose }: Pr
             <span>
               <kbd>Enter</kbd> to run
             </span>
-            <span>
-              <kbd>Esc</kbd> to close
-            </span>
+            <button type="button" className="btn btn--quiet" style={{ marginInlineStart: "auto" }} onClick={onClose}>
+              Close <kbd>Esc</kbd>
+            </button>
           </div>
         </div>
       ) : null}

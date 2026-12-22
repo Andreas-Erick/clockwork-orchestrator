@@ -422,7 +422,7 @@ export function createDelegationService(deps: {
   // ---------- planning ----------
   async function plan(taskId: TaskId, ws: Workspace, signal: AbortSignal, priorContext?: string): Promise<void> {
     let task = tasks.getTask(taskId)!;
-    task = setTaskState(task, "planning", { stage: "Planning · scouting the workspace" });
+    task = setTaskState(task, "planning", { stage: "Planning · looking through your folder" });
 
     // Zero-token Repo Scout + PCO Dynamic Workspace Instincts (S = 4) + MCP Tool Router ([MS] p.26; [MI] p.10).
     const scoutMap = await scoutWorkspace(ws.path, signal).catch(() => "(could not list the folder)");
@@ -946,7 +946,7 @@ export function createDelegationService(deps: {
       const toolLog: string[] = [];
       for (let iteration = 1; iteration <= MAX_TOOL_ITERATIONS; iteration++) {
         sub = tasks.updateSubtask(sub.id, { iterations: iteration });
-        task = setStage(task, `Step ${step}/${total} · iteration ${iteration}/${MAX_TOOL_ITERATIONS}${mode.escalated ? ` · ${ref.model}` : ""}`);
+        task = setStage(task, `Step ${step}/${total} · action ${iteration} of ${MAX_TOOL_ITERATIONS}${mode.escalated ? ` · ${ref.model}` : ""}`);
         // Tools on, schema off (two-pass rule, [MS] p.18/27). Log-probabilities feed the Regulator.
         const reply = await complete(
           ref,
@@ -957,7 +957,7 @@ export function createDelegationService(deps: {
         sub = tasks.updateSubtask(sub.id, { tokensUsed: sub.tokensUsed + (reply.usage.completionTokens ?? 0) });
         emit(task.id);
         if (sub.tokensUsed > SUBTASK_TOKEN_BUDGET) {
-          throw new StepFailure(`Step ${step} used its ${SUBTASK_TOKEN_BUDGET.toLocaleString("en-US")}-token budget without finishing.`, true);
+          throw new StepFailure(`Step ${step} was too big to finish. Try again with a new plan, or split it into smaller steps.`, true);
         }
         if (reply.toolCalls.length === 0 && reply.invalidCalls.length === 0) {
           finalText = reply.text.trim();
@@ -996,7 +996,7 @@ export function createDelegationService(deps: {
         }
         if (invalidCount > MAX_INVALID_CALLS) throw new StepFailure(`Step ${step} kept sending tool calls with malformed arguments.`, true);
       }
-      if (!finished) throw new StepFailure(`Step ${step} reached ${MAX_TOOL_ITERATIONS} tool iterations without finishing.`, true);
+      if (!finished) throw new StepFailure(`Step ${step} took ${MAX_TOOL_ITERATIONS} actions without finishing. Try again with a new plan, or split it into smaller steps.`, true);
 
       // Second pass: schema on, tools off.
       let report: SubtaskReport = { reasoning: "", outcome: "completed", summary: truncate(finalText || "(no summary)", 1_000) };
@@ -1231,7 +1231,7 @@ export function createDelegationService(deps: {
       if (!prev) throw new AppError("not_found", "That run doesn't exist.");
       if (!isTerminalTask(prev.state)) throw new AppError("conflict", "Cancel the active run before re-planning.");
       const ws = tasks.getWorkspace(prev.workspaceId);
-      if (!ws) throw new AppError("not_found", "The workspace for this run was removed.");
+      if (!ws) throw new AppError("not_found", "The folder this task worked in was removed from Clockwork.");
       const subs = tasks.listSubtasks(taskId);
       const completed = subs.filter((s) => s.state === "succeeded").map((s, idx) => `${idx + 1}. ${s.goal} -> ${s.summary ?? "done"}`);
       const blocker = subs.find((s) => s.state === "failed" || s.state === "timed_out");
@@ -1250,7 +1250,7 @@ export function createDelegationService(deps: {
       if (!task) throw new AppError("not_found", "That run doesn't exist.");
       if (controllers.has(taskId)) throw new AppError("conflict", "Cancel the running task before reverting its file changes.");
       const ws = tasks.getWorkspace(task.workspaceId);
-      if (!ws) throw new AppError("not_found", "The workspace for this run was removed.");
+      if (!ws) throw new AppError("not_found", "The folder this task worked in was removed from Clockwork.");
       const snapshots = tasks.listSnapshots(taskId);
       if (snapshots.length === 0) throw new AppError("conflict", "There are no recorded file changes to revert for this run.");
 
@@ -1303,7 +1303,7 @@ export function createDelegationService(deps: {
       if (!task) throw new AppError("not_found", "That run doesn't exist.");
       if (task.state !== "awaiting_plan_approval") throw new AppError("conflict", "This run isn't waiting for plan approval.");
       const ws = tasks.getWorkspace(task.workspaceId);
-      if (!ws) throw new AppError("not_found", "The workspace for this run was removed.");
+      if (!ws) throw new AppError("not_found", "The folder this task worked in was removed from Clockwork.");
       if (opts?.searchesWithoutAsking) {
         const blocker = task.plan ? searchesWithoutAskingBlocker(task.plan, { webResearch: task.webResearch, sensitive: ws.sensitive }) : "There is no plan.";
         if (blocker) throw new AppError("validation_failed", blocker);

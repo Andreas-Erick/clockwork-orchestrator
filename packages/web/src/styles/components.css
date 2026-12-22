@@ -1190,3 +1190,27 @@ dialog.drawer[open] { animation: slide-in var(--t-space) var(--ease-out); }
 .editor__actions button:first-child:hover { border-color: var(--ok); color: var(--ok); }
 .editor__actions button:last-child:hover { border-color: var(--danger); color: var(--danger); }
 .editor__undo { margin-inline-start: 4px; color: var(--ink-2); min-inline-size: 24px; min-block-size: 24px; vertical-align: middle; }
+
+/* A long subtitle wraps beside Close instead of pushing it onto its own line. */
+.panel__head > :first-child { flex: 1 1 0; min-inline-size: 0; }
+/* The dialog itself scrolls; a second scrolling box inside it drew two scrollbars. */
+dialog.sheet:not(.sheet--wide) > .panel { overflow: visible; max-block-size: none; }
+
+/* ---------- Header menu ---------- */
+.header-menu {
+  position: fixed; inset: auto; margin: 0; padding: var(--s-1);
+  inline-size: min(340px, calc(100vw - 16px)); max-block-size: calc(100dvh - var(--strip-h) - 16px); overflow-y: auto;
+  background: var(--bg-elevated); color: var(--ink-1);
+  border: 1px solid var(--hairline-strong); border-radius: var(--r-md); box-shadow: var(--rim), var(--shadow-pop);
+}
+.header-menu:popover-open { display: grid; }
+.header-menu__item {
+  display: grid; gap: 2px; text-align: start; padding: var(--s-2) var(--s-3);
+  border: 0; border-radius: var(--r-sm); background: transparent; color: inherit; font-size: var(--fs-small); cursor: pointer;
+}
+.header-menu__item:hover, .header-menu__item:focus-visible { background: var(--bg-surface); }
+.header-menu__item span { color: var(--ink-2); font-size: var(--fs-meta); }
+
+/* ---------- Folder picker ---------- */
+.folder-picker__row { display: flex; flex-wrap: wrap; gap: var(--s-2); align-items: center; }
+.folder-picker__row select { flex: 0 1 28ch; min-inline-size: 0; }

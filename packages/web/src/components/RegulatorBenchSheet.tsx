@@ -116,8 +116,8 @@ const loadOverrides = () => api.profiles().then((r) => r.overrides);
 
 export function RegulatorBenchSheet({ open, models, selection, onCertificatesChanged, onClose }: Props) {
   const ref = useModalDialog(open, onClose);
-  const cases = useRemote(open, loadCases, "Couldn't load the test cases.");
-  const certificates = useRemote(open, loadCertificates, "Couldn't load the certificates.");
+  const cases = useRemote(open, loadCases, "Couldn't load your test questions.");
+  const certificates = useRemote(open, loadCertificates, "Couldn't load which models passed.");
   const regulator = useRemote(open, loadRegulator, "Couldn't load the confidence data.");
   const overrides = useRemote(open, loadOverrides, "Couldn't load the saved adjustments.");
   const runRef = useRef<HTMLElement>(null);
@@ -145,7 +145,7 @@ export function RegulatorBenchSheet({ open, models, selection, onCertificatesCha
           <header className="sheet__head">
             <div>
               <h2 id="bench-title" className="sheet__title">
-                Regulator Bench
+                My test questions
               </h2>
               <p className="panel-card__meta" style={{ margin: "var(--s-1) 0 0" }}>
                 Your own test questions, graded by fixed checks rather than by another model. Run them after changing a model, engine or setting to see what got better or worse.
@@ -191,15 +191,15 @@ function GoldenSetSection({ remote }: { remote: Remote<GoldenCase[]> }) {
       await api.deleteGoldenCase(c.id);
       remote.setData((prev) => (prev ?? []).filter((x) => x.id !== c.id));
     } catch (err) {
-      setRemoveError(errorText(err, "Couldn't delete that case."));
+      setRemoveError(errorText(err, "Couldn't delete that question."));
     }
   };
 
   return (
     <section className="panel-card" aria-labelledby="bench-cases-title">
       <div className="bench-section__head">
-        <h3 id="bench-cases-title">Golden set</h3>
-        {list ? <span className="panel-card__meta num">{list.length} case{list.length === 1 ? "" : "s"}</span> : null}
+        <h3 id="bench-cases-title">Your test questions</h3>
+        {list ? <span className="panel-card__meta num">{list.length} question{list.length === 1 ? "" : "s"}</span> : null}
       </div>
       {remote.error ? <LoadError message={remote.error} onRetry={() => void remote.reload()} /> : null}
       {removeError ? (
@@ -207,9 +207,9 @@ function GoldenSetSection({ remote }: { remote: Remote<GoldenCase[]> }) {
           {removeError}
         </p>
       ) : null}
-      {list === null && !remote.error ? <Loading show={remote.loading} label="Loading test cases…" /> : null}
+      {list === null && !remote.error ? <Loading show={remote.loading} label="Loading your test questions…" /> : null}
       {list && list.length === 0 ? (
-        <p className="panel-card__meta">No test cases yet. Add one below, or use “Pin as test case” under an answer in a chat.</p>
+        <p className="panel-card__meta">No test questions yet. Add one below, or use “Save as a test question” under an answer in a chat.</p>
       ) : null}
       {list && list.length > 0 ? (
         <ul className="bench-list">
@@ -262,7 +262,7 @@ function AddCaseForm({ onAdded }: { onAdded: (c: GoldenCase) => void }) {
       setPrompt("");
       setDrafts([EMPTY_DRAFT]);
     } catch (err) {
-      setError(errorText(err, "Couldn't add the case. Try again."));
+      setError(errorText(err, "Couldn't add the question. Try again."));
     } finally {
       setSaving(false);
     }
@@ -270,7 +270,7 @@ function AddCaseForm({ onAdded }: { onAdded: (c: GoldenCase) => void }) {
 
   return (
     <details className="bench-add">
-      <summary>Add a chat case</summary>
+      <summary>Add a question</summary>
       <form
         className="bench-form"
         onSubmit={(e) => void submit(e)}
@@ -306,7 +306,7 @@ function AddCaseForm({ onAdded }: { onAdded: (c: GoldenCase) => void }) {
             </span>
           ) : null}
           <button type="submit" className="btn btn--primary" disabled={saving}>
-            {saving ? "Adding…" : "Add case"}
+            {saving ? "Adding…" : "Add question"}
           </button>
         </div>
       </form>
@@ -387,7 +387,7 @@ function RunSection({
   return (
     <section className="panel-card" aria-labelledby="bench-run-title" ref={sectionRef}>
       <div className="bench-section__head">
-        <h3 id="bench-run-title">Run the golden set</h3>
+        <h3 id="bench-run-title">Run your tests</h3>
       </div>
       {models.length === 0 ? (
         <p className="panel-card__meta">No chat models are installed yet. Download one in Models &amp; engines, then come back to test it.</p>
@@ -409,7 +409,7 @@ function RunSection({
             </button>
           ) : (
             <button type="button" className="btn btn--primary" disabled={!target || cases.length === 0} onClick={() => target && void run.start(target)}>
-              {cases.length === 0 ? "Add a case first" : `Run ${cases.length} case${cases.length === 1 ? "" : "s"}`}
+              {cases.length === 0 ? "Add a question first" : `Run ${cases.length} question${cases.length === 1 ? "" : "s"}`}
             </button>
           )}
         </div>
@@ -427,7 +427,7 @@ function RunSection({
             {run.running ? `Checking ${run.model?.model ?? "the model"}: ` : ""}
             {run.results.length} of {run.total || "…"} done · {run.results.filter((r) => r.passed).length} passed
           </span>
-          <progress max={Math.max(1, run.total)} value={run.results.length} aria-label="Cases done" />
+          <progress max={Math.max(1, run.total)} value={run.results.length} aria-label="Questions done" />
         </div>
       ) : null}
 
@@ -462,12 +462,12 @@ function RunSection({
 
       {failures.length > 0 ? (
         <div className="bench-failures">
-          <h4>Failed cases</h4>
+          <h4>Failed questions</h4>
           <ul className="bench-list">
             {failures.map((r) => (
               <li key={r.caseId} className="bench-row bench-row--fail">
                 <div className="bench-row__main">
-                  <strong className="bench-row__title">✕ {titleOf.get(r.caseId) ?? "A case deleted since"}</strong>
+                  <strong className="bench-row__title">✕ {titleOf.get(r.caseId) ?? "A question deleted since"}</strong>
                   {r.failures.map((f, i) => (
                     <span key={i} className="bench-row__detail">
                       {f}
@@ -485,7 +485,7 @@ function RunSection({
           </ul>
         </div>
       ) : run.done && run.done.run.total > 0 ? (
-        <p className="panel-card__meta">Every case passed.</p>
+        <p className="panel-card__meta">Every question passed.</p>
       ) : null}
     </section>
   );
@@ -533,12 +533,12 @@ function CertificatesSection({
   return (
     <section className="panel-card" aria-labelledby="bench-cert-title">
       <div className="bench-section__head">
-        <h3 id="bench-cert-title">Chronometer Certificates</h3>
-        <span className="panel-card__meta">A model is certified when it passes 80% of the golden set on the current engine and settings.</span>
+        <h3 id="bench-cert-title">Which models passed</h3>
+        <span className="panel-card__meta">A model passes when it gets at least 80% of your questions right with the current engine and settings.</span>
       </div>
       {remote.error ? <LoadError message={remote.error} onRetry={() => void remote.reload()} /> : null}
-      {remote.data === null && !remote.error ? <Loading show={remote.loading} label="Loading certificates…" /> : null}
-      {remote.data !== null && rows.length === 0 ? <p className="panel-card__meta">No models to certify yet. Install a model first.</p> : null}
+      {remote.data === null && !remote.error ? <Loading show={remote.loading} label="Loading results…" /> : null}
+      {remote.data !== null && rows.length === 0 ? <p className="panel-card__meta">No models to test yet. Download one first.</p> : null}
       {remote.data !== null && rows.length > 0 ? (
         <ul className="bench-list">
           {rows.map(({ ref: m, cert, installed }) => {
@@ -578,13 +578,13 @@ function RegulatorSection({ remote }: { remote: Remote<CalibrationStats[]> }) {
   return (
     <section className="panel-card" aria-labelledby="bench-reg-title">
       <div className="bench-section__head">
-        <h3 id="bench-reg-title">Regulator</h3>
+        <h3 id="bench-reg-title">Does it know when it's wrong?</h3>
         <span className="panel-card__meta">How sure each model says it is, next to how often its answers actually pass.</span>
       </div>
       {remote.error ? <LoadError message={remote.error} onRetry={() => void remote.reload()} /> : null}
       {list === null && !remote.error ? <Loading show={remote.loading} label="Loading confidence data…" /> : null}
       {list && list.length === 0 ? (
-        <p className="panel-card__meta">No confidence data yet. Each golden run records how sure the model was next to whether it passed.</p>
+        <p className="panel-card__meta">No confidence data yet. Each test run records how sure the model was next to whether it passed.</p>
       ) : null}
       {list && list.length > 0 ? (
         <ul className="bench-list">
@@ -625,9 +625,9 @@ function RegulatorSection({ remote }: { remote: Remote<CalibrationStats[]> }) {
 // ---------- e. horologist ----------
 
 const TUNABLE_ROLES: readonly { role: PromptRole; label: string; caseRole: GoldenCase["role"] | null; hint: string }[] = [
-  { role: "planner", label: "Planner", caseRole: "planner", hint: "The prompt that turns a task into steps." },
-  { role: "report", label: "Step report", caseRole: "report", hint: "The prompt that sums up what a step did." },
-  { role: "worker", label: "Worker", caseRole: null, hint: "The worker prompt has no test cases yet, so there is nothing to measure it against." },
+  { role: "planner", label: "Planning a task", caseRole: "planner", hint: "The instructions that turn a task into steps." },
+  { role: "report", label: "Step report", caseRole: "report", hint: "The instructions that sum up what a step did." },
+  { role: "worker", label: "Doing a step", caseRole: null, hint: "There are no test questions for this yet, so there is nothing to measure it against." },
 ];
 
 const BUCKET_LABELS: Readonly<Record<string, string>> = {
@@ -749,9 +749,9 @@ function HorologistSection({
   return (
     <section className="panel-card" aria-labelledby="bench-horo-title">
       <div className="bench-section__head">
-        <h3 id="bench-horo-title">Horologist</h3>
+        <h3 id="bench-horo-title">Tune a model's instructions</h3>
         <span className="panel-card__meta">
-          Tries small changes to one of a model's task prompts, reruns the matching cases, and keeps only changes that beat the original by more than chance.
+          Tries small changes to the instructions a model gets for tasks, runs your matching questions again, and keeps only changes that beat the original by more than chance.
         </span>
       </div>
 
@@ -776,7 +776,7 @@ function HorologistSection({
                 </option>
               ))}
             </select>
-            <div className="mode-switch" role="group" aria-label="Prompt to tune">
+            <div className="mode-switch" role="group" aria-label="Instructions to tune">
               {TUNABLE_ROLES.map((r) => (
                 <button key={r.role} type="button" aria-pressed={role === r.role} disabled={state.running} title={r.hint} onClick={() => setRole(r.role)}>
                   {r.label}
@@ -789,7 +789,7 @@ function HorologistSection({
               Changes to try
               <input type="number" min={1} max={12} value={budget} disabled={state.running} onChange={(e) => setBudget(e.target.value)} />
             </label>
-            <label className="bench-num" title="Each case runs this many times per version, so a lucky answer doesn't count as a gain.">
+            <label className="bench-num" title="Each question runs this many times per version, so a lucky answer doesn't count as a gain.">
               Repeats
               <input type="number" min={1} max={5} value={repeats} disabled={state.running} onChange={(e) => setRepeats(e.target.value)} />
             </label>
@@ -799,7 +799,7 @@ function HorologistSection({
           ) : cases === null ? null : caseCount === 0 ? (
             <p className="panel-card__meta">
               There are no {ROLE_LABELS[roleInfo.caseRole].toLowerCase()} cases yet, so there is nothing to measure against.
-              {roleInfo.caseRole === "planner" ? " Pin a finished task's plan as a test case first." : ""}
+              {roleInfo.caseRole === "planner" ? " Save a finished task as a test question first." : ""}
             </p>
           ) : (
             <p className="panel-card__meta num">
@@ -877,8 +877,8 @@ function HorologistSection({
               })}
             </ol>
           ) : null}
-          {allPassed ? <p className="panel-card__meta">Every case already passes with the current prompt, so there is nothing to improve.</p> : null}
-          {state.confirm === "running" ? <p className="panel-card__meta">Checking the best change on cases it hasn't been tried on…</p> : null}
+          {allPassed ? <p className="panel-card__meta">Every question already passes with the current instructions, so there is nothing to improve.</p> : null}
+          {state.confirm === "running" ? <p className="panel-card__meta">Checking the best change on questions it hasn't been tried on…</p> : null}
           {state.confirm !== null && state.confirm !== "running" ? (
             <p className="panel-card__meta num">
               On {state.confirm.cases} cases kept aside, the best change was better on {state.confirm.wins} and worse on {state.confirm.losses}:{" "}

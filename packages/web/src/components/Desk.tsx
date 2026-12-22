@@ -18,7 +18,9 @@ import { ApiError, api, subscribeDownloads, subscribeEngineStatus } from "../api
 import { desktop } from "../desktop-bridge.ts";
 import { formatBytes, formatSeconds, modKey } from "../lib/format.ts";
 import { buildTaskRoles } from "../lib/gear-train.ts";
-import { pullTarget, recommendModel, setupStage, type CatalogRec } from "../lib/onboarding.ts";
+import { pullTarget, quickStartModel, recommendModel, setupStage, stoppedDownload, type CatalogRec } from "../lib/onboarding.ts";
+import { folderSearch } from "../lib/readiness.ts";
+import { TASK_STATE_LABEL, newlyWaiting, waitingTasks } from "../lib/task-list.ts";
 import { certificateView, modelKey } from "../lib/bench-view.ts";
 import { LayoutMode, THEME_LABELS, ThemeId, usePrefs, type AtelierFrameMode } from "../state/prefs.ts";
 import { useTaskView } from "../state/useTaskView.ts";
@@ -37,6 +39,7 @@ import { EditorSheet } from "./EditorSheet.tsx";
 import { RegulatorBenchSheet } from "./RegulatorBenchSheet.tsx";
 import { WritingBenchSheet } from "./WritingBenchSheet.tsx";
 import { RunLedger } from "./RunLedger.tsx";
+import { TasksSheet } from "./TasksSheet.tsx";
 import { Thread } from "./Thread.tsx";
 import { WorkspacesSheet } from "./WorkspacesSheet.tsx";
 import { ConnectionsSheet, type ConnectionFocus } from "./ConnectionsSheet.tsx";
@@ -51,7 +54,8 @@ type Overlay =
   | { kind: "deck"; query: string; scope?: { group: string; label: string; empty?: { message: string; actionLabel: string; run: () => void } } }
   | { kind: "history" }
   | { kind: "engines" }
-  | { kind: "workspaces" }
+  | { kind: "workspaces"; section?: "task-models" }
+  | { kind: "tasks" }
   | { kind: "lab" }
   | { kind: "bench" }
   | { kind: "writing" }
@@ -59,7 +63,7 @@ type Overlay =
   | { kind: "intel" }
   | { kind: "schedules"; goal: string }
   | { kind: "research"; question: string }
-  | { kind: "editor" };
+  | { kind: "editor"; text?: string };
 
 interface Toast {
   readonly id: number;
@@ -68,6 +72,8 @@ interface Toast {
 }
 
 const UNDO_MS = 8_000;
+/** Scheduled tasks start on their own, so the list is read again even when nothing is clicked. */
+const RUNS_POLL_MS = 30_000;
 const EFFORT_CYCLE: readonly CognitiveEffort[] = ["auto", "instant", "balanced", "deep"];
 
 function readRunFromUrl(): string | null {
@@ -99,7 +105,7 @@ export function Desk() {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [gmailConnected, setGmailConnected] = useState(false);
   /** Text to put in the composer from outside the Home screen (e.g. "Try it: sort my unread mail"). */
-  const [composerSeed, setComposerSeed] = useState<{ text: string; nonce: number } | null>(null);
+  const [composerSeed, setComposerSeed] = useState<{ text: string; nonce: number; attachment?: ChatAttachment } | null>(null);
   const [runs, setRuns] = useState<TaskSummary[]>([]);
   const [downloads, setDownloads] = useState<Download[]>([]);
   const finishedDownloads = useRef(new Set<string>());
@@ -111,7 +117,7 @@ export function Desk() {
       setConversations((await api.conversations()).conversations);
       setHistoryError(null);
     } catch (err) {
-      setHistoryError(err instanceof ApiError ? err.message : "Couldn't load conversations.");
+      setHistoryError(err instanceof ApiError ? err.message : "Couldn't load your chats.");
     }
   }, []);
 
@@ -143,11 +149,17 @@ export function Desk() {
       // badges are a hint in the model picker; the Regulator Bench shows the error
     }
   }, []);
-  const loadRuns = useCallback(async () => {
+  const lastRuns = useRef<readonly TaskSummary[]>([]);
+  const loadRuns = useCallback(async (): Promise<readonly TaskSummary[]> => {
     try {
-      setRuns((await api.tasks()).tasks);
+      const { tasks } = await api.tasks();
+      const waiting = newlyWaiting(lastRuns.current, tasks);
+      lastRuns.current = tasks;
+      setRuns(tasks);
+      if (document.hidden && waiting[0]) desktop?.notify("A task needs your OK", waiting[0].goal.slice(0, 80));
+      return tasks;
     } catch {
-      // runs list is a convenience in the command deck
+      return lastRuns.current; // the next poll tries again
     }
   }, []);
 
@@ -202,6 +214,14 @@ export function Desk() {
   }, [rescan, loadConversations, loadWorkspaces, loadRuns, loadCertificates]);
 
   useEffect(() => {
+    const id = window.setInterval(() => void loadRuns(), RUNS_POLL_MS);
+    return () => window.clearInterval(id);
+  }, [loadRuns]);
+  // The live status counts what waits for the user, so a change there means the list is out of date.
+  const waitingCount = status?.pendingGates ?? 0;
+  useEffect(() => void loadRuns(), [waitingCount, loadRuns]);
+
+  useEffect(() => {
     const url = new URL(window.location.href);
     if (conversationId) url.searchParams.set("c", conversationId);
     else url.searchParams.delete("c");
@@ -253,13 +273,14 @@ export function Desk() {
 
   const selectModel = useCallback((provider: ProviderId, model: string) => setPrefs({ provider, model }), [setPrefs]);
 
-  const stage = setupStage(engines, available.length, downloads);
+  // A model that runs on Ollama's servers is never picked for the user, so on its own it doesn't finish the setup.
+  const stage = setupStage(engines, selection ? available.length : 0, downloads);
   const activeDownload = downloads.find((d) => d.finishedAt === null) ?? null;
   const blockedReason =
     stage === "no_engine"
       ? "Almost ready: the free AI engine (Ollama) isn't running yet. You can type now; your message sends once setup is done."
       : stage === "no_model"
-        ? "Almost ready: download an AI model to start chatting (one time, a few GB)."
+        ? "Almost ready: download an AI model to start chatting (one time)."
         : stage === "downloading"
           ? `Downloading ${activeDownload?.model ?? "your model"}… you can type now; your message sends when it's ready.`
           : null;
@@ -283,16 +304,17 @@ export function Desk() {
     }, 5_000);
     return () => window.clearInterval(id);
   }, [stage, rescan]);
-  const downloadRecommended = useCallback(async () => {
+  const quickStart = useMemo(() => quickStartModel(catalog, recommended), [catalog, recommended]);
+  const downloadModel = useCallback(async (id: string) => {
     const target = pullTarget(engines);
-    if (!recommended || !target) return;
+    if (!target) return;
     setSetupError(null);
     try {
-      await api.startDownload(target.id, recommended.entry.id);
+      await api.startDownload(target.id, id);
     } catch (err) {
       setSetupError(err instanceof ApiError ? err.message : "Couldn't start the download. Check your internet connection and try again.");
     }
-  }, [engines, recommended]);
+  }, [engines]);
 
   // ---------- thread ----------
   const onConversationCreated = useCallback((c: Conversation) => {
@@ -314,13 +336,19 @@ export function Desk() {
   const { view: sharedTaskView, connected: sharedTaskConnected, setView: setSharedTaskView } = useTaskView(observedTaskId);
 
   // A first message typed during setup waits here and sends itself once a model is ready.
-  const [queued, setQueued] = useState<string | null>(null);
+  const [queued, setQueued] = useState<{ content: string; attachment?: ChatAttachment } | null>(null);
   const onSend = useCallback(
     async (content: string, attachment?: ChatAttachment) => {
       if (!selection) {
-        if (stage === "ready" || stage === "checking" || attachment) return false;
-        setQueued(content);
-        setToast({ id: Date.now(), message: "Got it. Your message will send as soon as a model is ready." });
+        if (stage === "ready" || stage === "checking") {
+          setToast({ id: Date.now(), message: stage === "checking" ? "Still looking for your AI models. Try again in a moment." : "Choose a model first." });
+          return false;
+        }
+        if (queued) {
+          setToast({ id: Date.now(), message: "One message is already waiting to send. Press Edit to change it." });
+          return false;
+        }
+        setQueued({ content, ...(attachment ? { attachment } : {}) });
         return true;
       }
       const ok = await send(content, {
@@ -335,13 +363,18 @@ export function Desk() {
       if (document.hidden) desktop?.notify("Reply ready", content.slice(0, 80));
       return ok;
     },
-    [selection, send, prefs.effort, prefs.verifyCode, prefs.writingMode, prefs.groundInWorkspace, workspaceId, stage],
+    [selection, send, prefs.effort, prefs.verifyCode, prefs.writingMode, prefs.groundInWorkspace, workspaceId, stage, queued],
   );
   useEffect(() => {
     if (queued === null || !selection) return;
     setQueued(null);
-    void onSend(queued);
+    void onSend(queued.content, queued.attachment);
   }, [queued, selection, onSend]);
+  const editQueued = useCallback(() => {
+    if (!queued) return;
+    setQueued(null);
+    setComposerSeed({ text: queued.content, nonce: Date.now(), ...(queued.attachment ? { attachment: queued.attachment } : {}) });
+  }, [queued]);
 
   const onDelegate = useCallback(
     async (goal: string) => {
@@ -364,10 +397,31 @@ export function Desk() {
   /** Stable, so finished turns don't re-render while a reply streams. */
   const onLookUp = useCallback((question: string) => setOverlay({ kind: "research", question }), []);
 
+  /** The full-screen 3D view has no chat pane, so opening a chat or filling the message box brings it back. */
+  const showChat = useCallback(() => {
+    if (prefs.layout === "atelier") setPrefs({ layout: "desk" });
+  }, [prefs.layout, setPrefs]);
+  const openConversation = useCallback(
+    (id: ConversationId) => {
+      showChat();
+      setConversationId(id);
+    },
+    [showChat],
+  );
+  const openRun = useCallback(
+    (id: string) => {
+      setOverlay({ kind: "none" });
+      setActiveRunId(id);
+      void loadRuns();
+    },
+    [loadRuns],
+  );
+
   const newConversation = useCallback(() => {
     stop();
+    showChat();
     setConversationId(null);
-  }, [stop]);
+  }, [stop, showChat]);
 
   const deleteConversation = useCallback(
     (c: Conversation) => {
@@ -384,7 +438,7 @@ export function Desk() {
               next.delete(c.id);
               return next;
             });
-            setToast({ id: Date.now(), message: "Couldn't delete that conversation. It's back in the list." });
+            setToast({ id: Date.now(), message: "Couldn't delete that chat. It's back in the list." });
           });
       }, UNDO_MS);
       pendingDeletes.current.set(c.id, timer);
@@ -466,9 +520,32 @@ export function Desk() {
 
   const tryInbox = useCallback(() => {
     setOverlay({ kind: "none" });
+    showChat();
     setMode("delegate");
     setComposerSeed({ text: INBOX_TASK, nonce: Date.now() });
-  }, []);
+  }, [showChat]);
+
+  const [preparingId, setPreparingId] = useState<string | null>(null);
+  /** Makes a folder searchable for chat and reports, from wherever the user noticed it wasn't. */
+  const prepareFolder = useCallback(
+    async (id: string) => {
+      if (preparingId) return;
+      setPreparingId(id);
+      try {
+        const res = await api.indexWorkspace(id);
+        await loadWorkspaces();
+        setToast({
+          id: Date.now(),
+          message: res.chunksIndexed > 0 ? `Ready: answers can now use ${res.filesIndexed} file${res.filesIndexed === 1 ? "" : "s"} from this folder.` : "No readable text was found in this folder.",
+        });
+      } catch (err) {
+        setToast({ id: Date.now(), message: err instanceof ApiError ? err.message : "Couldn't prepare this folder for search." });
+      } finally {
+        setPreparingId(null);
+      }
+    },
+    [preparingId, loadWorkspaces],
+  );
 
   const useNotesFolder = useCallback(async () => {
     try {
@@ -484,7 +561,7 @@ export function Desk() {
   const getImageModel = useCallback(async () => {
     const target = pullTarget(engines);
     if (!target) {
-      setToast({ id: Date.now(), message: "Start Ollama first (Models), then try again." });
+      setToast({ id: Date.now(), message: "Start Ollama first (Models, then Get and manage models), then try again." });
       return;
     }
     try {
@@ -516,17 +593,18 @@ export function Desk() {
       }),
     [openCatalog],
   );
+  /** For screens that need a model: choose one of the installed, or get the first. */
+  const getModel = available.length > 0 ? chooseModel : openCatalog;
   const openTasks = useCallback(() => {
-    const latest = runs.find((r) => !isTerminalTask(r.state)) ?? runs[0];
-    if (latest) setActiveRunId(latest.id);
-    else setMode("delegate");
-  }, [runs]);
+    void loadRuns();
+    setOverlay({ kind: "tasks" });
+  }, [loadRuns]);
 
   // ---------- command registry ----------
   const commands = useMemo<Command[]>(() => {
     const nextEffort = EFFORT_CYCLE[(EFFORT_CYCLE.indexOf(prefs.effort) + 1) % EFFORT_CYCLE.length] ?? "auto";
     const list: Command[] = [
-      { id: "new", group: "Actions", title: "New conversation", run: newConversation },
+      { id: "new", group: "Actions", title: "New chat", run: newConversation },
       {
         id: "atelier-split",
         group: "Actions",
@@ -565,16 +643,16 @@ export function Desk() {
       {
         id: "bench",
         group: "Actions",
-        title: "Regulator Bench: test models on your own questions…",
+        title: "My test questions: check models on your own questions…",
         meta: `${modKey}+Shift+G`,
-        keywords: "golden set regression test cases certificate calibration confidence horologist tune prompt",
+        keywords: "regulator bench golden set regression test cases certificate calibration confidence horologist tune prompt",
         run: () => setOverlay({ kind: "bench" }),
       },
       {
         id: "writing-bench",
         group: "Actions",
-        title: "Best writer: which of my models writes best…",
-        keywords: "writing email reply summary pdf research academic judge compare blind a/b checklist",
+        title: "Which model writes best…",
+        keywords: "best writer writing email reply summary pdf research academic judge compare blind a/b checklist",
         run: () => setOverlay({ kind: "writing" }),
       },
       { id: "history", group: "Actions", title: "Your chats", keywords: "history conversations old find", meta: `${modKey}+B`, run: () => setOverlay({ kind: "history" }) },
@@ -600,14 +678,15 @@ export function Desk() {
         keywords: "pull install get new model ollama catalog",
         run: () => openCatalog(),
       },
-      { id: "editor", group: "Actions", title: "Edit with suggestions…", keywords: "edit proofread grammar rewrite improve suggestions track changes essay paper email", run: () => setOverlay({ kind: "editor" }) },
+      { id: "editor", group: "Actions", title: "Edit text with suggestions…", keywords: "edit proofread grammar rewrite improve suggestions track changes essay paper email", run: () => setOverlay({ kind: "editor" }) },
       { id: "research", group: "Actions", title: "Research report…", keywords: "research report sources citations papers literature review web search ieee", run: () => setOverlay({ kind: "research", question: "" }) },
+      { id: "tasks", group: "Actions", title: "Your tasks…", keywords: "runs delegate list approve history", run: openTasks },
       { id: "schedules", group: "Actions", title: "Scheduled tasks…", keywords: "schedule repeat daily morning every weekday recurring automatic timer", run: () => setOverlay({ kind: "schedules", goal: "" }) },
       { id: "workspaces", group: "Actions", title: "Project folders…", keywords: "folders workspaces delegate rag instincts rules mcp tools", run: () => setOverlay({ kind: "workspaces" }) },
       { id: "connect-gmail", group: "Actions", title: gmailConnected ? "Gmail accounts…" : "Connect Gmail…", keywords: "gmail email inbox mail google connect account", run: () => setOverlay({ kind: "connections", focus: "gmail" }) },
       { id: "sort-inbox", group: "Actions", title: "Sort my inbox (task)…", keywords: "gmail email inbox triage unread drafts replies", run: () => (gmailConnected ? tryInbox() : setOverlay({ kind: "connections", focus: "gmail" })) },
       { id: "web-research", group: "Actions", title: "Web research settings…", keywords: "web internet online search brave scholar papers arxiv wikipedia", run: () => setOverlay({ kind: "connections", focus: "web" }) },
-      { id: "task-models", group: "Actions", title: "Use a faster model for task steps…", keywords: "worker escalation gear train roles small large model", run: () => setOverlay({ kind: "workspaces" }) },
+      { id: "task-models", group: "Actions", title: "Models for task steps…", keywords: "faster worker escalation gear train roles small large model", run: () => setOverlay({ kind: "workspaces", section: "task-models" }) },
       {
         id: "effort",
         group: "Actions",
@@ -631,16 +710,16 @@ export function Desk() {
       });
     }
     for (const r of runs.slice(0, 20)) {
-      list.push({ id: `run-${r.id}`, group: "Tasks", title: `Open task: ${r.goal}`, meta: r.state.replaceAll("_", " "), run: () => setActiveRunId(r.id) });
+      list.push({ id: `run-${r.id}`, group: "Tasks", title: `Open task: ${r.goal}`, meta: TASK_STATE_LABEL[r.state], run: () => setActiveRunId(r.id) });
     }
     for (const theme of ThemeId.options) {
       list.push({ id: `theme-${theme}`, group: "Theme", title: `Theme: ${THEME_LABELS[theme]}`, meta: prefs.theme === theme ? "current" : "", run: () => setPrefs({ theme }) });
     }
     for (const c of (conversations ?? []).filter((c) => !hidden.has(c.id)).slice(0, 50)) {
-      list.push({ id: `conv-${c.id}`, group: "Conversations", title: c.title, run: () => setConversationId(c.id) });
+      list.push({ id: `conv-${c.id}`, group: "Chats", title: c.title, run: () => openConversation(c.id) });
     }
     return list;
-  }, [openCatalog, engines, startEngine, available, certificates, status?.resident, selection, mainModel, fastModel, mode, runs, prefs.effort, prefs.layout, prefs.theme, conversations, hidden, newConversation, selectModel, setPrefs]);
+  }, [openCatalog, engines, startEngine, available, certificates, status?.resident, selection, mainModel, fastModel, mode, runs, prefs.effort, prefs.layout, prefs.theme, conversations, hidden, newConversation, selectModel, setPrefs, gmailConnected, tryInbox, openTasks, openConversation]);
 
   const onToggleAtelierAutoFollow = useCallback((atelierAutoFollow: boolean) => setPrefs({ atelierAutoFollow }), [setPrefs]);
   const onAtelierFrameModeChange = useCallback((atelierFrameMode: AtelierFrameMode) => setPrefs({ atelierFrameMode }), [setPrefs]);
@@ -649,6 +728,13 @@ export function Desk() {
   const onAtelierSendChat = useCallback((text: string) => onSend(text), [onSend]);
   const onAtelierDelegate = useCallback((goal: string) => onDelegate(goal), [onDelegate]);
 
+  const folders = {
+    workspaces,
+    workspaceId,
+    onWorkspaceChange: (id: string) => setPrefs({ workspaceId: id }),
+    onUseNotesFolder: () => void useNotesFolder(),
+    onAddFolder: () => setOverlay({ kind: "workspaces" }),
+  };
   const warningCount = (engines ?? []).reduce((n, e) => n + e.warnings.length, 0);
   const visibleConversations = conversations?.filter((c) => !hidden.has(c.id)) ?? null;
 
@@ -679,10 +765,11 @@ export function Desk() {
         liveTaskCount={runs.filter((r) => !isTerminalTask(r.state)).length}
         downloads={downloads}
         onOpenApprovals={() => {
-          const waiting = runs.find((r) => r.state === "awaiting_tool_approval");
-          if (waiting) setActiveRunId(waiting.id);
-          else void loadRuns();
-          requestAnimationFrame(() => document.querySelector<HTMLElement>(".gate")?.focus());
+          void loadRuns().then((list) => {
+            const waiting = waitingTasks(list)[0];
+            if (waiting) setActiveRunId(waiting.id);
+            requestAnimationFrame(() => document.querySelector<HTMLElement>(".gate, .plan button")?.focus());
+          });
         }}
       />
       <main
@@ -697,6 +784,11 @@ export function Desk() {
             status={status}
             selectionLabel={selection ? `${selection.model}` : null}
             blockedReason={blockedReason}
+            queuedText={queued?.content ?? null}
+            onEditQueued={editQueued}
+            folderState={activeWorkspace ? { name: activeWorkspace.name, search: folderSearch(activeWorkspace, preparingId) } : null}
+            onPrepareFolder={() => activeWorkspace && void prepareFolder(activeWorkspace.id)}
+            onOpenTaskModels={() => setOverlay({ kind: "workspaces", section: "task-models" })}
             canQueueWhileBlocked={stage === "no_model" || stage === "downloading" || stage === "no_engine"}
             blockedActionLabel={stage === "no_model" ? "Choose a model" : stage === "downloading" ? "See progress" : "Set up"}
             effort={prefs.effort}
@@ -741,23 +833,32 @@ export function Desk() {
                 stage={stage}
                 engines={engines}
                 recommended={recommended}
+                quickStart={quickStart}
                 activeDownload={activeDownload}
+                stoppedDownload={stoppedDownload(downloads)}
+                canDownloadHere={pullTarget(engines) !== null}
+                scanning={scanning}
                 startingEngine={starting !== null}
                 setupError={setupError ?? scanError}
                 onStartEngine={(id) => void startEngine(id)}
-                onDownloadRecommended={() => void downloadRecommended()}
+                onDownloadModel={(id) => void downloadModel(id)}
+                onRescan={() => void rescan(true)}
                 onSayHello={() => {
                   setMode("chat");
                   fill("Hi! What can you help me with?");
                 }}
                 onStarter={(starterMode, text, prepare) => {
+                  if (prepare === "research") return setOverlay({ kind: "research", question: "" });
+                  if (prepare === "editor") return setOverlay({ kind: "editor" });
+                  if (prepare === "schedule") return setOverlay({ kind: "schedules", goal: INBOX_TASK });
                   setMode(starterMode);
                   fill(text);
-                  if (prepare === "academic") setPrefs({ writingMode: "academic_ieee" });
+                  // Each chat starter sets its own style, so one never leaves the next one in "Academic".
+                  if (starterMode === "chat") setPrefs({ writingMode: prepare === "academic" ? "academic_ieee" : "normal" });
                   if (prepare === "pick-file" || prepare === "academic") requestAnimationFrame(actions.pickFile);
                   if (prepare === "gmail" && !gmailConnected) setOverlay({ kind: "connections", focus: "gmail" });
                 }}
-                onOpenConversation={setConversationId}
+                onOpenConversation={openConversation}
                 onOpenRun={setActiveRunId}
                 onChooseModel={chooseModel}
                 onDownload={openCatalog}
@@ -779,6 +880,7 @@ export function Desk() {
             onClose={() => (setActiveRunId(null), void loadRuns())}
             onSwitchTask={(nextId) => (setActiveRunId(nextId), void loadRuns())}
             onToast={(message) => setToast({ id: Date.now(), message })}
+            onRepeat={(goal) => setOverlay({ kind: "schedules", goal })}
           />
         ) : null}
         {prefs.layout !== "desk" ? (
@@ -832,7 +934,7 @@ export function Desk() {
         loadError={historyError}
         currentId={conversationId}
         onClose={close}
-        onOpen={setConversationId}
+        onOpen={openConversation}
         onNew={newConversation}
         onDelete={deleteConversation}
         onRetry={() => void loadConversations()}
@@ -862,10 +964,13 @@ export function Desk() {
       <WorkspacesSheet
         open={overlay.kind === "workspaces"}
         workspaces={workspaces}
+        preparingId={preparingId}
+        onUseNotesFolder={() => void useNotesFolder()}
         onClose={close}
         onChanged={() => void loadWorkspaces()}
         taskModels={
           <GearTrainPicker
+            expanded={overlay.kind === "workspaces" && overlay.section === "task-models"}
             installed={installedRefs}
             planner={selection ? { provider: selection.provider, model: selection.model } : null}
             worker={prefs.workerModel}
@@ -875,13 +980,31 @@ export function Desk() {
         }
       />
 
-      <EditorSheet open={overlay.kind === "editor"} selection={selection ? { provider: selection.provider, model: selection.model } : null} onClose={close} />
+      <TasksSheet
+        open={overlay.kind === "tasks"}
+        runs={runs}
+        onOpenRun={openRun}
+        onNewTask={() => {
+          close();
+          showChat();
+          setMode("delegate");
+          requestAnimationFrame(() => document.getElementById("composer-input")?.focus());
+        }}
+        onOpenSchedules={() => setOverlay({ kind: "schedules", goal: "" })}
+        onClose={close}
+      />
+
+      <EditorSheet open={overlay.kind === "editor"} initialText={overlay.kind === "editor" ? overlay.text : undefined} onGetModel={getModel} selection={selection ? { provider: selection.provider, model: selection.model } : null} onClose={close} />
 
       <ResearchSheet
         open={overlay.kind === "research"}
         initialQuestion={overlay.kind === "research" ? overlay.question : ""}
-        workspaces={workspaces}
-        workspaceId={workspaceId}
+        folders={folders}
+        preparingId={preparingId}
+        onPrepareFolder={(id) => void prepareFolder(id)}
+        onOpenInEditor={(text) => setOverlay({ kind: "editor", text })}
+        onOpenWebSettings={() => setOverlay({ kind: "connections", focus: "web" })}
+        onGetModel={getModel}
         selection={selection ? { provider: selection.provider, model: selection.model } : null}
         onClose={close}
       />
@@ -889,20 +1012,17 @@ export function Desk() {
       <ScheduleSheet
         open={overlay.kind === "schedules"}
         initialGoal={overlay.kind === "schedules" ? overlay.goal : ""}
-        workspaces={workspaces}
-        workspaceId={workspaceId}
+        folders={folders}
+        onGetModel={getModel}
         planner={selection ? { provider: selection.provider, model: selection.model } : null}
         roles={selection ? buildTaskRoles({ provider: selection.provider, model: selection.model }, { worker: prefs.workerModel, escalation: prefs.escalationModel }, installedRefs) : undefined}
         webResearch={prefs.webResearch}
-        onOpenRun={(id) => {
-          setOverlay({ kind: "none" });
-          setActiveRunId(id);
-          void loadRuns();
-        }}
+        onOpenRun={openRun}
         onClose={close}
       />
 
       <IntelligenceLabSheet
+        onGetModel={getModel}
         open={overlay.kind === "lab"}
         selection={selection ? { provider: selection.provider, model: selection.model } : null}
         onClose={close}

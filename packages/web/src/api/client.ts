@@ -209,10 +209,10 @@ export const api = {
   createSchedule: (body: z.input<typeof CreateScheduleBody>) => request("/api/schedules", z.object({ schedule: Schedule }), { method: "POST", body }),
   updateSchedule: (id: string, body: UpdateScheduleBody) => request(`/api/schedules/${id}`, z.object({ schedule: Schedule }), { method: "PATCH", body }),
   deleteSchedule: (id: string) => request(`/api/schedules/${id}`, Empty, { method: "DELETE" }),
-  researchPlan: (body: ResearchPlanBody) => request("/api/research/plan", ResearchPlan, { method: "POST", body, timeoutMs: 180_000 }),
+  researchPlan: (body: ResearchPlanBody, signal?: AbortSignal) => request("/api/research/plan", ResearchPlan, { method: "POST", body, timeoutMs: 180_000, ...(signal ? { signal } : {}) }),
   /** Sends the approved searches; the server waits for every source, so allow time. */
   researchGaps: (body: ResearchGapsBody, signal?: AbortSignal) => request("/api/research/gaps", ResearchGaps, { method: "POST", body, timeoutMs: 180_000, ...(signal ? { signal } : {}) }),
-  researchGather: (body: ResearchGatherBody) => request("/api/research/gather", ResearchGathered, { method: "POST", body, timeoutMs: 180_000 }),
+  researchGather: (body: ResearchGatherBody, signal?: AbortSignal) => request("/api/research/gather", ResearchGathered, { method: "POST", body, timeoutMs: 180_000, ...(signal ? { signal } : {}) }),
   saveReport: (body: { workspaceId: string; title: string; markdown: string }) =>
     request("/api/research/save", z.object({ path: z.string(), folder: z.string() }), { method: "POST", body }),
   runScheduleNow: (id: string) => request(`/api/schedules/${id}/run`, z.object({ task: Task }), { method: "POST" }),

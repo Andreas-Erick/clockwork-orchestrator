@@ -205,7 +205,7 @@ export function applyWindowsCoTenancyShield(signal: AbortSignal): Promise<CoTena
     return Promise.resolve({
       adjustedProcesses: 0,
       affinityMaskHex: hex,
-      message: "Process priority tuning is Windows-specific; engine environment flags are active.",
+      message: "This setting only works on Windows.",
     });
   }
   const script = [
@@ -229,8 +229,8 @@ export function applyWindowsCoTenancyShield(signal: AbortSignal): Promise<CoTena
           affinityMaskHex: hex,
           message:
             adjusted > 0
-              ? `Demoted ${adjusted} active inference runner process${adjusted === 1 ? "" : "es"} to BelowNormal priority (affinity ${hex}).`
-              : "Smooth Desktop Shield armed. Runner processes will be tuned once a model loads into memory.",
+              ? "Done. The AI now gives way to your other apps."
+              : "No model is loaded yet. Send a message first, then press this again.",
         });
       },
     );

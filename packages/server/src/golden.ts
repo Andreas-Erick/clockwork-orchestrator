@@ -470,7 +470,7 @@ export function createGoldenService(deps: {
     async run(ref, caseIds, emit, signal) {
       const all = listCases();
       const cases = caseIds ? all.filter((c) => caseIds.includes(c.id)) : all;
-      if (cases.length === 0) throw new AppError("validation_failed", "There are no golden cases to run yet. Pin a chat answer or a task plan first.");
+      if (cases.length === 0) throw new AppError("validation_failed", "You have no test questions yet. Add one, or save one from a chat answer.");
       const facts = currentFacts(ref);
       const startedAt = now().toISOString();
       emit({ type: "started", total: cases.length });

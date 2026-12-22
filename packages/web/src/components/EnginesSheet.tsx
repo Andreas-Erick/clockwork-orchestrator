@@ -102,7 +102,7 @@ export function EnginesSheet({ open, engines, scanning, scanError, status, selec
       const res = await api.applyCoTenancyShield();
       setShieldNote(res.message);
     } catch (err) {
-      setShieldNote(err instanceof ApiError ? err.message : "Couldn't apply co-tenancy tuning.");
+      setShieldNote(err instanceof ApiError ? err.message : "Couldn't lower the AI's priority. Start a chat, then try again.");
     } finally {
       setShieldBusy(false);
     }
@@ -246,16 +246,15 @@ export function EnginesSheet({ open, engines, scanning, scanError, status, selec
               </div>
               {e.warnings.map((w) => (
                 <div key={w.code} className="notice" role="note">
-                  <p>
-                    ⚠ {w.message}
-                    {w.fix ? (
-                      <>
-                        <br />
-                        Fix: <code>{w.fix}</code>
-                      </>
-                    ) : null}
-                  </p>
-                  {w.fix ? <CopyButton text={w.fix.split("   ")[0] ?? w.fix} /> : null}
+                  <p>⚠ {w.message}</p>
+                  {w.fix ? (
+                    <details style={{ flexBasis: "100%" }}>
+                      <summary>Advanced: the command that fixes it</summary>
+                      <p>
+                        <code>{w.fix}</code> <CopyButton text={w.fix.split("   ")[0] ?? w.fix} />
+                      </p>
+                    </details>
+                  ) : null}
                 </div>
               ))}
               {e.models.length > 0 ? (

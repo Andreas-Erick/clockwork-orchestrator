@@ -62,7 +62,8 @@ for tasks you start with it (each call approved).
 - **Per-model sampling profiles** taken from each lab's model card
   (Qwen, Gemma, Mistral, DeepSeek-R1, gpt-oss, Phi-4), shown on every
   receipt. Malformed tool calls go back to the model as fixable errors.
-- **Regression Bench**: pin chat answers and task plans as test cases,
+- **Regression Bench** (in the app: Models, My test questions): save chat
+  answers and task plans as test questions,
   grade them with deterministic checks, and keep every run per model,
   quant, profile and engine version. Models that pass earn a
   Chronometer Certificate, which asks for a re-run when the engine
@@ -89,7 +90,7 @@ for tasks you start with it (each call approved).
   (folder PDFs or an attachment) as [1, p. 6] with a References list;
   every citation is checked in code against the sources and pages the
   model was shown, with one repair pass, and leftovers shown on the receipt.
-- **Writing Bench**: measure your models on your own writing tasks
+- **Writing Bench** (in the app: Models, Which model writes best?): measure your models on your own writing tasks
   (email, summaries, research, academic writing). A
   judge model answers a yes/no checklist per answer, banned phrases are
   checked by code, and your blind A/B choices have the final word. It

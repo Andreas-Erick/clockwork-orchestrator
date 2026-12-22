@@ -272,20 +272,20 @@ export function deriveAtelierScene(input: DeriveAtelierInput): AtelierSceneModel
   // 2. Escapement Core Station card
   const coreStation: StationDescriptor = {
     id: "escapement-core",
-    label: "GPU Escapement Core",
-    roleTitle: gpu?.name ?? "Local Accelerator",
+    label: "Graphics card",
+    roleTitle: gpu?.name ?? "Runs your AI model",
     position: { x: CORE_POS.x, y: 0, z: CORE_POS.z },
     rotationY: 0,
     beacon: escapement.spillover ? "error" : swap ? "thinking" : busy ? "active" : "none",
     headline: swap ? `Swapping → ${swap.to}` : escapement.modelLabel,
     screenLines: [
-      gpu ? `VRAM ${(gpu.usedMb / 1024).toFixed(1)} / ${(gpu.totalMb / 1024).toFixed(1)} GB` : "VRAM telemetry standby",
+      gpu ? `Memory ${(gpu.usedMb / 1024).toFixed(1)} / ${(gpu.totalMb / 1024).toFixed(1)} GB` : "No graphics card reading",
       b ? `Model ${(b.weightsMb / 1024).toFixed(1)} GB · conversation memory ${(b.kvCacheMb / 1024).toFixed(2)} GB` : "One request at a time",
       gpu?.temperatureC !== undefined
         ? `${Math.round(gpu.temperatureC)}°C · ${gpu.powerWatts !== undefined ? `${Math.round(gpu.powerWatts)}W` : "local"}`
-        : "100% air-gapped local engine",
+        : "Runs on this PC",
     ],
-    badge: escapement.spillover ? "PCIe Spillover" : busy ? `${Math.round(rpm)} RPM` : "Resident",
+    badge: escapement.spillover ? "Memory full" : busy ? "Working" : "Ready",
     subtaskOrdinal: null,
     pendingCall: null,
   };
@@ -299,23 +299,23 @@ export function deriveAtelierScene(input: DeriveAtelierInput): AtelierSceneModel
 
   const draftingStation: StationDescriptor = {
     id: "drafting-table",
-    label: "Drafting Table",
-    roleTitle: "Repo Scout & Task Planner",
+    label: "Planning desk",
+    roleTitle: "Plans your tasks",
     position: HALL_STATIONS["drafting-table"].pos,
     rotationY: HALL_STATIONS["drafting-table"].rotY,
     beacon: planReview ? "plan" : planning ? "thinking" : task ? "active" : "none",
     headline: task
       ? trimLine(task.goal, 48)
       : latestRunSummary
-        ? `Last run: ${trimLine(latestRunSummary.goal, 36)}`
-        : "Ready to scout repo & plan subtasks",
+        ? `Last task: ${trimLine(latestRunSummary.goal, 36)}`
+        : "Ready to plan a task",
     screenLines: planReview
       ? [
-          `⚑ Plan ready: ${planSteps.length} single-step subtasks`,
+          `⚑ Plan ready: ${planSteps.length} steps`,
           ...planSteps.slice(0, 2).map((s, idx) => `${idx + 1}. ${trimLine(s.goal, 36)}`),
         ]
       : planning
-        ? ["Zero-token Repo Scout complete", "Synthesizing two-pass step plan…"]
+        ? ["Looked through your folder", "Writing the plan…"]
         : task
           ? [
               `State: ${task.state.replaceAll("_", " ")}`,
@@ -344,19 +344,19 @@ export function deriveAtelierScene(input: DeriveAtelierInput): AtelierSceneModel
       ? [
           ...tailLines(lastAssistant.content, 2, 40),
           lastReceipt
-            ? `Tier: ${lastReceipt.effortResolved}${lastReceipt.oscillationStopped ? " · osc-guard ✓" : ""}`
-            : "Idle · ready for prompt",
+            ? `Thinking: ${lastReceipt.effortResolved}${lastReceipt.oscillationStopped ? " · stopped going in circles" : ""}`
+            : "Ready for a message",
         ]
-      : ["Adaptive effort: Auto / Instant / Balanced / Deep", "Zero-cloud local dialogue console"];
+      : ["Ask something to see it work here"];
 
   const dialogueStation: StationDescriptor = {
     id: "dialogue-desk",
-    label: "Synthesis Console",
-    roleTitle: "Cognitive Router & Dialogue",
+    label: "Chat desk",
+    roleTitle: "Answers your messages",
     position: HALL_STATIONS["dialogue-desk"].pos,
     rotationY: HALL_STATIONS["dialogue-desk"].rotY,
     beacon: isThinkingNow ? "thinking" : draft ? "active" : lastAssistant ? "ok" : "none",
-    headline: conversation ? trimLine(conversation.title, 44) : "Live Compound Chat",
+    headline: conversation ? trimLine(conversation.title, 44) : "No chat open",
     screenLines: dialogueLines,
     badge: isThinkingNow
       ? "Thinking"
@@ -380,25 +380,25 @@ export function deriveAtelierScene(input: DeriveAtelierInput): AtelierSceneModel
 
   const palStation: StationDescriptor = {
     id: "pal-forge",
-    label: "PAL & Verifier Forge",
-    roleTitle: "Air-Gapped JS / SQLite & Checks",
+    label: "Calculations & checks",
+    roleTitle: "Does the math and checks results",
     position: HALL_STATIONS["pal-forge"].pos,
     rotationY: HALL_STATIONS["pal-forge"].rotY,
     beacon: verifyingTask || palActiveNow ? "active" : livePalCalls.length > 0 || verifyNote ? "ok" : "none",
     headline: verifyingTask
-      ? "Running deterministic acceptance check…"
+      ? "Checking the result…"
       : livePalCalls.length > 0
         ? `${livePalCalls[livePalCalls.length - 1]!.tool}: ${trimLine(livePalCalls[livePalCalls.length - 1]!.output, 32)}`
         : verifyNote
           ? `Code check: ${trimLine(verifyNote, 34)}`
-          : "Node Worker + :memory: SQLite standby",
+          : "Nothing to calculate right now",
     screenLines:
       livePalCalls.length > 0
         ? livePalCalls.slice(-2).flatMap((c) => [`> ${c.tool}: ${trimLine(c.code, 34)}`, `= ${trimLine(c.output, 36)}`])
         : verifyingTask
-          ? ["Executing zero-shell acceptance gate", "Verifying exit code & file invariants"]
-          : ["compute_js (64 MB worker sandbox)", "compute_sql (ephemeral SQLite)", "Extrinsic AST/JSON/SQL self-repair"],
-    badge: verifyingTask ? "Verifying" : livePalCalls.length > 0 ? `PAL ×${livePalCalls.length}` : verifyNote ? "Verified ✓" : null,
+          ? ["Checking that the step really worked"]
+          : ["Exact math instead of guesses", "Checks code before you see it"],
+    badge: verifyingTask ? "Verifying" : livePalCalls.length > 0 ? `Calculated ×${livePalCalls.length}` : verifyNote ? "Verified ✓" : null,
     subtaskOrdinal: null,
     pendingCall: null,
   };
@@ -411,25 +411,25 @@ export function deriveAtelierScene(input: DeriveAtelierInput): AtelierSceneModel
 
   const ragStation: StationDescriptor = {
     id: "rag-archive",
-    label: "Hybrid RAG Archive",
-    roleTitle: "FTS5 BM25 + Vector RRF + Ledger",
+    label: "File search",
+    roleTitle: "Finds passages in your folder",
     position: HALL_STATIONS["rag-archive"].pos,
     rotationY: HALL_STATIONS["rag-archive"].rotY,
     beacon: ragActiveNow ? "active" : liveCitations.length > 0 || indexedChunks > 0 ? "ok" : "none",
-    headline: activeWorkspace ? `Workspace: ${activeWorkspace.name}` : "Knowledge Vault & Episodic Ledger",
+    headline: activeWorkspace ? `Folder: ${activeWorkspace.name}` : "No folder added yet",
     screenLines:
       liveCitations.length > 0
         ? [
-            `Grounded (${draft?.ragMode ?? lastReceipt?.rag?.mode ?? "fts5"} · RRF k=10):`,
+            "Using passages from:",
             ...liveCitations.slice(0, 2).map((c) =>
               c.startLine ? `[${trimLine(c.source, 26)}:L${c.startLine}-${c.endLine ?? c.startLine}]` : `[${trimLine(c.source, 30)}]`,
             ),
           ]
         : [
-            indexedChunks > 0 ? `${indexedChunks} contextual chunks indexed` : "Index a workspace to enable CRAG",
+            indexedChunks > 0 ? `${indexedChunks} passages ready to search` : "Prepare a folder for search to use it here",
             ledgerFacts.length > 0 ? `Remembering ${ledgerFacts.length} key facts from earlier` : "Keeping the chat within what it can reliably remember",
           ],
-    badge: liveCitations.length > 0 ? `${liveCitations.length} citations` : indexedChunks > 0 ? `${indexedChunks} chunks` : null,
+    badge: liveCitations.length > 0 ? `${liveCitations.length} passages` : indexedChunks > 0 ? `${indexedChunks} passages` : null,
     subtaskOrdinal: null,
     pendingCall: null,
   };
@@ -449,12 +449,12 @@ export function deriveAtelierScene(input: DeriveAtelierInput): AtelierSceneModel
       return {
         id: stationId,
         label: `Workbench ${slotIdx + 1}`,
-        roleTitle: `Surgical Worker #${slotIdx + 1}`,
+        roleTitle: `Step worker ${slotIdx + 1}`,
         position: coord.pos,
         rotationY: coord.rotY,
         beacon: "none",
-        headline: "Standby for subtask assignment",
-        screenLines: ["Tools: fs_search · fs_read · fs_edit · shell", "20K token budget · max 8 tool turns"],
+        headline: "Waiting for a step",
+        screenLines: ["Reads and edits files, runs commands"],
         badge: null,
         subtaskOrdinal: null,
         pendingCall: null,
@@ -509,7 +509,7 @@ export function deriveAtelierScene(input: DeriveAtelierInput): AtelierSceneModel
     return {
       id: stationId,
       label: `Workbench ${slotIdx + 1}`,
-      roleTitle: `Step ${activeMatch.index + 1} Worker`,
+      roleTitle: `Working on step ${activeMatch.index + 1}`,
       position: coord.pos,
       rotationY: coord.rotY,
       beacon: mapSubtaskBeacon(activeMatch.state),
@@ -550,7 +550,7 @@ export function deriveAtelierScene(input: DeriveAtelierInput): AtelierSceneModel
     {
       id: "agent-planner",
       name: "Architect",
-      role: "Planner & Repo Scout",
+      role: "Plans your tasks",
       accentHue: "brass",
       homeStation: "drafting-table",
       targetStation: "drafting-table",
@@ -565,7 +565,7 @@ export function deriveAtelierScene(input: DeriveAtelierInput): AtelierSceneModel
     {
       id: "agent-synthesist",
       name: "Synthesist",
-      role: "Cognitive Chat Lead",
+      role: "Answers your messages",
       accentHue: "teal",
       homeStation: "dialogue-desk",
       targetStation: ragActiveNow && !isStreamingText ? "rag-archive" : "dialogue-desk",
@@ -590,7 +590,7 @@ export function deriveAtelierScene(input: DeriveAtelierInput): AtelierSceneModel
     {
       id: "agent-verifier",
       name: "Verifier",
-      role: "PAL Compute & Checks",
+      role: "Calculations & checks",
       accentHue: "emerald",
       homeStation: "pal-forge",
       targetStation: palActiveNow ? "dialogue-desk" : "pal-forge",
@@ -605,12 +605,12 @@ export function deriveAtelierScene(input: DeriveAtelierInput): AtelierSceneModel
     {
       id: "agent-curator",
       name: "Curator",
-      role: "Hybrid RAG & Ledger",
+      role: "File search",
       accentHue: "violet",
       homeStation: "rag-archive",
       targetStation: "rag-archive",
       posture: ragActiveNow ? "reading" : "idle",
-      speechBubble: ragActiveNow ? `RRF k=10 (${liveCitations.length} chunks)` : null,
+      speechBubble: ragActiveNow ? `Found ${liveCitations.length} passages` : null,
       pendingApproval: false,
     },
   ];

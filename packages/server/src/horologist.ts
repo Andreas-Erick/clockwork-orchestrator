@@ -176,7 +176,7 @@ export function createHorologist(deps: {
       const caseRole = CASE_ROLE[body.role];
       const cases = caseRole ? deps.golden.listCases().filter((c) => c.role === caseRole) : [];
       if (cases.length === 0) {
-        throw new AppError("validation_failed", `There are no golden cases for the ${body.role} prompt yet. Pin a task plan or add a ${caseRole ?? body.role} case first.`);
+        throw new AppError("validation_failed", `You have no test questions for these instructions yet. ${caseRole === "chat" ? "Add one, or save one from a chat answer." : "Save one from a finished task first."}`);
       }
       const current = deps.profiles.getOverride(ref.model);
       const enough = cases.length >= casesNeeded(body.budget);

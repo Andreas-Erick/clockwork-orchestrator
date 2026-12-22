@@ -29,7 +29,7 @@ describe("task store crash recovery", () => {
     expect(tasks.listSubtasks(running.task.id)[0]?.state).toBe("failed");
     expect(tasks.getTask(reviewing.task.id)?.state).toBe("awaiting_plan_approval");
     expect(tasks.getTask(done.task.id)?.state).toBe("done");
-    expect(tasks.countPendingApprovals()).toBe(0);
+    expect(tasks.countPendingApprovals()).toBe(1); // the plan still waiting for review
     store.close();
   });
 });

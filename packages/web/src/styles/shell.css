@@ -24,7 +24,13 @@
 .escapement__mark { inline-size: 16px; block-size: 16px; flex: none; }
 .escapement__spacer { flex: 1; min-inline-size: var(--s-2); }
 .escapement__item { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-.escapement__hide-narrow { display: inline-flex; }
+.escapement__hide-narrow, .escapement__hide-mid { display: inline-flex; gap: inherit; }
+/* Everything keeps its size; the model name gives way first, but never down to a bare dot. */
+.escapement > :not(.escapement__spacer) { flex: none; }
+.escapement__wide { display: flex; align-items: center; gap: inherit; }
+.escapement > .escapement__compact { display: none; }
+.escapement .btn { padding-inline: var(--s-2); gap: 6px; }
+.escapement > .chip:not(.escapement__spacer) { flex: 0 1 auto; min-inline-size: 12ch; }
 
 .chip {
   display: inline-flex;
@@ -76,6 +82,16 @@
   position: relative;
 }
 
+@media (max-width: 1500px) {
+  .escapement { gap: var(--s-1); }
+  .escapement__hide-mid { display: none; }
+  .vram { inline-size: 56px; }
+}
+/* No room for a row of buttons: the same places move into one labelled menu. */
+@media (max-width: 1280px) {
+  .escapement > .escapement__wide { display: none; }
+  .escapement > .escapement__compact { display: block; }
+}
 @media (max-width: 760px) {
   .escapement__hide-narrow { display: none; }
   .vram { inline-size: 56px; }

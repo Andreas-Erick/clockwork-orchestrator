@@ -123,6 +123,10 @@ code point at the research summarised in
 
 ## Regression Bench
 
+In the app: Models, My test questions (`Ctrl+Shift+G`). A "test question"
+there is a golden case here, and "Passed your tests" is a Chronometer
+Certificate.
+
 Pin a chat answer or a finished run's plan as a golden test case and
 grade it with deterministic checks (contains, pattern, number within a
 tolerance, valid JSON, code that checks out, plan shape, report

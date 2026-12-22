@@ -48,8 +48,8 @@ export function LessonsSection({ open, onError }: { readonly open: boolean; read
       </summary>
       <div className="receipt__body">
         <p style={hint}>
-          When you change an email draft before approving it, the draft and your version are kept on this computer. The two most similar ones are shown to
-          the model with the next email. Drafts from sensitive folders are never kept.
+          When you change an email draft before approving it, or tick “Remember these changes” in Edit text, both versions are kept on this computer. The
+          two most similar ones are shown to the AI next time. Drafts from sensitive folders are never kept.
         </p>
         {failed ? (
           <button type="button" className="btn btn--quiet" onClick={load}>
@@ -63,7 +63,7 @@ export function LessonsSection({ open, onError }: { readonly open: boolean; read
             ))}
           </ul>
         ) : null}
-        {data && count === 0 ? <p style={hint}>Nothing yet.</p> : null}
+        {data && count === 0 ? <p style={hint}>Nothing yet. Change an email draft before approving it, or tick “Remember these changes” in Edit text.</p> : null}
         {data?.lessons.map((l) => (
           <details key={l.id}>
             <summary style={{ overflowWrap: "anywhere" }}>

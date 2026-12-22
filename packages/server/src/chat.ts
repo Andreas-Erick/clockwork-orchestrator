@@ -384,11 +384,24 @@ export function createChatService(deps: {
                       return null;
                     }),
                 })
+                .then((found) => {
+                  // Null means the folder has no passages at all; without a word, "Use my folder" would look like it worked.
+                  if (!found && !signal.aborted) {
+                    emit({
+                      type: "notice",
+                      code: "folder_not_prepared",
+                      message: sensitive
+                        ? "This folder is marked sensitive, so chat can't search it. This answer doesn't use your files."
+                        : "This folder isn't prepared for search, so this answer doesn't use your files. Open Folders and choose Prepare for search.",
+                    });
+                  }
+                  return found;
+                })
                 .catch((err: unknown) => {
                   // Answer without grounding, but say so: a silent miss looks exactly like "no relevant files".
                   if (!signal.aborted) {
                     log.warn("rag_retrieve_failed", { err, workspaceId: body.workspaceId });
-                    emit({ type: "notice", code: "rag_failed", message: "Workspace search failed, so this answer isn't grounded in your files. Re-index the workspace if it keeps happening." });
+                    emit({ type: "notice", code: "rag_failed", message: "Couldn't search your folder, so this answer doesn't use your files. If it keeps happening, open Folders and choose Update search." });
                   }
                   return null;
                 });
@@ -396,7 +409,7 @@ export function createChatService(deps: {
                 emit({ type: "rag", mode: ragResult.mode, cragStatus: ragResult.cragStatus, citations: [...ragResult.citations] });
                 if (ragResult.staleIndex && !staleIndexNotified.has(body.workspaceId)) {
                   staleIndexNotified.add(body.workspaceId);
-                  emit({ type: "notice", code: "index_outdated", message: "This folder was indexed before your search model was installed, so only keywords were searched. Index it again under Project folders to search by meaning too." });
+                  emit({ type: "notice", code: "index_outdated", message: "This folder was prepared before your search model was installed, so only exact words were searched. Choose Update search under Folders to search by meaning too." });
                 }
               }
             }

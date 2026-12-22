@@ -1,44 +1,23 @@
-import type { Conversation, Download, EngineStatus, ModelInfo, ProviderStatus, TaskState, TaskSummary } from "@co/core";
+import type { Conversation, Download, EngineStatus, ModelInfo, ProviderStatus, TaskSummary } from "@co/core";
 import { estimateLoadMs } from "@co/core";
 import { formatBytes, formatGb, formatRelative, formatSeconds, modKey } from "../lib/format.ts";
 import { OLLAMA_DOWNLOAD_URL, type CatalogRec, type SetupStage } from "../lib/onboarding.ts";
+import { TASK_ICON, TASK_STATE_LABEL, sortTasks } from "../lib/task-list.ts";
 import { downloadLine } from "./DownloadPanel.tsx";
 import { Mark } from "./Mark.tsx";
 
-const RUN_ICON: Record<TaskState, string> = {
-  draft: "○",
-  planning: "●",
-  awaiting_plan_approval: "◇",
-  running: "●",
-  awaiting_tool_approval: "⚑",
-  verifying: "●",
-  done: "✓",
-  failed: "✕",
-  cancelled: "–",
-};
-
-const TASK_STATE_LABEL: Record<TaskState, string> = {
-  draft: "draft",
-  planning: "planning",
-  awaiting_plan_approval: "plan ready for you",
-  running: "working",
-  awaiting_tool_approval: "needs your OK",
-  verifying: "checking its work",
-  done: "done",
-  failed: "failed",
-  cancelled: "stopped",
-};
-
-/** What a starter sets up before its prompt is usable: a file to attach, the academic style, or a Gmail connection. */
-export type StarterPrep = "pick-file" | "academic" | "gmail";
+/** What a starter sets up before its prompt is usable (a file, the academic style, a Gmail connection), or the screen it opens. */
+export type StarterPrep = "pick-file" | "academic" | "gmail" | "research" | "editor" | "schedule";
 
 export const INBOX_TASK = "Go through my unread email from the last 3 days, label what needs a reply, and draft short replies to those.";
 
 const STARTERS: readonly { mode: "chat" | "delegate"; label: string; text: string; hint?: string; prepare?: StarterPrep }[] = [
   { mode: "chat", label: "Chat · Summarise a PDF", text: "Summarise this PDF in 5 bullet points, with page numbers.", hint: "Opens your files so you can pick a PDF", prepare: "pick-file" },
   { mode: "delegate", label: "Task · Sort my inbox", text: INBOX_TASK, hint: "Drafts only: you send them yourself from Gmail. Connect Gmail first if you haven't.", prepare: "gmail" },
-  { mode: "chat", label: "Chat · Citations from my PDFs", text: "Write a short related-work paragraph about my topic, citing the attached papers.", hint: "Cites only the PDFs you attach, as [1], [2]", prepare: "academic" },
-  { mode: "chat", label: "Chat · Exact math", text: "Split a €187.40 dinner bill between 5 people, adding a 12% tip. How much does each person pay?", hint: "Calculated with real math, not guessed" },
+  { mode: "chat", label: "Chat · Citations from my PDFs", text: "Write a short related-work paragraph about [your topic], citing the attached papers.", hint: "Cites only the PDFs you attach, as [1], [2]", prepare: "academic" },
+  { mode: "chat", label: "Research · Report with sources", text: "Ask a question and get a report that names its sources.", hint: "Reads your folder and, if you choose, the web. You approve each search", prepare: "research" },
+  { mode: "chat", label: "Edit · Improve my text", text: "Paste an email or essay and get suggested changes, each with a reason.", hint: "Nothing changes until you accept it", prepare: "editor" },
+  { mode: "delegate", label: "Task · Every weekday morning", text: "Have a task start on its own, for example sorting your inbox at 08:00.", hint: "Runs while Clockwork is open. Changes still ask you first", prepare: "schedule" },
 ];
 
 interface Props {
@@ -54,11 +33,19 @@ interface Props {
   readonly stage: SetupStage;
   readonly engines: readonly ProviderStatus[] | null;
   readonly recommended: CatalogRec | null;
+  /** A smaller model to start with when the recommendation is a long download. */
+  readonly quickStart: CatalogRec | null;
   readonly activeDownload: Download | null;
+  /** The newest download, when it stopped before it finished. */
+  readonly stoppedDownload: Download | null;
+  /** The engine that can download models from here, or null when the running one can't. */
+  readonly canDownloadHere: boolean;
+  readonly scanning: boolean;
   readonly startingEngine: boolean;
   readonly setupError: string | null;
   readonly onStartEngine: (id: ProviderStatus["id"]) => void;
-  readonly onDownloadRecommended: () => void;
+  readonly onDownloadModel: (id: string) => void;
+  readonly onRescan: () => void;
   readonly onSayHello: () => void;
   readonly onStarter: (mode: "chat" | "delegate", text: string, prepare?: StarterPrep) => void;
   readonly onOpenConversation: (id: Conversation["id"]) => void;
@@ -85,8 +72,9 @@ export function Home(p: Props) {
         <div>
           <h1>A private AI assistant that runs on your own PC.</h1>
           <p>
-            Ask questions, summarise PDFs, write with citations, or hand it a task. Your chats stay on this PC and are saved automatically; only
-            tasks you allow (Gmail, web research) go online, and each one asks first.
+            Ask questions, summarise PDFs, write with citations, or hand it a task. Your chats are saved automatically on this PC. It goes
+            online only for things you turn on: once you connect Gmail it can search and read your mail, but drafts, label changes and web searches always
+            ask you first.
           </p>
         </div>
       </header>
@@ -128,7 +116,7 @@ export function Home(p: Props) {
             </>
           ) : (
             <p className="panel-card__meta" aria-busy={p.enginesLoading ? true : undefined}>
-              {p.enginesLoading ? "Checking for AI engines on this PC…" : "Not set up yet: follow the steps above."}
+              {p.enginesLoading ? "Checking for AI engines on this PC…" : "No model chosen yet: follow the steps above."}
             </p>
           )}
           {gpu ? (
@@ -175,12 +163,12 @@ export function Home(p: Props) {
 
         <section className="panel-card" aria-labelledby="home-recent">
           <h2 id="home-recent" className="panel-card__title">
-            Recent conversations
+            Recent chats
           </h2>
           {p.conversations.length === 0 ? (
             <p className="panel-card__meta">
               {p.conversationsLoading
-                ? "Loading conversations…"
+                ? "Loading chats…"
                 : "Your chats are saved on this PC and show up here, each with a note on how the answer was made."}
             </p>
           ) : (
@@ -199,7 +187,7 @@ export function Home(p: Props) {
           )}
           {p.conversations.length > 5 ? (
             <button type="button" className="btn btn--quiet panel-card__more" onClick={p.onOpenHistory}>
-              All conversations <kbd>{modKey}</kbd>
+              All chats <kbd>{modKey}</kbd>
               <kbd>B</kbd>
             </button>
           ) : null}
@@ -212,16 +200,16 @@ export function Home(p: Props) {
           </h2>
           {p.runs.length === 0 ? (
             <p className="panel-card__meta">
-              No tasks yet. Switch to <strong>Delegate</strong> to let the AI work on files in a folder you choose. It shows you every change before making
-              it, and you can undo everything with one click.
+              No tasks yet. Switch to <strong>Delegate</strong> to let the AI work on files in a folder you choose. It asks before each change,
+              and you can put changed files back afterwards.
             </p>
           ) : (
             <ul className="panel-card__list">
-              {p.runs.slice(0, 5).map((r) => (
+              {sortTasks(p.runs).slice(0, 5).map((r) => (
                 <li key={r.id}>
                   <button type="button" className="panel-card__row" onClick={() => p.onOpenRun(r.id)}>
                     <span className="panel-card__row-icon" data-state={r.state} aria-hidden="true">
-                      {RUN_ICON[r.state]}
+                      {TASK_ICON[r.state]}
                     </span>
                     <span className="panel-card__row-title">{r.goal}</span>
                     <span className="panel-card__row-meta">{TASK_STATE_LABEL[r.state]}</span>
@@ -254,11 +242,12 @@ function GetStarted(p: Props) {
   const startable = (p.engines ?? []).filter((e) => !e.reachable && e.canStart);
   const rec = p.recommended;
   const dl = p.activeDownload;
+  const runningEngine = (p.engines ?? []).find((e) => e.reachable)?.label ?? "Your AI engine";
   const fraction = dl?.totalBytes ? dl.completedBytes / dl.totalBytes : 0;
   return (
     <section className="panel-card setup" aria-labelledby="setup-title">
       <h2 id="setup-title" className="panel-card__title">
-        Get started · about 10 minutes, once
+        Get started · three steps, once
       </h2>
       <ol className="setup__steps">
         <li className="setup__step" data-done={engineUp} aria-current={!engineUp ? "step" : undefined}>
@@ -311,6 +300,35 @@ function GetStarted(p: Props) {
                 </span>
                 <p className="panel-card__meta">You can leave this page open; it continues in the background and tells you when it's ready.</p>
               </>
+            ) : engineUp && !p.canDownloadHere ? (
+              <>
+                <p className="panel-card__meta">
+                  {runningEngine} is running but has no chat model yet. Download one in {runningEngine}, then press Check again.
+                </p>
+                <div className="panel-card__actions">
+                  <button type="button" className="btn btn--primary" disabled={p.scanning} onClick={p.onRescan}>
+                    {p.scanning ? "Checking…" : "Check again"}
+                  </button>
+                  <button type="button" className="btn btn--quiet" onClick={p.onOpenEngines}>
+                    Use a different engine…
+                  </button>
+                </div>
+              </>
+            ) : engineUp && p.stoppedDownload ? (
+              <>
+                <p className="field__error" role="alert">
+                  {p.stoppedDownload.status === "failed" ? `The download of ${p.stoppedDownload.model} stopped: ${p.stoppedDownload.error ?? "no reason was given."}` : `You cancelled the download of ${p.stoppedDownload.model}.`}
+                </p>
+                <p className="panel-card__meta">Resuming usually continues where it stopped.</p>
+                <div className="panel-card__actions">
+                  <button type="button" className="btn btn--primary" onClick={() => p.stoppedDownload && p.onDownloadModel(p.stoppedDownload.model)}>
+                    Resume download
+                  </button>
+                  <button type="button" className="btn btn--quiet" onClick={p.onDownload}>
+                    See other models
+                  </button>
+                </div>
+              </>
             ) : engineUp && rec ? (
               <>
                 <p className="panel-card__meta">
@@ -318,9 +336,14 @@ function GetStarted(p: Props) {
                   one-time download).
                 </p>
                 <div className="panel-card__actions">
-                  <button type="button" className="btn btn--primary" onClick={p.onDownloadRecommended}>
+                  <button type="button" className="btn btn--primary" onClick={() => p.onDownloadModel(rec.entry.id)}>
                     Download {rec.entry.title}
                   </button>
+                  {p.quickStart ? (
+                    <button type="button" className="btn" title="Smaller and quicker, but it makes more mistakes in long documents. You can add the bigger one later." onClick={() => p.quickStart && p.onDownloadModel(p.quickStart.entry.id)}>
+                      Start sooner: {p.quickStart.entry.title} ({p.quickStart.entry.sizeGb.toFixed(1)} GB)
+                    </button>
+                  ) : null}
                   <button type="button" className="btn btn--quiet" onClick={p.onDownload}>
                     See other models
                   </button>

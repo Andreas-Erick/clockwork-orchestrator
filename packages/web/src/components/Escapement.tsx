@@ -2,6 +2,7 @@ import type { Download, EngineStatus } from "@co/core";
 import { formatGb, formatSeconds, modKey } from "../lib/format.ts";
 import { useNow } from "../lib/hooks.ts";
 import type { LayoutMode } from "../state/prefs.ts";
+import { HeaderMenu } from "./HeaderMenu.tsx";
 import { Mark } from "./Mark.tsx";
 
 export interface Selection {
@@ -32,7 +33,6 @@ interface Props {
   readonly onOpenEditor: () => void;
   readonly onOpenWorkspaces: () => void;
   readonly onOpenConnections: () => void;
-  /** Opens the latest task (or Delegate mode when there is none). */
   readonly onOpenTasks: () => void;
   /** Tasks still running or waiting on the user. */
   readonly liveTaskCount: number;
@@ -93,7 +93,7 @@ export function Escapement({
         : busy
           ? "generating"
           : isResident
-            ? "loaded in GPU memory"
+            ? "loaded on your graphics card"
             : "not loaded yet";
 
   const gpuTitleParts = gpu ? [gpu.name] : [];
@@ -106,6 +106,21 @@ export function Escapement({
       `Model ${formatGb(b.weightsMb)}G + conversation memory (${b.kvPrecision}) ${formatGb(b.kvCacheMb)}G + working space ${formatGb(b.computeMb)}G + display ${formatGb(b.displayOsMb)}G`,
     );
   }
+
+  const destinations = [
+    { label: "Research", hint: "A report with sources, from your folder and, if you choose, the web", run: onOpenResearch },
+    { label: "Edit text", hint: "Suggested edits you accept or reject one by one", run: onOpenEditor },
+    { label: liveTaskCount > 0 ? `Tasks (${liveTaskCount})` : "Tasks", hint: "Tasks you've handed to the AI, and tasks on a schedule", run: onOpenTasks },
+    { label: "Folders", hint: "Project folders the AI may read and (with your approval) change", run: onOpenWorkspaces },
+    { label: "Connections", hint: "Gmail and web research: accounts and online sources the AI can use", run: onOpenConnections },
+  ];
+  const modelItems = [
+    { label: "Get and manage models", hint: "Download models, start your AI engine, check memory", run: onOpenEngines },
+    { label: "Which model writes best?", hint: "Compares your models on emails, summaries and papers", run: onOpenWriting },
+    { label: "Test my model", hint: `The same questions with and without Clockwork (${modKey}+Shift+L)`, run: onOpenLab },
+    { label: "My test questions", hint: `Check any model against your own questions (${modKey}+Shift+G)`, run: onOpenBench },
+    { label: "AI news", hint: `New models from official sources, uses the internet (${modKey}+Shift+I)`, run: onOpenIntel },
+  ];
 
   return (
     <header className="escapement">
@@ -145,7 +160,7 @@ export function Escapement({
           >
             <span style={{ transform: `scaleX(${fraction})` }} />
           </span>
-          <span className="num escapement__hide-narrow">
+          <span className="num escapement__hide-mid">
             {formatGb(gpu.usedMb)} / {formatGb(gpu.totalMb)} GB
             {gpu.temperatureC !== undefined ? ` · ${Math.round(gpu.temperatureC)}°C` : ""}
           </span>
@@ -154,12 +169,12 @@ export function Escapement({
 
       {status && status.queueDepth > 0 ? (
         <span className="escapement__item num" role="status">
-          queue {status.queueDepth}
+          {status.queueDepth} waiting
         </span>
       ) : null}
 
       {status && status.pendingGates > 0 ? (
-        <button type="button" className="btn btn--quiet" onClick={onOpenApprovals} style={{ color: "var(--warn)" }} title="A task is waiting for your approval" aria-label={`${status.pendingGates} approval${status.pendingGates === 1 ? "" : "s"} waiting`}>
+        <button type="button" className="btn btn--quiet" onClick={onOpenApprovals} style={{ color: "var(--warn)" }} title="A task is waiting for your OK" aria-label={`${status.pendingGates} task approval${status.pendingGates === 1 ? "" : "s"} waiting. Open`}>
           ⚑ <span className="num">{status.pendingGates}</span>
           <span className="escapement__hide-narrow">to approve</span>
         </button>
@@ -187,114 +202,33 @@ export function Escapement({
       ) : null}
 
       <span className="escapement__spacer" />
-      <button type="button" className="btn btn--quiet" onClick={onOpenEngines} title="Download models, start your AI engine, check memory" aria-label="Models & engines">
-        <span aria-hidden="true">▤</span>
-        <span className="escapement__hide-narrow">Models</span>
-      </button>
-      <button type="button" className="btn btn--quiet" onClick={onOpenWorkspaces} title="Project folders the AI may read and (with your approval) change" aria-label="Project folders">
-        <span aria-hidden="true">▢</span>
-        <span className="escapement__hide-narrow">Folders</span>
-      </button>
-      <button type="button" className="btn btn--quiet" onClick={onOpenConnections} title="Gmail and web research: accounts and online sources the AI can use" aria-label="Connections">
-        <span aria-hidden="true">🔗</span>
-        <span className="escapement__hide-narrow">Connections</span>
-      </button>
-      <button type="button" className="btn btn--quiet" onClick={onOpenTasks} title={`Tasks you've handed to the AI (${modKey}+\\)`} aria-label={liveTaskCount > 0 ? `Tasks, ${liveTaskCount} in progress` : "Tasks"}>
-        <span aria-hidden="true">✓</span>
-        <span className="escapement__hide-narrow">Tasks</span>
-        {liveTaskCount > 0 ? <span className="num">({liveTaskCount})</span> : null}
-      </button>
+      <nav className="escapement__wide" aria-label="Main">
+        {destinations.map((d) => (
+          <button key={d.label} type="button" className="btn btn--quiet" onClick={d.run} title={d.hint}>
+            {d.label}
+          </button>
+        ))}
+        <HeaderMenu label="Models" title="Get models and find out which one works best for you" items={modelItems} />
+      </nav>
+      <div className="escapement__compact">
+        <HeaderMenu label="Menu" title="Everything Clockwork can do" items={[...destinations, ...modelItems]} />
+      </div>
       <div className="mode-switch escapement__layout-switch" role="group" aria-label={`View (${modKey}+Shift+3)`}>
-        <button
-          type="button"
-          aria-pressed={layout === "desk"}
-          onClick={() => onLayoutChange("desk")}
-          title="Chat only"
-        >
-          Chat
+        <button type="button" aria-pressed={layout === "desk"} onClick={() => onLayoutChange("desk")} title="Chat only">
+          Chat only
         </button>
-        <button
-          type="button"
-          aria-pressed={layout === "split"}
-          onClick={() => onLayoutChange("split")}
-          title="Chat + 3D office view, where you can watch the AI work"
-        >
-          Split
+        <button type="button" aria-pressed={layout === "split"} onClick={() => onLayoutChange("split")} title="Chat and the 3D office side by side, where you can watch the AI work">
+          Both
         </button>
-        <button
-          type="button"
-          aria-pressed={layout === "atelier"}
-          onClick={() => onLayoutChange("atelier")}
-          title={`3D office view, full screen (${modKey}+Shift+3)`}
-        >
+        <button type="button" aria-pressed={layout === "atelier"} onClick={() => onLayoutChange("atelier")} title={`3D office, full screen (${modKey}+Shift+3)`}>
           3D
         </button>
       </div>
-      <button
-        type="button"
-        className="btn btn--quiet"
-        onClick={onOpenIntel}
-        title={`AI news and the best models for your PC, from official sources (uses the internet; ${modKey}+Shift+I)`}
-        aria-label="AI News"
-      >
-        {/* The glyph keeps the button visible and labelled when the strip hides text at narrow widths. */}
-        <span aria-hidden="true">◎</span>
-        <span className="escapement__hide-narrow">AI News</span>
-      </button>
-      <button
-        type="button"
-        className="btn btn--quiet"
-        onClick={onOpenLab}
-        title={`Test my model: same questions with and without Clockwork (${modKey}+Shift+L)`}
-        aria-label="Test my model"
-      >
-        <span aria-hidden="true">⇄</span>
-        <span className="escapement__hide-narrow">Test model</span>
-      </button>
-      <button
-        type="button"
-        className="btn btn--quiet"
-        onClick={onOpenBench}
-        title={`Regulator Bench: your own test questions, certificates and tuning (${modKey}+Shift+G)`}
-        aria-label="Regulator Bench"
-      >
-        <span aria-hidden="true">◷</span>
-        <span className="escapement__hide-narrow">Bench</span>
-      </button>
-      <button
-        type="button"
-        className="btn btn--quiet"
-        onClick={onOpenResearch}
-        title="A cited report from your folder and, if you choose, the web. You approve each search first."
-        aria-label="Research report"
-      >
-        <span aria-hidden="true">❧</span>
-        <span className="escapement__hide-narrow">Research</span>
-      </button>
-      <button
-        type="button"
-        className="btn btn--quiet"
-        onClick={onOpenEditor}
-        title="Paste or open a text and get suggested edits you accept or reject one by one"
-        aria-label="Edit with suggestions"
-      >
-        <span aria-hidden="true">¶</span>
-        <span className="escapement__hide-narrow">Edit</span>
-      </button>
-      <button
-        type="button"
-        className="btn btn--quiet"
-        onClick={onOpenWriting}
-        title="Find which of your models writes your emails, summaries and papers best"
-        aria-label="Best writer: which model writes best"
-      >
-        <span aria-hidden="true">✎</span>
-        <span className="escapement__hide-narrow">Best writer</span>
-      </button>
-      <button type="button" className="btn btn--quiet" onClick={onOpenDeck} aria-keyshortcuts="Control+K" title="Search every action, model and conversation">
-        <span className="escapement__hide-narrow">Commands</span>
-        <kbd>{modKey}</kbd>
-        <kbd>K</kbd>
+      <button type="button" className="btn btn--quiet" onClick={onOpenDeck} aria-keyshortcuts="Control+K" title={`Find any action, model or chat (${modKey}+K)`}>
+        Find
+        <span className="escapement__hide-mid">
+          <kbd>{modKey}</kbd> <kbd>K</kbd>
+        </span>
       </button>
     </header>
   );

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { BENCH_CATEGORY_LABELS, type BenchCaseInfo, type BenchCaseResult, type BenchRunSummary, type ProviderId } from "@co/core";
 import { ApiError, api, streamBenchRun } from "../api/client.ts";
 import { useModalDialog } from "../lib/hooks.ts";
+import { NeedsModel } from "./NeedsModel.tsx";
 import { OUTCOME_LABELS, OUTCOME_MARKS, labVerdict, outcomeLine } from "../lib/lab-view.ts";
 
 const SIDE_LABELS = { raw: "Model alone", compound: "Model + Clockwork" } as const;
@@ -10,10 +11,11 @@ const TONE = { ok: "pill pill--ok", danger: "pill pill--warn", muted: "pill" } a
 interface Props {
   readonly open: boolean;
   readonly selection: { provider: ProviderId; model: string } | null;
+  readonly onGetModel: () => void;
   readonly onClose: () => void;
 }
 
-export function IntelligenceLabSheet({ open, selection, onClose }: Props) {
+export function IntelligenceLabSheet({ open, selection, onGetModel, onClose }: Props) {
   const ref = useModalDialog(open, onClose);
   const [cases, setCases] = useState<BenchCaseInfo[]>([]);
   const [running, setRunning] = useState(false);
@@ -96,16 +98,18 @@ export function IntelligenceLabSheet({ open, selection, onClose }: Props) {
                 <button type="button" className="btn" onClick={stopBench}>
                   Stop
                 </button>
-              ) : (
-                <button type="button" className="btn btn--primary" disabled={!selection} title={selection?.model} onClick={() => void startBench()}>
-                  {selection ? `Run the test on ${selection.model}` : "Choose a model first"}
+              ) : selection ? (
+                <button type="button" className="btn btn--primary" title={selection.model} onClick={() => void startBench()}>
+                  Run the test on {selection.model}
                 </button>
-              )}
+              ) : null}
               <button type="button" className="btn btn--quiet" onClick={onClose}>
                 Close
               </button>
             </div>
           </div>
+
+          {selection ? null : <NeedsModel onGetModel={onGetModel} />}
 
           {error ? (
             <div className="turn__error" role="alert">

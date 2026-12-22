@@ -45,7 +45,7 @@ export function buildDelegationRoutes(deps: {
   const requireWorkspace = (raw: string | undefined) => {
     const id = parseOrThrow(WorkspaceId, raw);
     const ws = tasks.getWorkspace(id);
-    if (!ws) throw new AppError("not_found", "That workspace doesn't exist.");
+    if (!ws) throw new AppError("not_found", "That folder isn't in Clockwork any more.");
     return ws;
   };
   const noContent = (res: Parameters<Route["handler"]>[0]["res"]) => {
@@ -67,7 +67,7 @@ export function buildDelegationRoutes(deps: {
         if (!info?.isDirectory()) throw new AppError("validation_failed", "That folder doesn't exist.");
         const real = await realpath(body.path);
         assertWorkspaceRootAllowed(real);
-        if (tasks.listWorkspaces().some((w) => w.path.toLowerCase() === real.toLowerCase())) throw new AppError("conflict", "That folder is already a workspace.");
+        if (tasks.listWorkspaces().some((w) => w.path.toLowerCase() === real.toLowerCase())) throw new AppError("conflict", "That folder is already added.");
         sendJson(res, 201, { workspace: tasks.createWorkspace({ name: body.name || path.basename(real) || real, path: real, readOnly: body.readOnly ?? false, sensitive: body.sensitive ?? false }) });
       },
     },
@@ -90,7 +90,7 @@ export function buildDelegationRoutes(deps: {
       handler: async ({ res, params }) => {
         const id = parseOrThrow(WorkspaceId, params[0]);
         if (delegation.isActive(id)) throw new AppError("conflict", "A run is still working in this folder. Cancel it first.");
-        if (!tasks.deleteWorkspace(id)) throw new AppError("not_found", "That workspace doesn't exist.");
+        if (!tasks.deleteWorkspace(id)) throw new AppError("not_found", "That folder isn't in Clockwork any more.");
         noContent(res);
       },
     },
@@ -100,7 +100,7 @@ export function buildDelegationRoutes(deps: {
       handler: async ({ res, params, signal }) => {
         const ws = requireWorkspace(params[0]);
         // Indexing reads every file with no gate, which would bypass a sensitive workspace's per-read approval.
-        if (ws.sensitive) throw new AppError("forbidden", "This workspace is marked sensitive, so it is never indexed for chat. Each file read is approved one by one.");
+        if (ws.sensitive) throw new AppError("forbidden", "This folder is marked sensitive, so chat can't search it. Each file read is approved one by one.");
         const stats = await rag.indexWorkspace(ws, signal);
         sendJson(res, 200, { workspace: tasks.getWorkspace(ws.id)!, ...stats });
       },
@@ -127,7 +127,7 @@ export function buildDelegationRoutes(deps: {
       pattern: new RegExp(`^/api/instincts/${ID}$`),
       handler: async ({ res, params }) => {
         const id = parseOrThrow(UuidParam, params[0]);
-        if (!tasks.deleteInstinct(id)) throw new AppError("not_found", "That workspace instinct doesn't exist.");
+        if (!tasks.deleteInstinct(id)) throw new AppError("not_found", "That saved rule doesn't exist any more.");
         noContent(res);
       },
     },
@@ -209,7 +209,7 @@ export function buildDelegationRoutes(deps: {
       handler: async ({ req, res }) => {
         const body = await readJsonBody(req, CreateTaskBody);
         const workspace = tasks.getWorkspace(body.workspaceId);
-        if (!workspace) throw new AppError("not_found", "That workspace doesn't exist.");
+        if (!workspace) throw new AppError("not_found", "That folder isn't in Clockwork any more.");
         if (!engines.provider(body.provider)) throw new AppError("validation_failed", `Unknown engine "${body.provider}".`);
         sendJson(res, 201, { task: delegation.createTask({ goal: body.goal, workspace, provider: body.provider, model: body.model, roles: body.roles, webResearch: body.webResearch }) });
       },

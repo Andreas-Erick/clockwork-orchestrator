@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 import type { McpServerConfig, Workspace, WorkspaceInstinct } from "@co/core";
 import { ApiError, api } from "../api/client.ts";
 import { desktop } from "../desktop-bridge.ts";
-import { useModalDialog } from "../lib/hooks.ts";
+import { useArmed, useModalDialog } from "../lib/hooks.ts";
+import { TwoStepLabel } from "./TwoStepLabel.tsx";
 
 /** What the add-server form will save, shown exactly (every argument) before the user confirms. */
 type McpDraft =
@@ -26,13 +27,16 @@ function McpMarkPill({ server }: { readonly server: McpServerConfig }) {
 interface Props {
   readonly open: boolean;
   readonly workspaces: readonly Workspace[];
+  /** A folder being prepared from another screen; one at a time. */
+  readonly preparingId: string | null;
+  readonly onUseNotesFolder: () => void;
   readonly onClose: () => void;
   readonly onChanged: () => void;
   /** Models for delegated tasks (the Gear Train picker), shown under the folder form. */
   readonly taskModels?: ReactNode;
 }
 
-export function WorkspacesSheet({ open, workspaces, onClose, onChanged, taskModels }: Props) {
+export function WorkspacesSheet({ open, workspaces, preparingId, onUseNotesFolder, onClose, onChanged, taskModels }: Props) {
   const ref = useModalDialog(open, onClose);
   const [path, setPath] = useState("");
   const [readOnly, setReadOnly] = useState(false);
@@ -46,7 +50,11 @@ export function WorkspacesSheet({ open, workspaces, onClose, onChanged, taskMode
   useEffect(() => {
     if (error) errorRef.current?.scrollIntoView({ block: "nearest" });
   }, [error]);
-  const [indexingId, setIndexingId] = useState<string | null>(null);
+  const [ownIndexingId, setIndexingId] = useState<string | null>(null);
+  const indexingId = ownIndexingId ?? preparingId;
+  /** The folder just added, to offer the next step for it. */
+  const [addedId, setAddedId] = useState<string | null>(null);
+  const drop = useArmed();
   const [indexNotice, setIndexNotice] = useState<string | null>(null);
 
   const [selectedWsId, setSelectedWsId] = useState<string | null>(null);
@@ -89,7 +97,9 @@ export function WorkspacesSheet({ open, workspaces, onClose, onChanged, taskMode
     setPending(true);
     setError(null);
     try {
-      await api.addWorkspace(target, readOnly, sensitive);
+      const { workspace } = await api.addWorkspace(target, readOnly, sensitive);
+      setAddedId(workspace.sensitive ? null : workspace.id);
+      setIndexNotice(null);
       setPath("");
       setSensitive(false);
       onChanged();
@@ -118,6 +128,7 @@ export function WorkspacesSheet({ open, workspaces, onClose, onChanged, taskMode
   const indexWs = async (w: Workspace) => {
     if (indexingId) return;
     setIndexingId(w.id);
+    setAddedId(null);
     setError(null);
     setIndexNotice(null);
     try {
@@ -150,11 +161,14 @@ export function WorkspacesSheet({ open, workspaces, onClose, onChanged, taskMode
   };
 
   const removeRule = async (id: string) => {
+    if (!drop.confirmable(id)) return drop.arm(id);
+    drop.disarm();
+    setError(null);
     try {
       await api.deleteInstinct(id);
       setInstincts((prev) => prev.filter((x) => x.id !== id));
-    } catch {
-      // ignore
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Couldn't delete that rule. Try again.");
     }
   };
 
@@ -215,13 +229,17 @@ export function WorkspacesSheet({ open, workspaces, onClose, onChanged, taskMode
   };
 
   const removeMcp = async (id: string) => {
+    if (!drop.confirmable(id)) return drop.arm(id);
+    drop.disarm();
+    setError(null);
     try {
       await api.deleteMcpServer(id);
       setMcpServers((prev) => prev.filter((s) => s.id !== id));
-    } catch {
-      // ignore
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Couldn't remove that tool. Try again.");
     }
   };
+  const added = workspaces.find((w) => w.id === addedId && !w.indexedChunks) ?? null;
 
   return (
     <dialog ref={ref} className="sheet" aria-labelledby="ws-title" style={{ inlineSize: "min(760px, calc(100vw - 32px))" }}>
@@ -240,7 +258,6 @@ export function WorkspacesSheet({ open, workspaces, onClose, onChanged, taskMode
           </div>
           <p
             style={{ margin: 0, color: "var(--ink-2)", fontSize: "var(--fs-small)" }}
-            title="Prepare for search builds a local SQLite hybrid RAG index (FTS5 BM25, plus embedding vectors when available) used by chat."
           >
             Tasks you hand off only work inside these folders. Choose <strong>Prepare for search</strong> so chat can find and quote the right files.
           </p>
@@ -260,8 +277,22 @@ export function WorkspacesSheet({ open, workspaces, onClose, onChanged, taskMode
             </div>
           ) : null}
 
+          {added ? (
+            <div className="notice notice--ok" role="status">
+              <p>Added {added.name}. Prepare it for search so chat and reports can use its files.</p>
+              <button type="button" className="btn btn--primary" disabled={indexingId !== null} onClick={() => void indexWs(added)}>
+                Prepare for search
+              </button>
+            </div>
+          ) : null}
+
           {workspaces.length === 0 ? (
-            <p style={{ margin: 0 }}>No folders yet. Add the project folder you want the model to work in.</p>
+            <div className="notice" role="note">
+              <p>No folders yet. Add one with files you want help with, or start with an empty one.</p>
+              <button type="button" className="btn btn--primary" onClick={onUseNotesFolder}>
+                Use a Clockwork notes folder
+              </button>
+            </div>
           ) : (
             <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "grid", gap: "var(--s-2)" }}>
               {workspaces.map((w) => (
@@ -270,13 +301,13 @@ export function WorkspacesSheet({ open, workspaces, onClose, onChanged, taskMode
                   <span className="engine__addr">{w.path}</span>
                   <span className="engine__state num">
                     {w.readOnly ? "read-only · " : ""}
-                    {w.sensitive ? "sensitive · every read asks" : w.indexedChunks ? `Searchable: ${w.indexedChunks} passages` : "not searchable yet"}
+                    {w.sensitive ? "sensitive · every read asks" : w.indexedChunks ? `Searchable: ${w.indexedChunks} passage${w.indexedChunks === 1 ? "" : "s"}` : "not searchable yet"}
                   </span>
                   <button
                     type="button"
                     className="btn"
                     disabled={indexingId !== null || w.sensitive}
-                    title={w.sensitive ? "Sensitive folders are never indexed, so each file read stays behind your approval." : "Builds the local search index (RAG) for this folder."}
+                    title={w.sensitive ? "Sensitive folders can't be searched from chat, so you approve each file read." : "Reads the files once so chat and reports can find passages in them. Stays on this PC."}
                     onClick={() => void indexWs(w)}
                   >
                     {indexingId === w.id ? "Preparing…" : w.indexedChunks ? "Update search" : "Prepare for search"}
@@ -286,7 +317,7 @@ export function WorkspacesSheet({ open, workspaces, onClose, onChanged, taskMode
                     className={removeArmedId === w.id ? "btn btn--danger" : "btn btn--quiet"}
                     style={{ marginInlineStart: "var(--s-2)" }}
                     onClick={() => void remove(w)}
-                    aria-label={removeArmedId === w.id ? `Confirm removing workspace ${w.name}` : `Remove workspace ${w.name}`}
+                    aria-label={removeArmedId === w.id ? `Confirm removing ${w.name}` : `Remove ${w.name}. Your files stay where they are`}
                   >
                     {removeArmedId === w.id ? "Confirm remove" : "Remove"}
                   </button>
@@ -334,7 +365,7 @@ export function WorkspacesSheet({ open, workspaces, onClose, onChanged, taskMode
           {workspaces.length > 0 ? (
             <details className="receipt">
               <summary>
-                <span title="Workspace Instincts: the top 4 relevant rules are routed into each run.">Saved rules</span>
+                <span>Saved rules</span>
                 <span style={{ color: "var(--ink-2)", fontSize: "var(--fs-small)", marginInlineStart: "var(--s-2)" }}>
                   Rules the AI follows on future tasks in this folder
                 </span>
@@ -352,7 +383,7 @@ export function WorkspacesSheet({ open, workspaces, onClose, onChanged, taskMode
                 <form onSubmit={(e) => void addRule(e)} style={{ display: "flex", gap: "var(--s-2)" }}>
                   <input
                     style={{ flex: 1, background: "var(--bg-well)", border: "1px solid var(--hairline-strong)", borderRadius: "var(--r-sm)", padding: "6px 10px" }}
-                    placeholder="e.g. Always use .ts import extensions and avoid TypeScript enums"
+                    placeholder="e.g. Write dates as 24 December 2026" aria-label="New rule"
                     value={newRule}
                     onChange={(e) => setNewRule(e.target.value)}
                   />
@@ -371,8 +402,8 @@ export function WorkspacesSheet({ open, workspaces, onClose, onChanged, taskMode
                         <span style={{ minInlineSize: 0, overflowWrap: "anywhere" }}>
                           <span className="pill">{inst.source}</span> {inst.rule}
                         </span>
-                        <button type="button" className="btn btn--quiet icon-btn" style={{ flex: "none" }} aria-label="Delete rule" onClick={() => void removeRule(inst.id)}>
-                          ✕
+                        <button type="button" className={drop.armed === inst.id ? "btn btn--danger" : "btn btn--quiet"} style={{ flex: "none" }} onClick={() => void removeRule(inst.id)}>
+                          <TwoStepLabel armed={drop.armed === inst.id} idle="Delete" confirm="Confirm delete" />
                         </button>
                       </li>
                     ))}
@@ -384,10 +415,10 @@ export function WorkspacesSheet({ open, workspaces, onClose, onChanged, taskMode
 
           <details className="receipt">
             <summary>
-              <span title="MCP tool servers. With more than 12 tools, Clockwork automatically routes only the relevant ones to the model.">
+              <span>
                 Extra tools (advanced) · {mcpServers.length} added
               </span>
-              <span style={{ color: "var(--ink-2)", fontSize: "var(--fs-small)", marginInlineStart: "var(--s-2)" }}>Model Context Protocol servers</span>
+              <span style={{ color: "var(--ink-2)", fontSize: "var(--fs-small)", marginInlineStart: "var(--s-2)" }}>Connect other programs (MCP)</span>
             </summary>
             <div className="receipt__body">
               <p style={{ margin: 0, color: "var(--ink-2)", fontSize: "var(--fs-small)" }}>
@@ -475,8 +506,8 @@ export function WorkspacesSheet({ open, workspaces, onClose, onChanged, taskMode
                         <span style={{ minInlineSize: 0, overflowWrap: "anywhere" }}>
                           <strong>{s.name}</strong> ({s.transport}) <McpMarkPill server={s} /> · <code>{s.transport === "http" ? s.url : [s.command, ...s.args].join(" ")}</code>
                         </span>
-                        <button type="button" className="btn btn--quiet" style={{ flex: "none" }} onClick={() => void removeMcp(s.id)}>
-                          Remove
+                        <button type="button" className={drop.armed === s.id ? "btn btn--danger" : "btn btn--quiet"} style={{ flex: "none" }} onClick={() => void removeMcp(s.id)}>
+                          <TwoStepLabel armed={drop.armed === s.id} idle="Remove" confirm="Confirm remove" />
                         </button>
                       </div>
                       {s.mark?.pending ? (

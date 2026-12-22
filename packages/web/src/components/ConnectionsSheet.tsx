@@ -43,7 +43,8 @@ export function ConnectionsSheet({ open, focus, onClose, onTryInbox }: Props) {
                 Connections
               </h2>
               <p style={{ margin: "var(--s-1) 0 0", fontSize: "var(--fs-small)", color: "var(--ink-2)" }}>
-                Accounts and online sources the AI can use. Your chats and files stay on this PC; anything that goes online asks you first.
+                Accounts, online sources, and what the AI has learned from you. Web searches, email drafts and label changes ask you first. Reading connected mail
+                doesn't.
               </p>
             </div>
             <button type="button" className="btn btn--quiet" onClick={onClose}>

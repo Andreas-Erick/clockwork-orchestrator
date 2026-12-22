@@ -41,6 +41,28 @@ export function recommendModel(items: readonly CatalogRec[], gpuKnown: boolean):
   );
 }
 
+/** Above this, the recommended download is long enough to offer something smaller to start with. */
+const QUICK_START_OVER_GB = 8;
+
+/**
+ * A smaller model to start with while (or instead of) waiting for a big recommendation: the most capable fast model
+ * that fits and is at most half the size. Null when the recommendation is already small.
+ */
+export function quickStartModel(items: readonly CatalogRec[], recommended: CatalogRec | null): CatalogRec | null {
+  if (!recommended || recommended.entry.sizeGb <= QUICK_START_OVER_GB) return null;
+  return (
+    items
+      .filter((i) => i.fitsGpu && !i.installed && i.entry.role === "fast_tool" && i.entry.sizeGb <= recommended.entry.sizeGb / 2)
+      .sort((a, b) => a.entry.sizeGb - b.entry.sizeGb)[0] ?? null
+  );
+}
+
+/** The newest download, when it stopped without finishing: the checklist offers to resume it. */
+export function stoppedDownload(downloads: readonly Download[]): Download | null {
+  const newest = [...downloads].sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt))[0];
+  return newest && (newest.status === "failed" || newest.status === "cancelled") ? newest : null;
+}
+
 /** Catalog order for browsing: the recommendation first, then models that fit, then the rest (stable otherwise). */
 export function sortCatalog(items: readonly CatalogRec[], recommendedId: string | null): CatalogRec[] {
   const rank = (i: CatalogRec) => (i.entry.id === recommendedId ? 0 : i.fitsGpu ? 1 : 2);

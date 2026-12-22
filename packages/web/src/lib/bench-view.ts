@@ -136,7 +136,7 @@ export function buildChatCase(input: { title: string; prompt: string; drafts: re
   }
   const title = input.title.trim() || defaultCaseTitle(input.prompt);
   const parsed = CreateGoldenCaseBody.safeParse({ title, role: "chat", input: { prompt: input.prompt.trim() }, assertions, source: input.source });
-  if (!parsed.success) return { ok: false, error: "The case is too long. Shorten the title (200 characters), message or checks (12 at most)." };
+  if (!parsed.success) return { ok: false, error: "The question is too long. Shorten the title (200 characters), message or checks (12 at most)." };
   return { ok: true, body: parsed.data };
 }
 
@@ -188,7 +188,7 @@ export function percent(rate: number): string {
 /** Turns a run diff's case ids into titles. A case deleted since the run shows as such, never as a bare id. */
 export function diffTitles(diff: GoldenRunDiff, cases: readonly Pick<GoldenCase, "id" | "title">[]): { fixed: string[]; regressed: string[]; added: string[]; hasPrevious: boolean } {
   const byId = new Map(cases.map((c) => [c.id, c.title]));
-  const name = (id: string) => byId.get(id) ?? "A case deleted since";
+  const name = (id: string) => byId.get(id) ?? "A question deleted since";
   return { fixed: diff.fixed.map(name), regressed: diff.regressed.map(name), added: diff.added.map(name), hasPrevious: diff.previousRunId !== null };
 }
 
@@ -211,7 +211,7 @@ export function certificateView(cert: Certificate | null | undefined, formatDate
     return {
       label: "Not tested",
       tone: "muted",
-      detail: "Run the golden set to check this model.",
+      detail: "Run your tests to check this model.",
       badge: null,
       badgeTitle: "",
     };
@@ -222,27 +222,27 @@ export function certificateView(cert: Certificate | null | undefined, formatDate
   switch (cert.status) {
     case "certified":
       return {
-        label: "Certified",
+        label: "Passed",
         tone: "ok",
         detail: `${rate} passed on ${when}${engine}`,
-        badge: "Certified",
-        badgeTitle: `Chronometer Certificate: passed ${rate} of your golden set (the bar is ${bar}) on ${when}${engine}.`,
+        badge: "Passed your tests",
+        badgeTitle: `Passed ${rate} of your test questions (${bar} needed) on ${when}${engine}.`,
       };
     case "recertify":
       return {
-        label: "Re-certify",
+        label: "Test again",
         tone: "warn",
         detail: cert.reason ?? "Something changed since the last run.",
-        badge: "Re-certify",
-        badgeTitle: `Passed ${rate} on ${when}, but ${lowerFirst(cert.reason ?? "something changed since.")} Run the golden set again.`,
+        badge: "Test again",
+        badgeTitle: `Passed ${rate} on ${when}, but ${lowerFirst(cert.reason ?? "something changed since.")} Run your tests again.`,
       };
     default: // "failed"
       return {
-        label: "Below the bar",
+        label: "Not passed",
         tone: "danger",
-        detail: `${rate} passed on ${when}; certifying needs ${bar}`,
-        badge: "Below bar",
-        badgeTitle: `Passed ${rate} of your golden set on ${when}; a certificate needs ${bar}.`,
+        detail: `${rate} passed on ${when}; ${bar} needed`,
+        badge: "Not passed",
+        badgeTitle: `Passed ${rate} of your test questions on ${when}; ${bar} needed.`,
       };
   }
 }

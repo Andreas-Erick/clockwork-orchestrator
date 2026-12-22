@@ -254,6 +254,7 @@ export interface TaskStore extends McpMarkRecorder {
   recordSnapshot(input: { taskId: TaskId; subtaskId: SubtaskId; relPath: string; existed: boolean; beforeContent: Uint8Array | null }): void;
   listSnapshots(taskId: TaskId): FileSnapshot[];
   clearSnapshots(taskId: TaskId): void;
+  /** Everything standing still until the user answers: tool calls to allow and plans to approve. */
   countPendingApprovals(): number;
   view(taskId: TaskId): TaskView | undefined;
   recoverInterrupted(): number;
@@ -477,7 +478,10 @@ export function openTaskStore(db: DatabaseSync, now: () => Date = () => new Date
     clearSnapshots(taskId) {
       db.prepare("DELETE FROM task_snapshots WHERE task_id = ?").run(taskId);
     },
-    countPendingApprovals: () => Number((one("SELECT COUNT(*) AS n FROM tool_calls WHERE status = 'pending_approval'") ?? { n: 0 })["n"]),
+    countPendingApprovals: () =>
+      Number(
+        (one("SELECT (SELECT COUNT(*) FROM tool_calls WHERE status = 'pending_approval') + (SELECT COUNT(*) FROM tasks WHERE state = 'awaiting_plan_approval') AS n") ?? { n: 0 })["n"],
+      ),
     view(taskId) {
       const task = store.getTask(taskId);
       if (!task) return undefined;

@@ -16,7 +16,7 @@ export function buildScheduleRoutes(deps: { schedules: ScheduleStore; service: S
       pattern: /^\/api\/schedules$/,
       handler: async ({ req, res }) => {
         const body = await readJsonBody(req, CreateScheduleBody);
-        if (!deps.tasks.getWorkspace(body.workspaceId)) throw new AppError("not_found", "That workspace doesn't exist.");
+        if (!deps.tasks.getWorkspace(body.workspaceId)) throw new AppError("not_found", "That folder isn't in Clockwork any more.");
         if (!deps.engines.provider(body.provider)) throw new AppError("validation_failed", `Unknown engine "${body.provider}".`);
         sendJson(res, 201, { schedule: deps.schedules.create(body) });
       },

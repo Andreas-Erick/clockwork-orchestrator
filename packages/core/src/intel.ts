@@ -14,43 +14,43 @@ export type IntelTaskCategory = z.infer<typeof IntelTaskCategory>;
 
 export const INTEL_TASK_LABELS: Record<IntelTaskCategory, { label: string; subtitle: string; benchmarks: string }> = {
   overall: {
-    label: "Overall Best",
-    subtitle: "Best all-round open-weight models for daily local synthesis, coding & reasoning",
+    label: "Best overall",
+    subtitle: "All-round models for everyday questions, writing and coding",
     benchmarks: "LiveBench · Arena Open-Weight · MMLU-Pro",
   },
   coding: {
-    label: "Coding & SWE",
-    subtitle: "Multi-file editing, debugging, refactoring, and repository agents",
+    label: "Coding",
+    subtitle: "Writing, fixing and changing code",
     benchmarks: "Aider Polyglot · SWE-bench Verified · LiveCodeBench",
   },
   reasoning: {
-    label: "Math & Reasoning",
-    subtitle: "STEM proofs, logic puzzles, formal analysis, and test-time compute",
+    label: "Math and logic",
+    subtitle: "Math, science and step-by-step problems",
     benchmarks: "AIME · GPQA-Diamond · MATH-500",
   },
   tool_use: {
-    label: "Tool Calling & Agents",
-    subtitle: "Strict JSON schema adherence, multi-turn function calling, and MCP",
+    label: "Doing tasks",
+    subtitle: "Following a plan and using tools such as files, email and search",
     benchmarks: "Berkeley Function-Calling (BFCL) · Tau-Bench",
   },
   rag_long_ctx: {
-    label: "RAG & Long Context",
-    subtitle: "Grounded synthesis over retrieved chunks with high RULER effective recall",
+    label: "Long documents",
+    subtitle: "Answering from long texts and from files found in your folder",
     benchmarks: "RULER Effective Context · FRAMES · Needle-in-Haystack",
   },
   fast_slm: {
-    label: "Fast SLMs (<10B)",
-    subtitle: "High-tok/s sub-10B checkpoints for instant replies, worker steps & 8–12 GB GPUs",
+    label: "Small and fast",
+    subtitle: "Quick replies on 8–12 GB graphics cards",
     benchmarks: "LiveBench <10B · BFCL Small · Tok/s Efficiency",
   },
   vision: {
-    label: "Vision & OCR",
-    subtitle: "Screenshots, diagrams, UI inspection, PDF/document OCR, and charts",
+    label: "Images and scans",
+    subtitle: "Reading screenshots, charts and scanned pages",
     benchmarks: "MMMU · DocVQA · ChartQA",
   },
   embeddings: {
-    label: "RAG Embeddings",
-    subtitle: "Compact dense vector retrievers for local Hybrid BM25 + Vector RRF",
+    label: "Folder search",
+    subtitle: "Helpers that find passages by meaning. Not for chatting",
     benchmarks: "MTEB Multilingual & Code Retrieval",
   },
 };

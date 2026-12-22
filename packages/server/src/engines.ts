@@ -258,7 +258,7 @@ export function createEnginesService(deps: {
             if (!launchedWithWorkstationProfile && kv !== "q8_0" && kv !== "fp8") {
               extraWarnings.push({
                 code: "unquantized_kv_cache",
-                message: "Ollama is using 16-bit KV cache memory by default, consuming ~2x more GPU memory on long contexts.",
+                message: "Ollama uses more graphics memory than it needs in long chats. To fix it, quit Ollama and start it from Clockwork. The command below does the same for every start.",
                 fix: "[Environment]::SetEnvironmentVariable('OLLAMA_FLASH_ATTENTION', '1', 'User'); [Environment]::SetEnvironmentVariable('OLLAMA_KV_CACHE_TYPE', 'q8_0', 'User')   (then restart Ollama)",
               });
             }

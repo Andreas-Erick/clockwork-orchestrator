@@ -11,7 +11,7 @@ import { mailLookupLine, mailPillLabel } from "../lib/mail-view.ts";
 import { ClaimSection } from "./ClaimSection.tsx";
 import { claimPill, documentPill, documentSummary } from "../lib/claim-view.ts";
 import { writingPill, writingSummary } from "../lib/writing-check-view.ts";
-import { READINESS_LABELS, readiness, type ReadinessAction } from "../lib/readiness.ts";
+import { READINESS_LABELS, readiness, type FolderSearch, type ReadinessAction } from "../lib/readiness.ts";
 import { ApiError, api, ocrDocument } from "../api/client.ts";
 import { ATTACH_ACTION_LABELS, pdfAttachNote, type AttachAction } from "../lib/attach-note.ts";
 
@@ -33,6 +33,13 @@ interface Props {
   readonly canQueueWhileBlocked?: boolean;
   /** Button on the blocked notice (defaults to "Set up"). */
   readonly blockedActionLabel?: string;
+  /** A message sent during setup, shown until it goes out. */
+  readonly queuedText: string | null;
+  readonly onEditQueued: () => void;
+  /** The chosen folder and whether chat can search it yet. */
+  readonly folderState: { readonly name: string; readonly search: FolderSearch } | null;
+  readonly onPrepareFolder: () => void;
+  readonly onOpenTaskModels: () => void;
   readonly effort: CognitiveEffort;
   readonly onEffortChange: (effort: CognitiveEffort) => void;
   readonly groundInWorkspace: boolean;
@@ -66,7 +73,7 @@ interface Props {
   /** Gmail is connected: tasks may be about the inbox, so the placeholder suggests one. */
   readonly gmailConnected: boolean;
   /** Text put into the composer from elsewhere (a new nonce each time). */
-  readonly seed: { readonly text: string; readonly nonce: number } | null;
+  readonly seed: { readonly text: string; readonly nonce: number; readonly attachment?: ChatAttachment } | null;
   /** Called once the seed has filled the composer, so a remount doesn't fill it again. */
   readonly onSeedUsed: () => void;
   readonly onUseNotesFolder: () => void;
@@ -102,22 +109,22 @@ function ReceiptBadges({ r }: { r: IntelligenceReceipt }) {
         {r.effortRequested === "auto" ? `Auto → ${EFFORT_PLAIN[r.effortResolved]}` : EFFORT_PLAIN[r.effortResolved]}
       </span>
       {r.thinkingTokensSavedEstimate ? (
-        <span className="pill pill--ok" title={`Skipped redundant LRM thinking on a routine query (~${r.thinkingTokensSavedEstimate} overthinking tokens saved)`}>
-          Saved ~{r.thinkingTokensSavedEstimate} tokens of unneeded thinking
+        <span className="pill pill--ok" title="A simple question, so it skipped step-by-step thinking">
+          Answered quickly
         </span>
       ) : null}
       {r.oscillationStopped ? (
-        <span className="pill pill--warn" title={`Oscillation guard: ${r.oscillationReason ?? "early-exit overthinking guard"}`}>
+        <span className="pill pill--warn" title="It kept repeating the same thoughts, so Clockwork told it to answer">
           Stopped going in circles
         </span>
       ) : null}
       {r.budgetForcedCount ? (
-        <span className="pill pill--accent" title={`s1 verified (${r.budgetForcedCount}×): decode-time Wait verification triggered on premature </think>`}>
+        <span className="pill pill--accent" title="It was asked to look again before answering">
           Double-checked its reasoning
         </span>
       ) : null}
       {r.palCalls?.length ? (
-        <span className="pill pill--ok" title={`PAL compute (${r.palCalls.length}): calculated in an air-gapped Node/SQLite sandbox`}>
+        <span className="pill pill--ok" title="Worked out by a small program on this PC, not guessed">
           Calculated with real math ({r.palCalls.length})
         </span>
       ) : null}
@@ -130,7 +137,7 @@ function ReceiptBadges({ r }: { r: IntelligenceReceipt }) {
       {r.citationCheck ? <CitationPill check={r.citationCheck} /> : null}
       {r.writingCheck ? <WritingPill check={r.writingCheck} /> : null}
       {r.rag && r.rag.retrieved > 0 ? (
-        <span className="pill pill--accent" title={`${r.rag.mode === "hybrid" ? "Hybrid RAG" : "FTS5 RAG"} · ${r.rag.retrieved} chunk${r.rag.retrieved === 1 ? "" : "s"}`}>
+        <span className="pill pill--accent" title={r.rag.mode === "hybrid" ? "Found by words and by meaning" : "Found by exact words"}>
           Used {r.rag.retrieved} passage{r.rag.retrieved === 1 ? "" : "s"} from your files
         </span>
       ) : null}
@@ -191,15 +198,11 @@ function GlassBoxReceipt({ message }: { message: StoredMessage }) {
         <div>
           <strong>Thinking level:</strong> {EFFORT_PLAIN[r.effortResolved]}
           {r.thinkingBudgetTokens > 0 ? " · thought step by step before answering" : " · answered directly, no step-by-step thinking"}
-          {r.thinkingTokensSavedEstimate ? ` · saved ~${r.thinkingTokensSavedEstimate.toLocaleString()} tokens of unneeded thinking` : ""}
+          
         </div>
-        <div>
-          <strong>Memory used:</strong> {r.activeHistoryTokens.toLocaleString()} tokens of the ~{Math.round(r.rulerSafeCtx / 1024)}K it can reliably handle
-          {r.compactedTurns ? ` · ${r.compactedTurns} older messages summarised to save room` : ""}
-        </div>
-        {r.profile ? (
-          <div title="The sampling settings (temperature and similar) from this model family's published guidance. A +u suffix means your saved adjustments were applied on top.">
-            <strong>Sampling profile:</strong> <code>{r.profile}</code>
+        {r.compactedTurns ? (
+          <div>
+            <strong>Long chat:</strong> {r.compactedTurns} older messages were summarised to save room
           </div>
         ) : null}
         {r.timings ? <ReceiptTimingDial t={r.timings} /> : null}
@@ -283,6 +286,11 @@ function GlassBoxReceipt({ message }: { message: StoredMessage }) {
         ) : null}
         <details className="receipt__tech">
           <summary>Technical details</summary>
+          {r.profile ? (
+            <div title="The sampling settings (temperature and similar) from this model family's published guidance. A +u suffix means your saved adjustments were applied on top.">
+              <strong>Sampling profile:</strong> <code>{r.profile}</code>
+            </div>
+          ) : null}
           <div>
             <strong>Cognitive route:</strong> {r.effortRequested} → {r.effortResolved} · {r.effortReason}
             {r.thinkingBudgetTokens > 0 ? ` (cap ${r.thinkingBudgetTokens.toLocaleString()} tok)` : " (/no_think)"}
@@ -379,7 +387,7 @@ const Turn = memo(function Turn({
             title="Save this question with a check, so you can test any model against it later"
             onClick={() => onPin({ prompt, answer: message.content })}
           >
-            Pin as test case
+            Save as a test question
           </button>
         </div>
       ) : null}
@@ -413,7 +421,7 @@ function DraftTurn({ thread, status }: { thread: ThreadState; status: EngineStat
   if (draft.phase === "queued") waitingText = `Waiting for the engine · position ${draft.queuePosition} in the queue`;
   if (draft.phase === "loading") {
     waitingText = swap
-      ? `Loading ${swap.to} into GPU memory · about ${formatSeconds(Math.max(0, swap.estMs - (now - Date.parse(swap.startedAt))))} left`
+      ? `Loading ${swap.to} onto your graphics card · about ${formatSeconds(Math.max(0, swap.estMs - (now - Date.parse(swap.startedAt))))} left`
       : coldStart
         ? `Warming up the model — the first reply takes a little longer · ${formatSeconds(elapsed)}`
         : `Thinking… · ${formatSeconds(elapsed)}`;
@@ -423,12 +431,12 @@ function DraftTurn({ thread, status }: { thread: ThreadState; status: EngineStat
       {draft.ragCitations.length > 0 || draft.palCalls.length > 0 || draft.mailLookups.length > 0 || draft.verificationNote ? (
         <div className="receipt-badges">
           {draft.ragMode ? (
-            <span className="pill pill--accent" title={`${draft.ragMode === "hybrid" ? "Hybrid RAG" : "FTS5 RAG"} · ${draft.ragCitations.length} chunks`}>
+            <span className="pill pill--accent" title={draft.ragMode === "hybrid" ? "Found by words and by meaning" : "Found by exact words"}>
               Using {draft.ragCitations.length} passage{draft.ragCitations.length === 1 ? "" : "s"} from your files
             </span>
           ) : null}
           {draft.palCalls.map((c, i) => (
-            <span key={i} className="pill pill--ok" title={`PAL ${c.tool} (${c.durationMs} ms)`}>
+            <span key={i} className="pill pill--ok" title="Worked out by a small program on this PC, not guessed">
               Calculated with real math ✓
             </span>
           ))}
@@ -547,7 +555,12 @@ export function Thread(props: Props) {
   const fillComposer = (value: string) => {
     setText(value);
     inputRef.current?.focus();
-    requestAnimationFrame(autosize);
+    requestAnimationFrame(() => {
+      autosize();
+      // A blank to fill in, like [your topic], is selected so typing replaces it.
+      const blank = /\[your [^\]]+\]/.exec(value);
+      if (blank) inputRef.current?.setSelectionRange(blank.index, blank.index + blank[0].length);
+    });
   };
   const pickFile = () => {
     if (!readingRef.current) fileInputRef.current?.click();
@@ -557,6 +570,7 @@ export function Thread(props: Props) {
   useEffect(() => {
     if (!props.seed) return;
     fillComposer(props.seed.text);
+    if (props.seed.attachment) setAttachment(props.seed.attachment);
     props.onSeedUsed();
     // only a new seed (new nonce) fills the composer
   }, [seedNonce]);
@@ -666,6 +680,7 @@ export function Thread(props: Props) {
     hasAttachment: attachment !== null || (props.mode === "chat" && thread.document !== null && props.writingMode === "academic_ieee"),
     largerModel: attachment !== null ? props.largerModel : null,
     groundInFolder: props.groundInWorkspace,
+    folder: props.folderState,
     folders: props.workspaces.length,
     webResearch: props.webResearch,
     reading: readingFile !== null,
@@ -674,6 +689,7 @@ export function Thread(props: Props) {
   const onReadinessAction = (a: ReadinessAction) => {
     if (a === "attach") pickFile();
     else if (a === "use-larger-model") props.onUseLargerModel();
+    else if (a === "prepare-folder") props.onPrepareFolder();
     else if (a === "use-folder") props.onGroundInWorkspaceChange(true);
     else props.onUseNotesFolder();
   };
@@ -701,7 +717,7 @@ export function Thread(props: Props) {
           {ledger && ledger.compactedCount > 0 ? (
             <details className="receipt">
               <summary>
-                <span title={`Pinned episodic memory · ${ledger.compactedCount} older turns compacted`}>
+                <span title="Long chats are shortened so the model keeps up. This is what it still remembers from earlier">
                   Summary of earlier messages ({ledger.compactedCount})
                 </span>
               </summary>
@@ -763,6 +779,14 @@ export function Thread(props: Props) {
             </button>
           </div>
         ) : null}
+        {props.queuedText !== null ? (
+          <div className="notice notice--ok" role="status" style={{ maxInlineSize: "var(--measure)", marginInline: "auto", marginBlockEnd: "var(--s-2)" }}>
+            <p>Waiting to send: “{props.queuedText.length > 80 ? `${props.queuedText.slice(0, 80)}…` : props.queuedText}”. It goes out when the model is ready.</p>
+            <button type="button" className="btn" onClick={props.onEditQueued}>
+              Edit
+            </button>
+          </div>
+        ) : null}
         <div className="composer__box">
           {readingFile ? (
             <div className="attachment-bar" role="status">
@@ -804,7 +828,7 @@ export function Thread(props: Props) {
                 📄 <span className="pill__name">{attachment.name}</span> · {(attachment.content.length / 1024).toFixed(1)} KB
                 {thread.document ? ` (replaces ${thread.document.name})` : ""}
               </span>
-              <button type="button" className="btn btn--quiet" onClick={() => setAttachment(null)} aria-label="Remove attached file">
+              <button type="button" className="btn btn--quiet" onClick={() => setAttachment(null)} aria-label="Remove attached file" title="Remove this file">
                 ✕
               </button>
             </div>
@@ -814,7 +838,7 @@ export function Thread(props: Props) {
               <span className="pill pill--accent" title="Every message here can use this document. Its text is saved on this computer with the conversation, and deleted with it.">
                 📄 <span className="pill__name">{thread.document.name}</span> · still attached
               </span>
-              <button type="button" className="btn btn--quiet" onClick={props.onRemoveDocument} disabled={streaming} aria-label={`Stop using ${thread.document.name}`}>
+              <button type="button" className="btn btn--quiet" onClick={props.onRemoveDocument} disabled={streaming} aria-label={`Stop using ${thread.document.name}`} title="Stop using this document">
                 ✕
               </button>
             </div>
@@ -865,7 +889,7 @@ export function Thread(props: Props) {
               props.workspaces.length ? (
                 <span className="composer__group">
                   <label className="sr-only" htmlFor="ws-select">
-                    Workspace
+                    Folder
                   </label>
                   <select id="ws-select" value={props.workspaceId ?? ""} onChange={(e) => props.onWorkspaceChange(e.target.value)}>
                     {props.workspaces.map((w) => (
@@ -881,10 +905,10 @@ export function Thread(props: Props) {
                   <button
                     type="button"
                     className="btn btn--quiet"
-                    onClick={props.onOpenWorkspaces}
+                    onClick={props.onOpenTaskModels}
                     title={props.stepModel ? `Steps run on ${props.stepModel}. Choose a faster model for task steps, and a bigger one for steps that fail.` : "Choose a faster model for task steps, and a bigger one for steps that fail"}
                   >
-                    <span className="btn__label">{props.stepModel ? `Steps on ${props.stepModel}` : "Step models…"}</span>
+                    <span className="btn__label">{props.stepModel ? `Steps on ${props.stepModel}` : "Models for task steps…"}</span>
                   </button>
                 </span>
               ) : (
@@ -939,7 +963,7 @@ export function Thread(props: Props) {
                     </label>
                     {props.groundInWorkspace ? (
                       <select
-                        aria-label="Grounded workspace"
+                        aria-label="Folder to use"
                         value={props.workspaceId ?? ""}
                         onChange={(e) => props.onWorkspaceChange(e.target.value)}
                       >

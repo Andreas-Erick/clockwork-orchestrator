@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { recommendCatalogForGpu, type Download, type ProviderStatus } from "@co/core";
-import { pullTarget, recommendModel, setupStage, sortCatalog } from "../src/lib/onboarding.ts";
+import { pullTarget, quickStartModel, recommendModel, setupStage, sortCatalog, stoppedDownload } from "../src/lib/onboarding.ts";
 
 const engine = (over: Partial<ProviderStatus> = {}): ProviderStatus => ({
   id: "ollama",
@@ -70,6 +70,41 @@ describe("the one recommended model", () => {
     const firstMisfit = sorted.findIndex((i) => !i.fitsGpu);
     expect(sorted.slice(firstMisfit).every((i) => !i.fitsGpu)).toBe(true);
     expect(sorted).toHaveLength(items.length);
+  });
+});
+
+describe("starting sooner with a smaller model", () => {
+  const quick = (totalMb: number | null) => {
+    const items = recommendCatalogForGpu(totalMb, []);
+    return quickStartModel(items, recommendModel(items, totalMb !== null));
+  };
+
+  it("offers a fitting model of at most half the size when the recommendation is a long download", () => {
+    const pick = quick(24_463);
+    expect(pick?.entry.role).toBe("fast_tool");
+    expect(pick?.fitsGpu).toBe(true);
+    expect(pick!.entry.sizeGb).toBeLessThanOrEqual(17.4 / 2);
+  });
+
+  it("offers nothing when the recommendation is already small, or there is none", () => {
+    expect(quick(8_192)).toBeNull();
+    expect(quickStartModel([], null)).toBeNull();
+  });
+});
+
+describe("a download that stopped", () => {
+  const stopped = (status: Download["status"], startedAt: string): Download => ({ ...download("2026-12-10T10:05:00Z"), status, startedAt });
+
+  it("is offered again after it failed or was cancelled", () => {
+    expect(stoppedDownload([stopped("failed", "2026-12-10T10:00:00Z")])?.status).toBe("failed");
+    expect(stoppedDownload([stopped("cancelled", "2026-12-10T10:00:00Z")])?.status).toBe("cancelled");
+  });
+
+  it("is forgotten once a newer download runs or finishes, whatever the list order", () => {
+    const old = stopped("failed", "2026-12-10T10:00:00Z");
+    expect(stoppedDownload([stopped("done", "2026-12-10T11:00:00Z"), old])).toBeNull();
+    expect(stoppedDownload([old, stopped("downloading", "2026-12-10T11:00:00Z")])).toBeNull();
+    expect(stoppedDownload([])).toBeNull();
   });
 });
 

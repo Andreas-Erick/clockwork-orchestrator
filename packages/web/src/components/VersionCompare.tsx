@@ -141,6 +141,8 @@ export function VersionCompare({
           </span>
         ) : null}
       </div>
+      {!a || !b ? <p style={hint}>Download a model first, then come back to compare.</p> : null}
+      {a && b && !running ? <p style={hint}>Each answer can take a minute or more. Lower “Answers per test” for a quick look.</p> : null}
       {a && b && a.label === b.label ? <p style={hint}>Give the two versions different names.</p> : null}
       {result && verdict ? (
         <div role="status" style={{ display: "grid", gap: "var(--s-2)" }}>

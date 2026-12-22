@@ -85,7 +85,7 @@ describe("run diff", () => {
       { id: "b", title: "JSON reply" },
     ];
     const v = diffTitles({ previousRunId: "00000000-0000-4000-8000-000000000000", fixed: ["a"], regressed: ["gone"], added: ["b"] }, cases);
-    expect(v).toEqual({ fixed: ["Sum of primes"], regressed: ["A case deleted since"], added: ["JSON reply"], hasPrevious: true });
+    expect(v).toEqual({ fixed: ["Sum of primes"], regressed: ["A question deleted since"], added: ["JSON reply"], hasPrevious: true });
     expect(diffTitles({ previousRunId: null, fixed: [], regressed: [], added: ["a"] }, cases).hasPrevious).toBe(false);
   });
 });
@@ -103,13 +103,13 @@ describe("certificates", () => {
   };
 
   it("labels each status and shows a picker badge only for tested models", () => {
-    expect(certificateView(base, fmt)).toMatchObject({ label: "Certified", tone: "ok", detail: "90% passed on 2026-12-10 · engine 0.40.1", badge: "Certified" });
+    expect(certificateView(base, fmt)).toMatchObject({ label: "Passed", tone: "ok", detail: "90% passed on 2026-12-10 · engine 0.40.1", badge: "Passed your tests" });
     expect(certificateView({ ...base, status: "recertify", reason: "The engine changed from 0.40.1 to 0.40.2." }, fmt)).toMatchObject({
-      label: "Re-certify",
+      label: "Test again",
       detail: "The engine changed from 0.40.1 to 0.40.2.",
-      badge: "Re-certify",
+      badge: "Test again",
     });
-    expect(certificateView({ ...base, status: "failed", passRate: 0.5 }, fmt)).toMatchObject({ label: "Below the bar", detail: "50% passed on 2026-12-10; certifying needs 80%" });
+    expect(certificateView({ ...base, status: "failed", passRate: 0.5 }, fmt)).toMatchObject({ label: "Not passed", detail: "50% passed on 2026-12-10; 80% needed" });
     expect(certificateView({ ...base, status: "none", passRate: null }, fmt)).toMatchObject({ label: "Not tested", badge: null });
     expect(certificateView(undefined, fmt)).toMatchObject({ label: "Not tested", badge: null });
   });

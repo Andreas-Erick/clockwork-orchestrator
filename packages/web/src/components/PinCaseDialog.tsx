@@ -48,7 +48,7 @@ export function PinCaseDialog({ target, onClose }: Props) {
       const res = await api.createGoldenCase(built.body);
       setSaved(res.case.title);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Couldn't save the test case. Try again.");
+      setError(err instanceof ApiError ? err.message : "Couldn't save the test question. Try again.");
     } finally {
       setSaving(false);
     }
@@ -63,7 +63,7 @@ export function PinCaseDialog({ target, onClose }: Props) {
       {open ? (
         <div className="panel">
           <div className="panel__head">
-            <h2 id="pin-case-title">Pin as test case</h2>
+            <h2 id="pin-case-title">Save as a test question</h2>
             <button type="button" className="btn btn--quiet icon-btn" aria-label="Close" onClick={onClose}>
               ✕
             </button>
@@ -71,7 +71,7 @@ export function PinCaseDialog({ target, onClose }: Props) {
           {saved !== null ? (
             <div className="notice notice--ok" role="status">
               <p>
-                Saved “{saved}”. It runs with your golden set in Regulator Bench ({modKey}+Shift+G).
+                Saved “{saved}”. It runs with your other test questions under Models, My test questions ({modKey}+Shift+G).
               </p>
               <button type="button" className="btn" autoFocus onClick={onClose}>
                 Done
@@ -99,7 +99,7 @@ export function PinCaseDialog({ target, onClose }: Props) {
                   Cancel
                 </button>
                 <button type="submit" className="btn btn--primary" disabled={saving}>
-                  {saving ? "Saving…" : "Save test case"}
+                  {saving ? "Saving…" : "Save question"}
                 </button>
               </div>
             </form>
