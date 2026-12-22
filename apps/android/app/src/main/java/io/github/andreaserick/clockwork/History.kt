@@ -31,6 +31,8 @@ const val SYSTEM_PROMPT =
     "You are a helpful assistant running entirely on the user's phone, without internet access. " +
         "Answer in the user's language. Be clear and brief. If you don't know something, say so."
 
+fun duration(seconds: Int): String = if (seconds < 60) "$seconds s" else "${seconds / 60} min ${seconds % 60} s"
+
 fun titleFor(message: String): String {
     val line = message.trim().lineSequence().first().trim()
     if (line.length <= 48) return line

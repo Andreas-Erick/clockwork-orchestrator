@@ -1,12 +1,16 @@
 package io.github.andreaserick.clockwork
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -27,7 +31,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -36,19 +39,27 @@ fun ModelsScreen(vm: ChatViewModel, onBack: (() -> Unit)?) {
     var deleting by remember { mutableStateOf<PhoneModel?>(null) }
     Scaffold(topBar = {
         TopAppBar(
-            title = { Text(if (onBack == null) "Welcome to Clockwork" else "Models") },
+            title = { Text(if (onBack == null) "Clockwork" else "Models") },
             navigationIcon = { if (onBack != null) IconAction(R.drawable.ic_back, "Back", onClick = onBack) },
         )
     }) { padding ->
         Column(
-            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(padding).padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(
-                "Chat with an AI that runs on this phone. Nothing you write leaves it, and it works without internet once a model is downloaded.",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            for (model in MODELS) ModelCard(vm, model, onDelete = { deleting = model })
+            Column(Modifier.widthIn(max = READING_WIDTH), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (onBack == null) {
+                    WatchFace(Modifier.padding(vertical = 8.dp).size(96.dp))
+                    Text("An AI that lives on your phone", style = MaterialTheme.typography.headlineMedium)
+                }
+                Text(
+                    "Nothing you write leaves this phone, and it works without internet once a model is downloaded.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                ModelCard(vm, vm.recommended, onDelete = { deleting = vm.recommended })
+                Text("Other models", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium)
+                for (model in MODELS - vm.recommended) ModelCard(vm, model, onDelete = { deleting = model })
+            }
         }
     }
     deleting?.let { model ->
@@ -66,11 +77,20 @@ fun ModelsScreen(vm: ChatViewModel, onBack: (() -> Unit)?) {
 private fun ModelCard(vm: ChatViewModel, model: PhoneModel, onDelete: () -> Unit) {
     val state = vm.modelStates[model.id] ?: ModelState.Missing
     val inUse = vm.chosen == model
-    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+    val featured = model == vm.recommended
+    Card(
+        Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = if (featured) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
+    ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(model.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            if (model == vm.recommended) Text("Recommended for this phone", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+            if (featured) Text("Recommended for this phone", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+            Text(model.name, style = if (featured) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium)
             Text(model.summary, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (vm.phoneMemory < model.minRamBytes) {
+                Text("Made for phones with ${model.memoryGb} GB of memory. It may not start on this one.", color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodyMedium)
+            }
             when (state) {
                 is ModelState.Downloading -> {
                     LinearProgressIndicator(progress = { state.bytes.toFloat() / model.bytes }, modifier = Modifier.fillMaxWidth())
@@ -94,8 +114,8 @@ private fun ModelCard(vm: ChatViewModel, model: PhoneModel, onDelete: () -> Unit
                 else -> {
                     if (state is ModelState.Failed) Text(state.reason, color = MaterialTheme.colorScheme.error)
                     val label = "Download ${gigabytes(model.bytes)}"
-                    if (model == vm.recommended) Button(onClick = { vm.download(model) }) { Text(label) }
-                    else OutlinedButton(onClick = { vm.download(model) }) { Text(label) }
+                    if (featured) Button(onClick = { vm.download(model) }) { Text(label) }
+                    else OutlinedButton(onClick = { vm.download(model) }, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) { Text(label) }
                     Text("Over Wi-Fi only, from huggingface.co", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }

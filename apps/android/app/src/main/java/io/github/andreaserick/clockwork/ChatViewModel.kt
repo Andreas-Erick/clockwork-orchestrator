@@ -2,6 +2,7 @@ package io.github.andreaserick.clockwork
 
 import android.app.ActivityManager
 import android.app.Application
+import android.os.SystemClock
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -21,8 +22,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** An answer being written. */
-data class Draft(val chatId: Long, val loading: Boolean = true)
+/** An answer being written. [since] is when it started loading the model or, after that, reading the message. */
+data class Draft(val chatId: Long, val loading: Boolean = true, val since: Long = SystemClock.elapsedRealtime())
 
 class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as ClockworkApp
@@ -30,9 +31,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private var answering: Job? = null
     private var watching: Job? = null
 
-    val recommended: PhoneModel = recommendedModel(
-        ActivityManager.MemoryInfo().also { application.getSystemService(ActivityManager::class.java).getMemoryInfo(it) }.totalMem,
-    )
+    val phoneMemory: Long =
+        ActivityManager.MemoryInfo().also { application.getSystemService(ActivityManager::class.java).getMemoryInfo(it) }.totalMem
+    val recommended: PhoneModel = recommendedModel(phoneMemory)
 
     var chats by mutableStateOf(emptyList<Chat>())
         private set
@@ -123,6 +124,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun answer(id: Long, model: PhoneModel) {
         draft = Draft(id)
         written.value = ""
+        val started = SystemClock.elapsedRealtime()
         var stopped = false
         try {
             val file = app.files.file(model)?.takeIf { app.files.isReady(model) } ?: error("model file missing")
@@ -130,7 +132,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             val question = turns.lastOrNull()?.takeIf { it.fromUser } ?: return
             app.model.reply(
                 model, file, id, turns.dropLast(1), question.text,
-                onLoaded = { viewModelScope.launch { draft = draft?.copy(loading = false) } },
+                onLoaded = { viewModelScope.launch { draft = draft?.copy(loading = false, since = SystemClock.elapsedRealtime()) } },
                 onText = { piece -> written.update { it + piece } },
             )
         } catch (e: CancellationException) {
@@ -143,7 +145,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         } finally {
             withContext(NonCancellable) {
                 val text = written.value.trim()
-                if (text.isNotEmpty()) io { app.store.addMessage(id, fromUser = false, text = text, model = model.name, stopped = stopped) }
+                val seconds = ((SystemClock.elapsedRealtime() - started) / 1_000).toInt().coerceAtLeast(1)
+                if (text.isNotEmpty()) io { app.store.addMessage(id, fromUser = false, text = text, model = model.name, stopped = stopped, seconds = seconds) }
                 refresh(id)
                 draft = null
             }

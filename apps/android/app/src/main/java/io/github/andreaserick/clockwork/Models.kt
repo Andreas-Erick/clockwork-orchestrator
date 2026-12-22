@@ -11,6 +11,8 @@ data class PhoneModel(
     /** Memory the phone needs in total. Phones report a little less than the number on the box. */
     val minRamBytes: Long,
     val contextTokens: Int,
+    /** What [minRamBytes] is called on the box. */
+    val memoryGb: Int,
 ) {
     val fileName: String get() = "$id.litertlm"
 }
@@ -22,22 +24,24 @@ val MODELS = listOf(
     PhoneModel(
         id = "gemma-4-e4b",
         name = "Gemma 4 E4B",
-        summary = "The best answers of the three. For phones with 12 GB of memory or more.",
+        summary = "The best answers of the three.",
         url = "$HUB/gemma-4-E4B-it-litert-lm/resolve/b36a48015f01c40eb6f973fc4dd3b7e67d1f734e/gemma-4-E4B-it.litertlm",
         bytes = 3_486_040_064,
         sha256 = "5fe10535721076d52470ace26f54952b1648fbbaf5e56f707e5432a74dc5bd1d",
         minRamBytes = 10_500_000_000,
         contextTokens = 8192,
+        memoryGb = 12,
     ),
     PhoneModel(
         id = "gemma-4-e2b",
         name = "Gemma 4 E2B",
-        summary = "Good answers, quicker and lighter. For phones with 8 GB of memory.",
+        summary = "Good answers, quicker and lighter.",
         url = "$HUB/gemma-4-E2B-it-litert-lm/resolve/c6a1202a829ddd234650c1adaebfa7215c935c8b/gemma-4-E2B-it.litertlm",
         bytes = 2_481_831_936,
         sha256 = "3bbd6af6e175fec302cf1a0ebbbf13a0dd15a446215e20abec980042d9f27415",
         minRamBytes = 7_000_000_000,
         contextTokens = 8192,
+        memoryGb = 8,
     ),
     PhoneModel(
         id = "qwen3-0.6b",
@@ -48,6 +52,7 @@ val MODELS = listOf(
         sha256 = "c5f39b4191926786c3e6668b62af4d6eb15248dfc7a5348252a9b406f33f2108",
         minRamBytes = 0,
         contextTokens = 4096,
+        memoryGb = 0,
     ),
 )
 

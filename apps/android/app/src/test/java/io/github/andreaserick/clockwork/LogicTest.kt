@@ -77,6 +77,21 @@ class HistoryTest {
     }
 }
 
+class ClockTest {
+    @Test
+    fun `the hour hand moves between the hours`() {
+        assertEquals(0f, hourHandDegrees(0, 0))
+        assertEquals(105f, hourHandDegrees(15, 30))
+        assertEquals(359.5f, hourHandDegrees(23, 59))
+    }
+
+    @Test
+    fun `durations read naturally`() {
+        assertEquals("7 s", duration(7))
+        assertEquals("1 min 5 s", duration(65))
+    }
+}
+
 class MarkdownTest {
     @Test
     fun `reads headings, lists, code and paragraphs`() {

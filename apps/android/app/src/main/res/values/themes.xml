@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="tile">#131A1B</color>
-    <style name="Theme.Clockwork" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">@color/tile</item>
+    <!-- Shown until the first frame is drawn, so it matches the background in Theme.kt. -->
+    <style name="Theme.Clockwork" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/window</item>
     </style>
+    <color name="window">#F8F5F1</color>
 </resources>
