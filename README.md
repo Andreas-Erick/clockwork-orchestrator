@@ -14,7 +14,7 @@
   <a href="https://github.com/Andreas-Erick/clockwork-orchestrator/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Andreas-Erick/clockwork-orchestrator/actions/workflows/ci.yml/badge.svg" /></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue" /></a>
   <img alt="Node 24.15+" src="https://img.shields.io/badge/node-%E2%89%A524.15-339933" />
-  <img alt="Web and Windows desktop" src="https://img.shields.io/badge/platform-web%20%7C%20windows-555" />
+  <img alt="Web, Windows desktop and Android" src="https://img.shields.io/badge/platform-web%20%7C%20windows%20%7C%20android-555" />
 </p>
 
 ![Chat view: chat, delegate and engine status](docs/assets/screenshot-desk.jpg)
@@ -26,6 +26,9 @@ Inference and your files stay on your machine; the only network
 calls are the opt-in AI News scan, model downloads, MCP servers
 you configure yourself, Gmail if you connect it, and web research
 for tasks you start with it (each call approved).
+
+There is also a small, separate [Android app](#android-app) that runs
+a model on the phone itself.
 
 ## Why it exists
 
@@ -212,6 +215,20 @@ All settings are optional environment variables; see
 
 </details>
 
+## Android app
+
+`apps/android` is a standalone chat app. The model runs on the phone,
+through [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM), and
+works without internet once it is downloaded. Chats stay on the phone.
+It doesn't connect to the desktop app, and has no folders, tasks or
+Gmail. It needs Android 12 or newer on a 64-bit ARM phone.
+
+```sh
+cd apps/android        # needs the Android SDK and Java 21 or newer
+./gradlew assembleRelease
+adb install app/build/outputs/apk/release/app-release.apk
+```
+
 ## Architecture
 
 ```mermaid
@@ -293,6 +310,8 @@ Each is written up as an ADR with the alternatives that lost.
   Thinking before answering questions about a document, as measured.
 - [0030](docs/adr/0030-scheduled-email-is-reviewed-once.md)
   Scheduled email work is finished first and reviewed once.
+- [0031](docs/adr/0031-standalone-android-app.md)
+  The Android app stands alone and runs its own model.
 
 ## Goals and non-goals
 

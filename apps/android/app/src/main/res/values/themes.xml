@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="tile">#131A1B</color>
+    <style name="Theme.Clockwork" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/tile</item>
+    </style>
+</resources>
