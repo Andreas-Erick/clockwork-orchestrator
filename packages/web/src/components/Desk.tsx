@@ -899,13 +899,11 @@ export function Desk() {
                 }}
                 onStarter={(starterMode, text, prepare) => {
                   if (prepare === "research") return setOverlay({ kind: "research", question: "" });
-                  if (prepare === "editor") return setOverlay({ kind: "editor" });
-                  if (prepare === "schedule") return setOverlay({ kind: "schedules", goal: INBOX_TASK });
                   setMode(starterMode);
                   fill(text);
-                  // Each chat starter sets its own style, so one never leaves the next one in "Academic".
-                  if (starterMode === "chat") setPrefs({ writingMode: prepare === "academic" ? "academic_ieee" : "normal" });
-                  if (prepare === "pick-file" || prepare === "academic") requestAnimationFrame(actions.pickFile);
+                  // A style left on from an earlier message would change what the example shows.
+                  if (starterMode === "chat") setPrefs({ writingMode: "normal" });
+                  if (prepare === "pick-file") requestAnimationFrame(actions.pickFile);
                   if (prepare === "gmail" && !gmailConnected) setOverlay({ kind: "connections", focus: "gmail" });
                 }}
                 onOpenConversation={openConversation}

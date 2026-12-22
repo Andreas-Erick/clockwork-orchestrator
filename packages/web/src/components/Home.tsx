@@ -10,18 +10,16 @@ import { hotkeyKeys } from "../lib/summon.ts";
 import { downloadLine } from "./DownloadPanel.tsx";
 import { Mark } from "./Mark.tsx";
 
-/** What a starter sets up before its prompt is usable (a file, the academic style, a Gmail connection), or the screen it opens. */
-export type StarterPrep = "pick-file" | "academic" | "gmail" | "research" | "editor" | "schedule";
+/** What a starter sets up before its prompt is usable (a file, a Gmail connection), or the screen it opens. */
+export type StarterPrep = "pick-file" | "gmail" | "research";
 
 export const INBOX_TASK = "Go through my unread email from the last 3 days, label what needs a reply, and draft short replies to those.";
 
+/** One of each kind: a chat, a task and a report. The rest is offered by the message box when the wording asks for it. */
 const STARTERS: readonly { mode: "chat" | "delegate"; label: string; text: string; hint?: string; prepare?: StarterPrep }[] = [
   { mode: "chat", label: "Chat · Summarise a PDF", text: "Summarise this PDF in 5 bullet points, with page numbers.", hint: "Opens your files so you can pick a PDF", prepare: "pick-file" },
   { mode: "delegate", label: "Task · Sort my inbox", text: INBOX_TASK, hint: "Drafts only: you send them yourself from Gmail. Connect Gmail first if you haven't.", prepare: "gmail" },
-  { mode: "chat", label: "Chat · Citations from my PDFs", text: "Write a short related-work paragraph about [your topic], citing the attached papers.", hint: "Cites only the PDFs you attach, as [1], [2]", prepare: "academic" },
   { mode: "chat", label: "Research · Report with sources", text: "Ask a question and get a report that names its sources.", hint: "Reads your folder and, if you choose, the web. You approve each search", prepare: "research" },
-  { mode: "chat", label: "Edit · Improve my text", text: "Paste an email or essay and get suggested changes, each with a reason.", hint: "Nothing changes until you accept it", prepare: "editor" },
-  { mode: "delegate", label: "Task · Every weekday morning", text: "Have a task start on its own, for example sorting your inbox at 08:00.", hint: "Runs also with the window closed. Nothing changes without your OK", prepare: "schedule" },
 ];
 
 interface Props {
