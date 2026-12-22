@@ -32,7 +32,7 @@ jobs:
         with:
           # Don't leave the token in .git/config for later steps (npm install scripts, tests) to read.
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: npm
