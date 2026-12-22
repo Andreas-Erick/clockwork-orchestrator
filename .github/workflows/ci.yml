@@ -38,5 +38,10 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
+      # The tests create a few hundred databases in the temp folder. On the Windows machines that folder is on the
+      # system disk, whose writes can take seconds each; runner.temp is on the faster work disk.
       - run: npm test
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
       - run: npm run build

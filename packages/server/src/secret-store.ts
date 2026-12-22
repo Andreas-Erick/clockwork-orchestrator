@@ -15,7 +15,8 @@ export interface SecretStore {
   open(sealed: string): Promise<string>;
 }
 
-const TIMEOUT_MS = 15_000;
+/** Starting PowerShell takes under a second, but well over ten on a busy or slow machine. */
+const TIMEOUT_MS = 30_000;
 
 const DPAPI_SCRIPT = (op: "Protect" | "Unprotect") =>
   [

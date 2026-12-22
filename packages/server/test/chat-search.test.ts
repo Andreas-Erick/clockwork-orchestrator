@@ -70,6 +70,7 @@ describe("search in old chats", () => {
     }
     const at = "2026-12-01T08:00:00.000Z";
     db.prepare("INSERT INTO conversations (id, title, created_at, updated_at) VALUES (?, 'Old', ?, ?)").run("6f1f7f1e-0000-4000-8000-000000000001", at, at);
+    db.exec("BEGIN"); // one disk write, not one per statement: slow disks took half a minute
     db.prepare("INSERT INTO messages (id, conversation_id, seq, role, content, status, created_at) VALUES (?, ?, 1, 'user', 'about pomegranates', 'complete', ?)").run("6f1f7f1e-0000-4000-8000-000000000002", "6f1f7f1e-0000-4000-8000-000000000001", at);
     db.close();
     const store = openStore(file);
@@ -77,3 +78,4 @@ describe("search in old chats", () => {
     store.close();
   });
 });
+    db.exec("COMMIT");
