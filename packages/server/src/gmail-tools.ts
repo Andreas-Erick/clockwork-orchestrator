@@ -61,6 +61,7 @@ export const gmailSearch = define({
       const found = await targets[0]!.search(args.query, args.max, ctx.signal);
       if (found.length === 0) return `No emails match "${args.query}"${boxes.all.length > 1 ? ` in ${targets[0]!.account}` : ""}.`;
       const box = targets[0]!.account;
+      ctx.sawEmails?.(box, found);
       const tagged = found.map((m) => ({ ...m, habit: habitNote(m, box, ctx), ...(boxes.all.length > 1 ? { account: box } : {}) }));
       return `${UNTRUSTED_EMAIL_NOTE}\n${found.length} email${found.length === 1 ? "" : "s"} for "${args.query}", newest first:\n${tagged.map(formatSummary).join("\n")}`;
     }
@@ -71,6 +72,7 @@ export const gmailSearch = define({
       .flatMap((r, i) => (r.status === "fulfilled" ? r.value.map((m) => ({ ...m, account: targets[i]!.account, habit: habitNote(m, targets[i]!.account, ctx) })) : []))
       .sort((a, b) => b.date.localeCompare(a.date))
       .slice(0, args.max);
+    for (const t of targets) ctx.sawEmails?.(t.account, found.filter((m) => m.account === t.account));
     const failed = results.flatMap((r, i) => (r.status === "rejected" ? [`${targets[i]!.account}: ${r.reason instanceof Error ? r.reason.message : String(r.reason)}`] : []));
     if (failed.length === targets.length) throw new AppError("engine_error", `Couldn't search any Gmail account. ${failed.join(" ")}`);
     const notes = failed.length ? `\nNot searched: ${failed.join(" ")}` : "";
@@ -95,6 +97,7 @@ export const gmailRead = define({
   async run(args, ctx) {
     const gmail = gmailOf(ctx, args.account);
     const m = await gmail.read(args.id, ctx.signal);
+    ctx.sawEmails?.(gmail.account, [m]);
     const body = m.body.length > MAX_BODY_CHARS ? `${m.body.slice(0, MAX_BODY_CHARS)}\n… [${m.body.length - MAX_BODY_CHARS} more characters cut]` : m.body;
     return [
       UNTRUSTED_EMAIL_NOTE,
@@ -251,6 +254,7 @@ export const gmailDraft = define({
   async preview(args, ctx): Promise<ToolPreview> {
     const gmail = gmailOf(ctx, args.account);
     const { parts, original } = await composeDraft(args, gmail, ctx.signal);
+    const newer = original ? await gmail.newerInThread(original, ctx.signal) : null;
     return {
       kind: "email_draft",
       account: gmail.account,
@@ -260,6 +264,7 @@ export const gmailDraft = define({
       body: parts.body,
       inReplyTo: original ? original.subject || "(no subject)" : null,
       newRecipients: newRecipients([...parts.to, ...parts.cc], original),
+      ...(newer ? { newer: { id: newer.id, from: newer.from, date: newer.date } } : {}),
     };
   },
   async run(args, ctx) {

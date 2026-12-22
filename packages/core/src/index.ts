@@ -22,3 +22,5 @@ export * from "./edits.ts";
 export * from "./lessons.ts";
 export * from "./triage.ts";
 export * from "./clock.ts";
+export * from "./review.ts";
+export * from "./outcomes.ts";

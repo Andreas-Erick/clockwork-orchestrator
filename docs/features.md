@@ -37,6 +37,12 @@ code point at the research summarised in
 - **Receipts.** Each reply's "How this answer was made" note records
   the thinking level, calculations, code checks and file sources.
 
+- **Files.** Drop a file on the chat or paste it into the message box.
+  A file that isn't a PDF or text is refused with the reason.
+- **Searching old chats.** The search in Chats looks through titles,
+  messages and attached file names (SQLite FTS5, on this PC). A result
+  shows the passage and opens the chat at that message.
+
 ## Memory and workspace RAG
 
 - **Bounded history.** Older turns are folded into an inspectable
@@ -88,6 +94,27 @@ code point at the research summarised in
 - **Malformed tool calls** (invalid JSON arguments) are repaired when
   the fix is unambiguous (code fence, trailing comma, one missing
   brace) and otherwise sent back to the model as an error it can fix.
+
+## Scheduled tasks
+
+- **Staying available.** With a schedule on, closing the desktop
+  window leaves the app next to the clock; the first time, it asks.
+  "Start when I sign in to Windows" is off until you turn it on. A run
+  missed while the PC was off starts later, within 12 hours.
+- **One review.** A scheduled run sets label changes and drafts aside
+  and carries on. The review page groups the labels, shows each draft
+  in full, says when a newer message has arrived since, and lists the
+  emails it left alone. File changes and web calls still wait for you
+  during the run (see
+  [ADR-0030](adr/0030-scheduled-email-is-reviewed-once.md)).
+- **Notices.** One per run that finished, failed or needs you, and it
+  opens that run.
+- **What came of it** (in Tasks) counts the last four weeks: tasks
+  finished and failed, starts on time and late, drafts and labels kept,
+  changed and refused. It is counted from data on this PC and sent
+  nowhere.
+- **The shortcut** (`Ctrl+Shift+Space`) can be changed on the home
+  screen, for when another program already uses it.
 
 ## Engines
 

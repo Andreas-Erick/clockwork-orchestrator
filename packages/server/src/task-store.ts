@@ -8,6 +8,8 @@ import {
   McpServerMark,
   ModelRoles,
   Plan,
+  REVIEW_LATER_TOOLS,
+  RunEmail,
   Subtask,
   Task,
   ToolCallRecord,
@@ -114,6 +116,7 @@ const rowToTask = (r: Row): Task =>
     model: r["model"],
     roles: parseJson(ModelRoles.nullable(), r["roles_json"], null),
     webResearch: r["web_research"] === 1,
+    ...(r["review_later"] === 1 ? { reviewLater: true } : {}),
     state: r["state"],
     plan: parseJson(Plan.nullable(), r["plan_json"], null),
     summary: r["summary"] ?? null,
@@ -241,7 +244,7 @@ export interface TaskStore extends McpMarkRecorder {
    * undefined when the server doesn't exist.
    */
   acceptMcpMark(serverId: string, reviewed: { launchHash: string; toolsHash: string | null }): McpServerConfig | "stale" | undefined;
-  createTask(input: { goal: string; workspaceId: WorkspaceId; provider: Task["provider"]; model: string; roles?: ModelRoles | undefined; webResearch?: boolean }): Task;
+  createTask(input: { goal: string; workspaceId: WorkspaceId; provider: Task["provider"]; model: string; roles?: ModelRoles | undefined; webResearch?: boolean; reviewLater?: boolean }): Task;
   getTask(id: TaskId): Task | undefined;
   listTasks(limit: number): TaskSummary[];
   updateTask(id: TaskId, patch: TaskPatch): Task;
@@ -254,6 +257,17 @@ export interface TaskStore extends McpMarkRecorder {
   recordSnapshot(input: { taskId: TaskId; subtaskId: SubtaskId; relPath: string; existed: boolean; beforeContent: Uint8Array | null }): void;
   listSnapshots(taskId: TaskId): FileSnapshot[];
   clearSnapshots(taskId: TaskId): void;
+  /** Label changes and drafts set aside for review, of one task or of all, oldest first. */
+  listSetAside(taskId?: TaskId): ToolCallRecord[];
+  /** Every tool call of a task, oldest first (a view shows only the newest). */
+  listToolCalls(taskId: TaskId): ToolCallRecord[];
+  countSetAside(): number;
+  recordRunEmails(taskId: TaskId, account: string, emails: readonly Omit<RunEmail, "account">[]): void;
+  listRunEmails(taskId: TaskId): RunEmail[];
+  /** Notes the first time the user looked at a finished run. */
+  markOpened(taskId: TaskId): void;
+  /** Goals of the runs that stopping the server would cut off, newest first. */
+  activeGoals(): string[];
   /** Everything standing still until the user answers: tool calls to allow and plans to approve. */
   countPendingApprovals(): number;
   view(taskId: TaskId): TaskView | undefined;
@@ -395,8 +409,8 @@ export function openTaskStore(db: DatabaseSync, now: () => Date = () => new Date
       const id = randomUUID();
       const t = ts();
       db.prepare(
-        "INSERT INTO tasks (id, goal, workspace_id, provider, model, roles_json, web_research, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?)",
-      ).run(id, input.goal, input.workspaceId, input.provider, input.model, input.roles ? JSON.stringify(input.roles) : null, input.webResearch ? 1 : 0, t, t);
+        "INSERT INTO tasks (id, goal, workspace_id, provider, model, roles_json, web_research, review_later, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?)",
+      ).run(id, input.goal, input.workspaceId, input.provider, input.model, input.roles ? JSON.stringify(input.roles) : null, input.webResearch ? 1 : 0, input.reviewLater ? 1 : 0, t, t);
       return rowToTask(one("SELECT * FROM tasks WHERE id = ?", id)!);
     },
     getTask: (id) => {
@@ -404,11 +418,15 @@ export function openTaskStore(db: DatabaseSync, now: () => Date = () => new Date
       return r ? rowToTask(r) : undefined;
     },
     listTasks: (limit) =>
-      all("SELECT id, goal, state, updated_at FROM tasks ORDER BY updated_at DESC LIMIT ?", limit).map((r) => ({
+      all(
+        "SELECT id, goal, state, updated_at, (SELECT COUNT(*) FROM tool_calls c WHERE c.task_id = tasks.id AND c.status = 'set_aside') AS to_review FROM tasks ORDER BY updated_at DESC LIMIT ?",
+        limit,
+      ).map((r) => ({
         id: r["id"] as TaskId,
         goal: String(r["goal"]),
         state: r["state"] as Task["state"],
         updatedAt: String(r["updated_at"]),
+        ...(Number(r["to_review"]) > 0 ? { toReview: Number(r["to_review"]) } : {}),
       })),
     updateTask(id, patch) {
       const u = buildUpdate("tasks", TASK_COLS, patch, { updated_at: ts() });
@@ -478,6 +496,24 @@ export function openTaskStore(db: DatabaseSync, now: () => Date = () => new Date
     clearSnapshots(taskId) {
       db.prepare("DELETE FROM task_snapshots WHERE task_id = ?").run(taskId);
     },
+    listSetAside: (taskId) =>
+      (taskId === undefined
+        ? all("SELECT * FROM tool_calls WHERE status = 'set_aside' ORDER BY created_at, rowid")
+        : all("SELECT * FROM tool_calls WHERE status = 'set_aside' AND task_id = ? ORDER BY created_at, rowid", taskId)
+      ).map(rowToToolCall),
+    listToolCalls: (taskId) => all("SELECT * FROM tool_calls WHERE task_id = ? ORDER BY created_at, rowid", taskId).map(rowToToolCall),
+    countSetAside: () => Number((one("SELECT COUNT(*) AS n FROM tool_calls WHERE status = 'set_aside'") ?? { n: 0 })["n"]),
+    recordRunEmails(taskId, account, emails) {
+      const insert = db.prepare("INSERT OR IGNORE INTO run_emails (task_id, account, message_id, sender, subject, date) VALUES (?, ?, ?, ?, ?, ?)");
+      for (const m of emails) insert.run(taskId, account, m.id, m.from, m.subject, m.date);
+    },
+    listRunEmails: (taskId) =>
+      all("SELECT account, message_id AS id, sender AS \"from\", subject, date FROM run_emails WHERE task_id = ? ORDER BY date DESC, message_id", taskId).map((r) => RunEmail.parse({ ...r })),
+    markOpened(taskId) {
+      db.prepare("UPDATE tasks SET opened_at = ? WHERE id = ? AND opened_at IS NULL AND state IN ('done', 'failed')").run(ts(), taskId);
+    },
+    activeGoals: () =>
+      all("SELECT goal FROM tasks WHERE state IN ('draft', 'planning', 'running', 'awaiting_tool_approval', 'verifying') ORDER BY created_at DESC").map((r) => String(r["goal"])),
     countPendingApprovals: () =>
       Number(
         (one("SELECT (SELECT COUNT(*) FROM tool_calls WHERE status = 'pending_approval') + (SELECT COUNT(*) FROM tasks WHERE state = 'awaiting_plan_approval') AS n") ?? { n: 0 })["n"],
@@ -490,13 +526,25 @@ export function openTaskStore(db: DatabaseSync, now: () => Date = () => new Date
       return {
         task,
         subtasks: store.listSubtasks(taskId),
-        toolCalls: all("SELECT * FROM tool_calls WHERE task_id = ? ORDER BY created_at DESC LIMIT 100", taskId).map(rowToToolCall).reverse(),
+        // The newest 100, and whatever still waits for review however long ago the run set it aside.
+        toolCalls: all(
+          "SELECT * FROM tool_calls WHERE task_id = ?1 AND (status = 'set_aside' OR rowid IN (SELECT rowid FROM tool_calls WHERE task_id = ?1 ORDER BY created_at DESC, rowid DESC LIMIT 100)) ORDER BY created_at, rowid",
+          taskId,
+        ).map(rowToToolCall),
         ...(canRevert ? { canRevert: true } : {}),
         ...(instincts.length > 0 ? { instinctsApplied: instincts } : {}),
       };
     },
     recoverInterrupted() {
       const reason = "Interrupted: the server stopped while this was running.";
+      // A label change or draft waiting for an answer only needs the mailbox, not the run: keep it for the review.
+      // One the user was approving in the review when the server stopped goes back there too.
+      const reviewable = [...REVIEW_LATER_TOOLS].map((n) => `'${n}'`).join(", ");
+      db.prepare(
+        `UPDATE tool_calls SET status = 'set_aside' WHERE name IN (${reviewable})
+           AND task_id IN (SELECT t.id FROM tasks t JOIN workspaces w ON w.id = t.workspace_id WHERE w.sensitive = 0
+             AND (tool_calls.status = 'pending_approval' OR (tool_calls.status = 'running' AND tool_calls.decided_at IS NULL)))`,
+      ).run();
       db.prepare("UPDATE tool_calls SET status = 'denied', deny_reason = ? WHERE status IN ('pending_approval', 'running', 'approved')").run(reason);
       db.prepare("UPDATE subtasks SET state = 'failed', error = ? WHERE state IN ('running', 'blocked_on_approval', 'deferred')").run(reason);
       return Number(

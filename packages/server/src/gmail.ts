@@ -90,6 +90,7 @@ type ApiMessage = z.infer<typeof ApiMessage>;
 const MessageList = z.object({ messages: z.array(z.object({ id: z.string(), threadId: z.string() })).optional() });
 const ApiLabel = z.object({ id: z.string(), name: z.string(), type: z.string().optional() });
 const LabelList = z.object({ labels: z.array(ApiLabel).optional() });
+const ApiThread = z.object({ messages: z.array(ApiMessage).optional() });
 const Profile = z.object({ emailAddress: z.string() });
 const Draft = z.object({ id: z.string() });
 
@@ -125,6 +126,8 @@ export interface GmailClient {
   search(query: string, max: number, signal: AbortSignal): Promise<GmailSummary[]>;
   summaries(ids: readonly string[], signal: AbortSignal): Promise<GmailSummary[]>;
   read(id: string, signal: AbortSignal): Promise<GmailMessage>;
+  /** The newest message in a conversation that came after `message` (the user's own replies count, drafts don't). */
+  newerInThread(message: Pick<GmailSummary, "id" | "threadId">, signal: AbortSignal): Promise<GmailSummary | null>;
   labels(signal: AbortSignal): Promise<GmailLabel[]>;
   createLabel(name: string, signal: AbortSignal): Promise<GmailLabel>;
   modify(ids: readonly string[], addLabelIds: readonly string[], removeLabelIds: readonly string[], signal: AbortSignal): Promise<void>;
@@ -502,6 +505,15 @@ export async function createGmailService(opts: {
       async read(messageId, signal) {
         const [m, names] = await Promise.all([json(conn, ApiMessage, "GET", `messages/${id(messageId)}?format=full`, undefined, signal), labelNames(signal)]);
         return { ...toSummary(m, names), body: messageText(m.payload), attachments: m.payload ? collectAttachments(m.payload, []) : [] };
+      },
+      async newerInThread(message, signal) {
+        const thread = await json(conn, ApiThread, "GET", `threads/${id(message.threadId)}?format=metadata&${METADATA}`, undefined, signal);
+        const at = (m: ApiMessage) => Number(m.internalDate ?? 0);
+        const real = (thread.messages ?? []).filter((m) => !m.labelIds?.includes("DRAFT")).sort((a, b) => at(b) - at(a));
+        const answered = real.find((m) => m.id === message.id);
+        const newest = real[0];
+        if (!answered || !newest || at(newest) <= at(answered)) return null;
+        return toSummary(newest, await labelNames(signal));
       },
       labels,
       async createLabel(name, signal) {

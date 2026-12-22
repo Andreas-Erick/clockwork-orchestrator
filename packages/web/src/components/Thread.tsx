@@ -49,6 +49,8 @@ interface Props {
   readonly webResearch: boolean;
   readonly onWebResearchChange: (on: boolean) => void;
   readonly onLookUp: (question: string) => void;
+  /** A message to scroll to once its chat is loaded; `nonce` makes the same one work twice. */
+  readonly jumpTo: { readonly id: string; readonly nonce: number } | null;
   readonly onSend: (content: string, attachment?: ChatAttachment) => Promise<boolean>;
   readonly onRemoveDocument: () => void;
   readonly largerModel: string | null;
@@ -334,12 +336,15 @@ function GlassBoxReceipt({ message }: { message: StoredMessage }) {
  */
 const Turn = memo(function Turn({
   message,
+  found,
   onRetry,
   prompt,
   onPin,
   onLookUp,
 }: {
   message: StoredMessage;
+  /** The message a search led to. */
+  found: boolean;
   onRetry: (() => void) | null;
   /** The user message this answer replied to; null when there is none to pin. */
   prompt: string | null;
@@ -349,13 +354,13 @@ const Turn = memo(function Turn({
 }) {
   if (message.role === "user") {
     return (
-      <article className="turn turn--user" aria-label="You">
+      <article className="turn turn--user" aria-label="You" id={`m-${message.id}`} data-found={found || undefined}>
         <div className="turn__body">{message.content}</div>
       </article>
     );
   }
   return (
-    <article className="turn turn--assistant" aria-label="Assistant">
+    <article className="turn turn--assistant" aria-label="Assistant" id={`m-${message.id}`} data-found={found || undefined}>
       <header className="turn__meta num" title={usageTitle(message)}>
         {usageLine(message).map((p) => (
           <span key={p}>{p}</span>
@@ -541,6 +546,17 @@ export function Thread(props: Props) {
     if (el && pinned && (messages.length > 0 || thread.draft !== null)) el.scrollTop = el.scrollHeight;
   }, [messages, thread.draft?.content, thread.draft?.thinking, thread.draft?.phase, pinned]);
 
+  const [foundId, setFoundId] = useState<string | null>(null);
+  const jumped = useRef(0);
+  useEffect(() => {
+    const target = props.jumpTo;
+    if (!target || jumped.current === target.nonce || !messages.some((m) => m.id === target.id)) return;
+    jumped.current = target.nonce;
+    setPinned(false);
+    setFoundId(target.id);
+    document.getElementById(`m-${target.id}`)?.scrollIntoView({ block: "center" });
+  }, [props.jumpTo, messages]);
+
   useEffect(() => {
     if (thread.conversation === null) inputRef.current?.focus();
   }, [thread.conversation]);
@@ -575,10 +591,7 @@ export function Thread(props: Props) {
     // only a new seed (new nonce) fills the composer
   }, [seedNonce]);
 
-  const onPickFile = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file) return;
+  const attachFile = async (file: File) => {
     setAttachNote(null);
     setAttachAction(null);
     if (readingRef.current) return;
@@ -619,12 +632,54 @@ export function Thread(props: Props) {
     // Only the start of the file is kept, so only the start is read: a multi-GB log must not freeze the app (CB-A4).
     try {
       const content = (await file.slice(0, 3_000_000).text()).slice(0, 750_000);
-      if (content.trim()) setAttachment({ name: file.name, content });
+      // Pictures, Word files and other binary files decode to gibberish with zero characters in it.
+      if (content.includes("\0")) setAttachNote(`${file.name} can't be read. Attach a PDF or a text file. For a Word document, save it as PDF first.`);
+      else if (content.trim()) setAttachment({ name: file.name, content });
       else setAttachNote(`${file.name} is empty, so there's nothing to attach.`);
     } catch {
       setAttachNote(`Couldn't read ${file.name}.`);
     }
   };
+
+  /** Files dropped or pasted. False when there were none, so a text drop or paste goes its normal way. */
+  const takeFiles = (files: FileList | undefined): boolean => {
+    const [file, ...more] = files ?? [];
+    if (!file) return false;
+    if (props.mode === "delegate") setAttachNote("Files can be attached in Chat. For a task, put the file in the folder the task works in.");
+    else if (more.length > 0) setAttachNote("One file at a time, please. To ask about several, put them in a folder and tick Use my folder.");
+    else void attachFile(file);
+    return true;
+  };
+  const takeFilesRef = useRef(takeFiles);
+  takeFilesRef.current = takeFiles;
+  const [dropping, setDropping] = useState(false);
+  // The whole window takes a file, so nobody has to aim, and a near miss doesn't replace the page with the file.
+  useEffect(() => {
+    const over = (e: DragEvent) => {
+      if (!e.dataTransfer?.types.includes("Files")) return;
+      e.preventDefault();
+      const blocked = document.querySelector("dialog[open]") !== null;
+      e.dataTransfer.dropEffect = blocked ? "none" : "copy";
+      setDropping(!blocked);
+    };
+    const leave = (e: DragEvent) => {
+      if (e.relatedTarget === null) setDropping(false);
+    };
+    const drop = (e: DragEvent) => {
+      setDropping(false);
+      if (!e.dataTransfer?.types.includes("Files")) return;
+      e.preventDefault();
+      if (document.querySelector("dialog[open]") === null) takeFilesRef.current(e.dataTransfer.files);
+    };
+    window.addEventListener("dragover", over);
+    window.addEventListener("dragleave", leave);
+    window.addEventListener("drop", drop);
+    return () => {
+      window.removeEventListener("dragover", over);
+      window.removeEventListener("dragleave", leave);
+      window.removeEventListener("drop", drop);
+    };
+  }, []);
 
   const readTables = async () => {
     const file = pdfRef.current;
@@ -733,6 +788,7 @@ export function Thread(props: Props) {
             <Turn
               key={m.id}
               message={m}
+              found={m.id === foundId}
               onRetry={m.status === "error" && i === messages.length - 1 && lastUserContent && !streaming ? () => void submit(lastUserContent) : null}
               prompt={promptFor.get(m.id) ?? null}
               onPin={onPin}
@@ -787,7 +843,8 @@ export function Thread(props: Props) {
             </button>
           </div>
         ) : null}
-        <div className="composer__box">
+        <div className="composer__box" data-dropping={dropping || undefined}>
+          {dropping ? <p className="composer__drop">Drop the file to attach it</p> : null}
           {readingFile ? (
             <div className="attachment-bar" role="status">
               <span className="pill" title={readingFile}>
@@ -874,6 +931,10 @@ export function Thread(props: Props) {
               autosize();
             }}
             onKeyDown={onKeyDown}
+            onPaste={(e) => {
+              // Word and Excel put a picture beside copied text; then the text is what was meant.
+              if (e.clipboardData.getData("text/plain") === "" && takeFiles(e.clipboardData.files)) e.preventDefault();
+            }}
           />
           <div className="composer__row">
             <div className="mode-switch" role="group" aria-label="Mode">
@@ -991,7 +1052,7 @@ export function Thread(props: Props) {
                     type="button"
                     className="btn btn--quiet"
                     onClick={pickFile}
-                    title="Attach a PDF, text, code, log or CSV file (large files are read in parts)"
+                    title="Attach a PDF, text, code, log or CSV file (large files are read in parts). You can also drop a file on the window or paste it"
                     disabled={readingFile !== null}
                   >
                     📎 Attach file
@@ -1007,7 +1068,11 @@ export function Thread(props: Props) {
               tabIndex={-1}
               aria-hidden="true"
               accept=".pdf,.txt,.md,.json,.csv,.ts,.tsx,.js,.py,.sql,.log,.yaml,.yml,.xml,.html"
-              onChange={(e) => void onPickFile(e)}
+              onChange={(e: ChangeEvent<HTMLInputElement>) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                if (file) void attachFile(file);
+              }}
             />
             <span className="composer__send">
               <span className="composer__hint">

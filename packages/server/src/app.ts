@@ -2,7 +2,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { WorkspaceId, type GpuStatus, type ProviderId } from "@co/core";
+import { WorkspaceId, type GpuStatus, type Notice, type ProviderId } from "@co/core";
 import { createProviders } from "@co/providers";
 import { createBenchService } from "./bench.ts";
 import { buildBenchRoutes } from "./bench-routes.ts";
@@ -49,6 +49,8 @@ import { buildResearchRoutes } from "./research-routes.ts";
 import { createEditsService } from "./edits.ts";
 import { buildLessonRoutes } from "./lesson-routes.ts";
 import { createLessonService } from "./lessons.ts";
+import { createNotices } from "./notices.ts";
+import { buildReviewRoutes } from "./review-routes.ts";
 import { createTriageService } from "./triage.ts";
 import { buildTriageRoutes } from "./triage-routes.ts";
 import { buildEditsRoutes } from "./edits-routes.ts";
@@ -88,6 +90,8 @@ export interface HostDeps {
   readonly notesDir?: string;
   /** Tests only: the clock scheduled tasks read, and no background timer (tests call schedules.tick()). */
   readonly scheduleClock?: () => Date;
+  /** Shows a desktop notification. Absent when no desktop shell runs this server. */
+  readonly onNotice?: (notice: Notice) => void;
 }
 
 export async function startApp(config: ServerConfig, log: Logger, env: Readonly<Record<string, string | undefined>>, host: HostDeps = {}): Promise<App> {
@@ -117,6 +121,7 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
     scheduler,
     gpu,
     pendingGates: () => tasks.countPendingApprovals(),
+    toReview: () => tasks.countSetAside(),
     log: log.child({ domain: "engines" }),
   });
   enginesRef = engines;
@@ -144,6 +149,7 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
   });
   const lessons = createLessonService(store.database);
   const triage = createTriageService(store.database);
+  const notices = createNotices({ tasks, send: host.onNotice ?? (() => undefined) });
   const delegation = createDelegationService({
     web,
     rag,
@@ -154,6 +160,8 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
     scheduler,
     log: log.child({ domain: "delegation" }),
     onApprovalsChanged: () => engines.notify(),
+    onNeedsUser: notices.needsUser,
+    onEnded: notices.ended,
     profiles,
     regulator,
     tracer: telemetry,
@@ -211,6 +219,7 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
     ...buildWritingRoutes(writing),
     ...buildWebRoutes(webSettings, web),
     ...buildScheduleRoutes({ schedules: scheduleStore, service: schedules, tasks, engines }),
+    ...buildReviewRoutes({ tasks, schedules: scheduleStore, db: store.database, now: host.scheduleClock ?? (() => new Date()) }),
     ...buildResearchRoutes({ research, tasks }),
     ...buildEditsRoutes(createEditsService({ engines, scheduler, lessons, log: log.child({ domain: "edits" }) })),
     ...buildLessonRoutes(lessons),

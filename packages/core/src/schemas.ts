@@ -137,6 +137,8 @@ export const EngineStatus = z.strictObject({
   gpu: GpuStatus.nullable(),
   queueDepth: z.number().int().nonnegative(),
   pendingGates: z.number().int().nonnegative(),
+  /** Label changes and drafts set aside by scheduled runs, waiting for the user's review. */
+  toReview: z.number().int().nonnegative().optional(),
   activeRequest: z.strictObject({ provider: ProviderId, model: z.string(), startedAt: z.string() }).nullable(),
   swap: z.strictObject({ provider: ProviderId, to: z.string(), estMs: z.number().int().nonnegative(), startedAt: z.string() }).nullable(),
   vramBreakdown: VramBreakdown.nullable().optional(),
@@ -499,6 +501,25 @@ export const ListQuery = z.strictObject({
   limit: z.coerce.number().int().min(1).max(200).default(50),
   before: z.string().optional(),
 });
+
+/** A chat found by its title, its document's name or what was said in it. */
+export const ChatHit = z.strictObject({
+  conversation: Conversation,
+  /** The best matching message; null when only the title or the document's name matched. */
+  message: z
+    .strictObject({
+      id: MessageId,
+      role: z.enum(["user", "assistant"]),
+      createdAt: z.string(),
+      /** The matching line, cut into pieces; `hit` marks the words that were searched for. */
+      snippet: z.array(z.strictObject({ text: z.string(), hit: z.boolean() })),
+    })
+    .nullable(),
+  /** The attached document's name, when that is what matched. */
+  document: z.string().nullable(),
+});
+export type ChatHit = z.infer<typeof ChatHit>;
+export const ChatSearchQuery = z.strictObject({ q: z.string().trim().min(1).max(200) });
 
 /** Server-sent events on POST /api/conversations/:id/messages. */
 export const ChatStreamEvent = z.discriminatedUnion("type", [

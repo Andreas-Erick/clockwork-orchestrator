@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
+  ChatHit,
   Conversation,
   ConversationDocument,
   ConversationId,
@@ -430,6 +431,54 @@ export const MIGRATIONS: readonly { version: number; sql: string }[] = [
       );
     `,
   },
+  {
+    // Search in the text of old chats. rowid is the message's; a reply is indexed when it stops streaming.
+    // secure-delete: a deleted chat's words leave the index at once, not at the next merge.
+    version: 20,
+    sql: `
+      CREATE VIRTUAL TABLE messages_fts USING fts5(content, tokenize='unicode61 remove_diacritics 2');
+      INSERT INTO messages_fts(messages_fts, rank) VALUES ('secure-delete', 1);
+      INSERT INTO messages_fts(rowid, content) SELECT rowid, content FROM messages;
+      CREATE TRIGGER messages_fts_insert AFTER INSERT ON messages WHEN new.status <> 'streaming' BEGIN
+        INSERT INTO messages_fts(rowid, content) VALUES (new.rowid, new.content);
+      END;
+      CREATE TRIGGER messages_fts_update AFTER UPDATE OF content, status ON messages WHEN new.status <> 'streaming' BEGIN
+        DELETE FROM messages_fts WHERE rowid = new.rowid;
+        INSERT INTO messages_fts(rowid, content) VALUES (new.rowid, new.content);
+      END;
+      CREATE TRIGGER messages_fts_delete AFTER DELETE ON messages BEGIN
+        DELETE FROM messages_fts WHERE rowid = old.rowid;
+      END;
+    `,
+  },
+  {
+    // One review after a scheduled run (ADR-0030): what the run saw, when its result was opened, and each occurrence.
+    version: 21,
+    sql: `
+      ALTER TABLE tasks ADD COLUMN review_later INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE tasks ADD COLUMN opened_at TEXT;
+      CREATE INDEX tool_calls_waiting ON tool_calls(created_at) WHERE status = 'set_aside';
+      CREATE TABLE run_emails (
+        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        account TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        sender TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        date TEXT NOT NULL,
+        PRIMARY KEY (task_id, account, message_id)
+      );
+      CREATE TABLE schedule_runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        schedule_id TEXT NOT NULL,
+        occurrence TEXT NOT NULL,
+        handled_at TEXT NOT NULL,
+        task_id TEXT,
+        skip TEXT,
+        by_hand INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX schedule_runs_schedule ON schedule_runs(schedule_id, id DESC);
+    `,
+  },
 ];
 
 export interface MessagePatch {
@@ -444,6 +493,8 @@ export interface MessagePatch {
 export interface Store {
   createConversation(title: string): Conversation;
   listConversations(limit: number, beforeUpdatedAt?: string): Conversation[];
+  /** Chats whose title, document name or messages hold every word (the beginning of a word is enough). */
+  searchConversations(query: string): ChatHit[];
   getConversation(id: ConversationId): Conversation | undefined;
   renameConversation(id: ConversationId, title: string): Conversation | undefined;
   updateConversationLedger(id: ConversationId, ledger: ConversationLedger | null): Conversation | undefined;
@@ -471,6 +522,27 @@ export interface Store {
   close(): void;
 }
 
+/** Chats returned by a search, and messages looked at to find them. */
+const SEARCH_CHATS = 40;
+const SEARCH_MESSAGES = 400;
+/** Marks around the found words in a snippet; control characters don't occur in chat text. */
+const HIT_START = "\u0002";
+const HIT_END = "\u0003";
+
+const HitRow = z.object({ conversation_id: z.string(), id: z.string(), role: z.string(), created_at: z.string(), snippet: z.string() });
+
+function snippetParts(raw: string): { text: string; hit: boolean }[] {
+  return raw
+    .replace(/\s+/g, " ")
+    .split(HIT_START)
+    .flatMap((piece, i) => {
+      if (i === 0) return [{ text: piece, hit: false }];
+      const [hit = "", after = ""] = piece.split(HIT_END);
+      return [{ text: hit, hit: true }, { text: after, hit: false }];
+    })
+    .filter((p) => p.text !== "");
+}
+
 /** Shape of a messages row as node:sqlite returns it; parsed, not cast, at the storage boundary. */
 const MessageRow = z.object({
   id: z.string(),
@@ -486,6 +558,9 @@ const MessageRow = z.object({
   error: z.string().nullable(),
   created_at: z.string(),
 });
+
+/** Case and accents don't matter in a search, as in the index (unicode61 remove_diacritics). */
+const fold = (s: string): string => s.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
 
 const DocumentRow = z.object({ name: z.string(), content: z.string() });
 
@@ -555,6 +630,11 @@ export function openStore(file: string, now: () => Date = () => new Date()): Sto
     insertConv: db.prepare("INSERT INTO conversations (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)"),
     listConv: db.prepare("SELECT * FROM conversations ORDER BY updated_at DESC, id DESC LIMIT ?"),
     listConvBefore: db.prepare("SELECT * FROM conversations WHERE updated_at < ? ORDER BY updated_at DESC, id DESC LIMIT ?"),
+    searchMsg: db.prepare(
+      `SELECT m.conversation_id, m.id, m.role, m.created_at, snippet(messages_fts, 0, '${HIT_START}', '${HIT_END}', '…', 18) AS snippet
+       FROM messages_fts JOIN messages m ON m.rowid = messages_fts.rowid WHERE messages_fts MATCH ? ORDER BY bm25(messages_fts) LIMIT ${SEARCH_MESSAGES}`,
+    ),
+    allTitles: db.prepare("SELECT c.id, c.title, d.name AS document FROM conversations c LEFT JOIN conversation_documents d ON d.conversation_id = c.id ORDER BY c.updated_at DESC"),
     getConv: db.prepare("SELECT * FROM conversations WHERE id = ?"),
     renameConv: db.prepare("UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?"),
     ledgerConv: db.prepare("UPDATE conversations SET ledger_json = ?, updated_at = ? WHERE id = ?"),
@@ -597,6 +677,27 @@ export function openStore(file: string, now: () => Date = () => new Date()): Sto
     listConversations(limit, before) {
       const rows = before ? stmt.listConvBefore.all(before, limit) : stmt.listConv.all(limit);
       return rows.map((r) => rowToConversation(r as Record<string, unknown>));
+    },
+    searchConversations(query) {
+      const words = fold(query).match(/[\p{L}\p{N}]+/gu) ?? [];
+      if (words.length === 0) return [];
+      const has = (text: string) => ((folded) => words.every((w) => folded.includes(w)))(fold(text));
+      const found = new Map<string, Omit<ChatHit, "conversation">>();
+      // The best message of each chat, best first.
+      for (const raw of stmt.searchMsg.all(words.map((w) => `"${w}"*`).join(" "))) {
+        const r = HitRow.parse(raw);
+        if (!found.has(r.conversation_id)) {
+          found.set(r.conversation_id, { document: null, message: { id: r.id as MessageId, role: r.role === "user" ? "user" : "assistant", createdAt: r.created_at, snippet: snippetParts(r.snippet) } });
+        }
+      }
+      // A title or document name says what a chat is about, so those come first.
+      const named = (stmt.allTitles.all() as { id: string; title: string; document: string | null }[]).filter((c) => has(c.title) || (c.document !== null && has(c.document)));
+      const order = [...new Set([...named.map((c) => c.id), ...found.keys()])].slice(0, SEARCH_CHATS);
+      const documents = new Map(named.map((c) => [c.id, c.document !== null && has(c.document) ? c.document : null]));
+      return order.flatMap((id) => {
+        const row = stmt.getConv.get(id);
+        return row ? [ChatHit.parse({ conversation: rowToConversation(row as Record<string, unknown>), message: found.get(id)?.message ?? null, document: documents.get(id) ?? null })] : [];
+      });
     },
     getConversation(id) {
       const row = stmt.getConv.get(id);

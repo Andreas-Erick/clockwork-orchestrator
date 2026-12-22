@@ -30,7 +30,7 @@ process.on("uncaughtException", (err) => {
 process.on("unhandledRejection", (reason) => log.error("unhandled_rejection", { reason }));
 
 const started = Date.now();
-const app = await startApp(config, log, process.env);
+const app = await startApp(config, log, process.env, parentPort ? { onNotice: (n) => parentPort.postMessage({ type: "notice", ...n }) } : {});
 // Provenance once at startup: enough to tell which build, runtime and data folder a bug report came from.
 log.info("server_started", {
   url: app.url,

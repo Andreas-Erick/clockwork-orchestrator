@@ -1,7 +1,7 @@
 import type { TaskSummary } from "@co/core";
 import { formatRelative } from "../lib/format.ts";
 import { useModalDialog } from "../lib/hooks.ts";
-import { TASK_ICON, TASK_STATE_LABEL, sortTasks } from "../lib/task-list.ts";
+import { TASK_ICON, sortTasks, taskLine } from "../lib/task-list.ts";
 
 interface Props {
   readonly open: boolean;
@@ -9,11 +9,12 @@ interface Props {
   readonly onOpenRun: (id: string) => void;
   readonly onNewTask: () => void;
   readonly onOpenSchedules: () => void;
+  readonly onOpenOutcomes: () => void;
   readonly onClose: () => void;
 }
 
 /** Every task handed to the AI, the ones waiting for the user first. */
-export function TasksSheet({ open, runs, onOpenRun, onNewTask, onOpenSchedules, onClose }: Props) {
+export function TasksSheet({ open, runs, onOpenRun, onNewTask, onOpenSchedules, onOpenOutcomes, onClose }: Props) {
   const ref = useModalDialog(open, onClose);
   return (
     <dialog ref={ref} className="sheet" aria-labelledby="tasks-title" style={{ inlineSize: "min(680px, calc(100vw - 32px))" }}>
@@ -37,6 +38,9 @@ export function TasksSheet({ open, runs, onOpenRun, onNewTask, onOpenSchedules, 
             <button type="button" className="btn" onClick={onOpenSchedules}>
               Scheduled tasks…
             </button>
+            <button type="button" className="btn btn--quiet" onClick={onOpenOutcomes}>
+              What came of it
+            </button>
           </div>
           {runs.length === 0 ? (
             <p className="panel-card__meta">No tasks yet. For example: “Read the notes in my folder and list what is still open.”</p>
@@ -50,7 +54,7 @@ export function TasksSheet({ open, runs, onOpenRun, onNewTask, onOpenSchedules, 
                     </span>
                     <span className="panel-card__row-title">{r.goal}</span>
                     <span className="panel-card__row-meta">
-                      {TASK_STATE_LABEL[r.state]} · {formatRelative(r.updatedAt)}
+                      {taskLine(r)} · {formatRelative(r.updatedAt)}
                     </span>
                   </button>
                 </li>

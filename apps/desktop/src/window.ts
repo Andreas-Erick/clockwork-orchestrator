@@ -39,7 +39,8 @@ function clampToDisplays(saved: z.infer<typeof Bounds> | undefined) {
   return visible ? saved : fallback;
 }
 
-export function createDeskWindow(preload: string, icon: string): { win: BrowserWindow; theme: () => ThemeId; setTheme: (t: ThemeId) => void } {
+/** `hidden`: started with Windows, so the window waits in the background until the user opens it. */
+export function createDeskWindow(preload: string, icon: string, hidden: boolean): { win: BrowserWindow; theme: () => ThemeId; setTheme: (t: ThemeId) => void } {
   const saved = loadWindowState();
   let theme: ThemeId = saved?.theme ?? "graphite";
   const chrome = PALETTE_CHROME[theme];
@@ -55,22 +56,31 @@ export function createDeskWindow(preload: string, icon: string): { win: BrowserW
     titleBarOverlay: { color: chrome.canvas, symbolColor: chrome.symbol, height: 38 },
     webPreferences: { preload, contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true, spellcheck: true },
   });
-  if (saved?.maximized) win.maximize();
-  win.once("ready-to-show", () => win.show());
+  // maximize() also shows the window, so a hidden start keeps it for the first time the window is opened.
+  let maximizeLater = hidden && saved?.maximized === true;
+  if (hidden) {
+    win.once("show", () => {
+      if (maximizeLater) win.maximize();
+      maximizeLater = false;
+    });
+  } else {
+    if (saved?.maximized) win.maximize();
+    win.once("ready-to-show", () => win.show());
+  }
 
   let saveTimer: NodeJS.Timeout | undefined;
   const persist = () => {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
       if (win.isDestroyed()) return;
-      saveWindowState({ schemaVersion: 1, bounds: win.getNormalBounds(), maximized: win.isMaximized(), theme });
+      saveWindowState({ schemaVersion: 1, bounds: win.getNormalBounds(), maximized: win.isMaximized() || maximizeLater, theme });
     }, 400);
   };
   win.on("move", persist);
   win.on("resize", persist);
   win.on("close", () => {
     clearTimeout(saveTimer);
-    saveWindowState({ schemaVersion: 1, bounds: win.getNormalBounds(), maximized: win.isMaximized(), theme });
+    saveWindowState({ schemaVersion: 1, bounds: win.getNormalBounds(), maximized: win.isMaximized() || maximizeLater, theme });
   });
 
   return {

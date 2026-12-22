@@ -4,7 +4,7 @@ import { ProviderId } from "./schemas.ts";
 
 /**
  * Scheduled tasks (ADR-0016): a task goal that starts on its own at a set local time on chosen weekdays,
- * for example "triage my inbox and draft replies" every weekday at 08:00. Runs happen only while the app is open;
+ * for example "triage my inbox and draft replies" every weekday at 08:00. Runs happen only while the app runs;
  * a run missed while it was closed starts once when it opens, if that was in the last CATCH_UP_HOURS.
  */
 export const ScheduleId = z.string().uuid().brand<"ScheduleId">();
@@ -20,6 +20,8 @@ export const ScheduleDays = z
   .transform((days) => [...new Set(days)].sort((a, b) => a - b));
 
 export const CATCH_UP_HOURS = 12;
+/** From this many unopened results in a row, the schedule asks whether it is still wanted. */
+export const UNOPENED_BEFORE_ASKING = 5;
 
 export const Schedule = z.strictObject({
   id: ScheduleId,
@@ -39,6 +41,8 @@ export const Schedule = z.strictObject({
   lastTaskId: TaskId.nullable(),
   /** Why the last occurrence didn't start a run, when it didn't. */
   lastSkip: z.string().nullable(),
+  /** How many of its newest finished runs in a row the user never opened. */
+  unopened: z.number().int().nonnegative().optional(),
   createdAt: z.string(),
 });
 export type Schedule = z.infer<typeof Schedule>;

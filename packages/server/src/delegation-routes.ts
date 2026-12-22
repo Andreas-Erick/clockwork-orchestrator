@@ -90,6 +90,8 @@ export function buildDelegationRoutes(deps: {
       handler: async ({ res, params }) => {
         const id = parseOrThrow(WorkspaceId, params[0]);
         if (delegation.isActive(id)) throw new AppError("conflict", "A run is still working in this folder. Cancel it first.");
+        const waiting = tasks.listSetAside().filter((c) => tasks.getTask(c.taskId)?.workspaceId === id).length;
+        if (waiting > 0) throw new AppError("conflict", `${waiting} proposed email change${waiting === 1 ? "" : "s"} from this folder's tasks still wait${waiting === 1 ? "s" : ""} for your review. Approve or dismiss ${waiting === 1 ? "it" : "them"} first.`);
         if (!tasks.deleteWorkspace(id)) throw new AppError("not_found", "That folder isn't in Clockwork any more.");
         noContent(res);
       },
@@ -276,7 +278,7 @@ export function buildDelegationRoutes(deps: {
       pattern: new RegExp(`^/api/tool-calls/${ID}/decision$`),
       handler: async ({ req, res, params }) => {
         const id = parseOrThrow(ToolCallId, params[0]);
-        delegation.decide(id, await readJsonBody(req, DecideToolCallBody));
+        await delegation.decide(id, await readJsonBody(req, DecideToolCallBody));
         noContent(res);
       },
     },

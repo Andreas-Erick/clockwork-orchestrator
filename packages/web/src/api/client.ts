@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { errorMessageOf } from "../lib/api-error.ts";
 import {
+  ChatHit,
+  OutcomesReply,
+  ReviewReply,
   SuggestEditsEvent,
   type SuggestEditsBody,
   LessonsReply,
@@ -205,6 +208,11 @@ export const api = {
   cancelGmailSignIn: () => request("/api/gmail/sign-in", Empty, { method: "DELETE" }),
   removeGmailAccount: (email: string) => request(`/api/gmail/accounts/${encodeURIComponent(email)}`, Empty, { method: "DELETE" }),
   tasks: () => request("/api/tasks?limit=50", z.object({ tasks: z.array(TaskSummary) })),
+  /** What scheduled runs set aside for the user (ADR-0030). */
+  review: () => request("/api/review", ReviewReply),
+  markTaskOpened: (id: string) => request(`/api/tasks/${id}/opened`, Empty, { method: "POST" }),
+  outcomes: () => request("/api/outcomes", OutcomesReply),
+  searchChats: (q: string, signal: AbortSignal) => request(`/api/conversations/search?q=${encodeURIComponent(q)}`, z.object({ hits: z.array(ChatHit) }), { signal }),
   schedules: () => request("/api/schedules", z.object({ schedules: z.array(Schedule) })),
   createSchedule: (body: z.input<typeof CreateScheduleBody>) => request("/api/schedules", z.object({ schedule: Schedule }), { method: "POST", body }),
   updateSchedule: (id: string, body: UpdateScheduleBody) => request(`/api/schedules/${id}`, z.object({ schedule: Schedule }), { method: "PATCH", body }),
@@ -230,8 +238,9 @@ export const api = {
   replanTask: (id: string) => request(`/api/tasks/${id}/replan`, z.object({ task: Task }), { method: "POST" }),
   revertTask: (id: string) =>
     request(`/api/tasks/${id}/revert`, z.object({ revertedFiles: z.array(z.string()), view: TaskView }), { method: "POST" }),
+  /** A proposal set aside is carried out before the answer comes, which can take several calls to Gmail. */
   decide: (toolCallId: string, decision: DecideToolCallBody) =>
-    request(`/api/tool-calls/${toolCallId}/decision`, Empty, { method: "POST", body: decision }),
+    request(`/api/tool-calls/${toolCallId}/decision`, Empty, { method: "POST", body: decision, timeoutMs: 65_000 }),
   startEngine: (id: string) => request(`/api/engines/${id}/start`, z.object({ engines: z.array(ProviderStatus) }), { method: "POST", timeoutMs: 40_000 }),
   startDownload: (provider: string, model: string) => request("/api/downloads", z.object({ download: Download }), { method: "POST", body: { provider, model } }),
   cancelDownload: (id: string) => request(`/api/downloads/${id}/cancel`, Empty, { method: "POST" }),

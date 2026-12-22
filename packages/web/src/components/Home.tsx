@@ -1,8 +1,12 @@
-import type { Conversation, Download, EngineStatus, ModelInfo, ProviderStatus, TaskSummary } from "@co/core";
+import { useEffect, useState } from "react";
+import type { ReviewRun, Conversation, Download, EngineStatus, ModelInfo, ProviderStatus, TaskSummary } from "@co/core";
 import { estimateLoadMs } from "@co/core";
 import { formatBytes, formatGb, formatRelative, formatSeconds, modKey } from "../lib/format.ts";
 import { OLLAMA_DOWNLOAD_URL, type CatalogRec, type SetupStage } from "../lib/onboarding.ts";
-import { TASK_ICON, TASK_STATE_LABEL, sortTasks } from "../lib/task-list.ts";
+import { TASK_ICON, sortTasks, taskLine } from "../lib/task-list.ts";
+import { desktop, type BackgroundSettings } from "../desktop-bridge.ts";
+import { reviewLine } from "../lib/review-view.ts";
+import { hotkeyKeys } from "../lib/summon.ts";
 import { downloadLine } from "./DownloadPanel.tsx";
 import { Mark } from "./Mark.tsx";
 
@@ -17,7 +21,7 @@ const STARTERS: readonly { mode: "chat" | "delegate"; label: string; text: strin
   { mode: "chat", label: "Chat · Citations from my PDFs", text: "Write a short related-work paragraph about [your topic], citing the attached papers.", hint: "Cites only the PDFs you attach, as [1], [2]", prepare: "academic" },
   { mode: "chat", label: "Research · Report with sources", text: "Ask a question and get a report that names its sources.", hint: "Reads your folder and, if you choose, the web. You approve each search", prepare: "research" },
   { mode: "chat", label: "Edit · Improve my text", text: "Paste an email or essay and get suggested changes, each with a reason.", hint: "Nothing changes until you accept it", prepare: "editor" },
-  { mode: "delegate", label: "Task · Every weekday morning", text: "Have a task start on its own, for example sorting your inbox at 08:00.", hint: "Runs while Clockwork is open. Changes still ask you first", prepare: "schedule" },
+  { mode: "delegate", label: "Task · Every weekday morning", text: "Have a task start on its own, for example sorting your inbox at 08:00.", hint: "Runs also with the window closed. Nothing changes without your OK", prepare: "schedule" },
 ];
 
 interface Props {
@@ -28,6 +32,9 @@ interface Props {
   readonly enginesLoading?: boolean;
   readonly conversationsLoading?: boolean;
   readonly runs: readonly TaskSummary[];
+  /** Scheduled runs whose email changes wait for the user, newest first. */
+  readonly review: readonly ReviewRun[];
+  readonly onOpenReview: () => void;
   readonly blockedReason: string | null;
   /** First-run progress; anything but "ready" shows the Get started checklist. */
   readonly stage: SetupStage;
@@ -78,6 +85,20 @@ export function Home(p: Props) {
           </p>
         </div>
       </header>
+
+      {p.review.length > 0 ? (
+        <section className="notice notice--review" aria-label="Ready for you">
+          <div>
+            {p.review.slice(0, 3).map((r) => (
+              <p key={r.task.id}>{reviewLine(r, new Date())}</p>
+            ))}
+            {p.review.length > 3 ? <p>And {p.review.length - 3} more.</p> : null}
+          </div>
+          <button type="button" className="btn btn--primary" onClick={p.onOpenReview}>
+            Review
+          </button>
+        </section>
+      ) : null}
 
       {ready || p.stage === "checking" ? null : <GetStarted {...p} />}
 
@@ -212,7 +233,7 @@ export function Home(p: Props) {
                       {TASK_ICON[r.state]}
                     </span>
                     <span className="panel-card__row-title">{r.goal}</span>
-                    <span className="panel-card__row-meta">{TASK_STATE_LABEL[r.state]}</span>
+                    <span className="panel-card__row-meta">{taskLine(r)}</span>
                   </button>
                 </li>
               ))}
@@ -231,8 +252,39 @@ export function Home(p: Props) {
         <span>
           <kbd>Esc</kbd> stop a reply
         </span>
+        <QuickOpen />
       </p>
     </div>
+  );
+}
+
+/** The shortcut that opens the desktop app from any program. Choosing another shows itself when this one is taken. */
+function QuickOpen() {
+  const [settings, setSettings] = useState<BackgroundSettings | null>(null);
+  const [choosing, setChoosing] = useState(false);
+  useEffect(() => void desktop?.getBackground().then(setSettings), []);
+  if (!desktop || !settings) return null;
+  const pick = (hotkey: string) => void desktop?.setBackground({ hotkey }).then((next) => next && setSettings(next));
+  return (
+    <span>
+      {hotkeyKeys(settings.hotkey).map((k) => (
+        <kbd key={k}>{k}</kbd>
+      ))}{" "}
+      {settings.hotkeyWorks ? "open Clockwork from anywhere" : "is taken by another program."}{" "}
+      {choosing || !settings.hotkeyWorks ? (
+        <select aria-label="Shortcut that opens Clockwork" value={settings.hotkey} onChange={(e) => pick(e.target.value)}>
+          {settings.hotkeys.map((h) => (
+            <option key={h} value={h}>
+              {hotkeyKeys(h).join(" + ")}
+            </option>
+          ))}
+        </select>
+      ) : (
+        <button type="button" className="btn btn--quiet home__change" onClick={() => setChoosing(true)}>
+          Change
+        </button>
+      )}
+    </span>
   );
 }
 

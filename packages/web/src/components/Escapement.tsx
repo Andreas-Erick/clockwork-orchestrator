@@ -25,6 +25,7 @@ interface Props {
   readonly onOpenEngines: () => void;
   readonly onOpenHistory: () => void;
   readonly onOpenApprovals: () => void;
+  readonly onOpenReview: () => void;
   readonly onOpenLab: () => void;
   readonly onOpenIntel: () => void;
   readonly onOpenBench: () => void;
@@ -55,6 +56,7 @@ export function Escapement({
   onOpenEngines,
   onOpenHistory,
   onOpenApprovals,
+  onOpenReview,
   onOpenLab,
   onOpenIntel,
   onOpenBench,
@@ -177,6 +179,13 @@ export function Escapement({
         <button type="button" className="btn btn--quiet" onClick={onOpenApprovals} style={{ color: "var(--warn)" }} title="A task is waiting for your OK" aria-label={`${status.pendingGates} task approval${status.pendingGates === 1 ? "" : "s"} waiting. Open`}>
           ⚑ <span className="num">{status.pendingGates}</span>
           <span className="escapement__hide-narrow">to approve</span>
+        </button>
+      ) : null}
+
+      {status?.toReview ? (
+        <button type="button" className="btn btn--quiet" onClick={onOpenReview} title="Your scheduled tasks prepared email changes. Nothing changes until you decide" aria-label={`${status.toReview} email change${status.toReview === 1 ? "" : "s"} to review. Open`}>
+          ✉ <span className="num">{status.toReview}</span>
+          <span className="escapement__hide-narrow">to review</span>
         </button>
       ) : null}
 

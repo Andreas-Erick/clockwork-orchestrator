@@ -40,7 +40,11 @@ service. It runs while the desktop window or the server is open.
 
 ## Consequences
 
-- No runs while the app is closed. The sheet says so.
+- No runs while the app isn't running. The sheet says so.
+- Changed by [ADR-0030](0030-scheduled-email-is-reviewed-once.md)
+  (2026-12-22): the desktop app stays in the tray when its window is
+  closed, and label changes and drafts are set aside for one review
+  instead of stopping the run.
 - An unattended run can read mail and files and use the model without
   anyone watching. That is the same as an approved plan's read-only
   steps. Sensitive folders still ask before every read.

@@ -23,6 +23,7 @@ function rowToSchedule(r: Row): Schedule {
     lastRunAt: r["last_run_at"] ?? null,
     lastTaskId: r["last_task_id"] ?? null,
     lastSkip: r["last_skip"] ?? null,
+    unopened: Number(r["unopened"] ?? 0),
     createdAt: r["created_at"],
   });
 }
@@ -33,14 +34,19 @@ export interface ScheduleStore {
   create(body: CreateScheduleBody): Schedule;
   update(id: ScheduleId, patch: UpdateScheduleBody): Schedule | undefined;
   delete(id: ScheduleId): boolean;
-  /** Records that an occurrence was handled: it started `taskId`, or was skipped for `skip`. */
-  markRun(id: ScheduleId, occurrence: string, outcome: { readonly taskId: TaskId } | { readonly skip: string }): void;
+  /** Records that an occurrence was handled: it started `taskId` (`byHand`: the user pressed Run now), or was skipped for `skip`. */
+  markRun(id: ScheduleId, occurrence: string, outcome: { readonly taskId: TaskId; readonly byHand?: boolean } | { readonly skip: string }): void;
 }
 
+/** How many of a schedule's newest finished runs come after the last one the user opened. */
+const UNOPENED = `(SELECT COUNT(*) FROM schedule_runs r JOIN tasks t ON t.id = r.task_id
+  WHERE r.schedule_id = schedules.id AND t.state IN ('done', 'failed') AND t.opened_at IS NULL
+    AND r.id > COALESCE((SELECT MAX(r2.id) FROM schedule_runs r2 JOIN tasks t2 ON t2.id = r2.task_id WHERE r2.schedule_id = schedules.id AND t2.opened_at IS NOT NULL), 0)) AS unopened`;
+
 export function openScheduleStore(db: DatabaseSync, now: () => Date = () => new Date()): ScheduleStore {
-  const one = (id: string) => db.prepare("SELECT * FROM schedules WHERE id = ?").get(id) as Row | undefined;
+  const one = (id: string) => db.prepare(`SELECT *, ${UNOPENED} FROM schedules WHERE id = ?`).get(id) as Row | undefined;
   return {
-    list: () => (db.prepare("SELECT * FROM schedules ORDER BY created_at").all() as Row[]).map(rowToSchedule),
+    list: () => (db.prepare(`SELECT *, ${UNOPENED} FROM schedules ORDER BY created_at`).all() as Row[]).map(rowToSchedule),
     get: (id) => {
       const r = one(id);
       return r ? rowToSchedule(r) : undefined;
@@ -69,6 +75,14 @@ export function openScheduleStore(db: DatabaseSync, now: () => Date = () => new 
     },
     delete: (id) => Number(db.prepare("DELETE FROM schedules WHERE id = ?").run(id).changes) > 0,
     markRun(id, occurrence, outcome) {
+      db.prepare("INSERT INTO schedule_runs (schedule_id, occurrence, handled_at, task_id, skip, by_hand) VALUES (?, ?, ?, ?, ?, ?)").run(
+        id,
+        occurrence,
+        now().toISOString(),
+        "taskId" in outcome ? outcome.taskId : null,
+        "skip" in outcome ? outcome.skip : null,
+        "taskId" in outcome && outcome.byHand ? 1 : 0,
+      );
       if ("taskId" in outcome) db.prepare("UPDATE schedules SET last_run_at = ?, last_task_id = ?, last_skip = NULL WHERE id = ?").run(occurrence, outcome.taskId, id);
       else db.prepare("UPDATE schedules SET last_run_at = ?, last_skip = ? WHERE id = ?").run(occurrence, outcome.skip, id);
     },

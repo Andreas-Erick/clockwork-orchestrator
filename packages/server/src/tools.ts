@@ -5,7 +5,7 @@ import { Worker } from "node:worker_threads";
 import { z } from "zod";
 import { AppError, type ToolPreview, type ToolSpec } from "@co/core";
 import { lineDiff } from "./diff.ts";
-import type { GmailMailboxes } from "./gmail.ts";
+import type { GmailMailboxes, GmailSummary } from "./gmail.ts";
 import { GMAIL_TOOL_NAMES, gmailDraft, gmailLabel, gmailRead, gmailSearch } from "./gmail-tools.ts";
 import type { TriageService } from "./triage.ts";
 import type { WebClient } from "./web-search.ts";
@@ -139,6 +139,8 @@ export interface ToolContext {
   readonly gmail?: GmailMailboxes | undefined;
   /** The user's earlier label decisions (ADR-0028). Absent in sensitive folders. */
   readonly triage?: TriageService | undefined;
+  /** Called with every email a scheduled run is shown, so its review can list the ones it left alone. */
+  readonly sawEmails?: ((account: string, emails: readonly GmailSummary[]) => void) | undefined;
   /** OCR readings already made for a PDF (by SHA-256), so scanned pages read once show up here too. */
   readonly ocrCache?: (sha256: string) => ReadonlyMap<number, string>;
   /** Present only when the task was started with web research (ADR-0014). */

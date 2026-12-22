@@ -104,6 +104,13 @@ for tasks you start with it (each call approved).
   drafts. Nothing is ever sent or deleted. Drafts you rewrite become
   examples for the next one, and label changes you correct or confirm
   are shown as "you usually chose…"; you can see and delete both.
+- **Scheduled tasks**: a task can start on its own, for example
+  sorting your inbox at 08:00, also with the window closed. Label
+  changes and drafts are kept for one review page, and nothing reaches
+  your mailbox before you say yes.
+- **Quick to reach**: `Ctrl+Shift+Space` opens the desktop app ready
+  to type, files can be dropped or pasted, and search looks inside
+  your old chats.
 - **Observability**: optional OpenTelemetry GenAI spans to a local
   collector (no message content by default, never for sensitive
   workspaces), and a "where the time went" breakdown on each reply.
@@ -157,6 +164,9 @@ npm run build
 npm run icons
 npm run shortcut
 ```
+
+Windows shows the app's notices only when it was started from one of
+these shortcuts.
 
 </details>
 
@@ -281,6 +291,8 @@ Each is written up as an ADR with the alternatives that lost.
   Sorting email from the user's own decisions, as a second opinion.
 - [0029](docs/adr/0029-thinking-about-documents.md)
   Thinking before answering questions about a document, as measured.
+- [0030](docs/adr/0030-scheduled-email-is-reviewed-once.md)
+  Scheduled email work is finished first and reviewed once.
 
 ## Goals and non-goals
 

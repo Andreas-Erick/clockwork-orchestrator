@@ -8,8 +8,10 @@ import type {
   ConversationId,
   Download,
   EngineStatus,
+  MessageId,
   ProviderId,
   ProviderStatus,
+  ReviewRun,
   TaskSummary,
   Workspace,
 } from "@co/core";
@@ -20,7 +22,8 @@ import { formatBytes, formatSeconds, modKey } from "../lib/format.ts";
 import { buildTaskRoles } from "../lib/gear-train.ts";
 import { pullTarget, quickStartModel, recommendModel, setupStage, stoppedDownload, type CatalogRec } from "../lib/onboarding.ts";
 import { folderSearch } from "../lib/readiness.ts";
-import { TASK_STATE_LABEL, newlyWaiting, waitingTasks } from "../lib/task-list.ts";
+import { startsNewChat } from "../lib/summon.ts";
+import { taskLine, waitingTasks } from "../lib/task-list.ts";
 import { certificateView, modelKey } from "../lib/bench-view.ts";
 import { LayoutMode, THEME_LABELS, ThemeId, usePrefs, type AtelierFrameMode } from "../state/prefs.ts";
 import { useTaskView } from "../state/useTaskView.ts";
@@ -34,6 +37,8 @@ import { Home } from "./Home.tsx";
 import { IntelRadarSheet } from "./IntelRadarSheet.tsx";
 import { IntelligenceLabSheet } from "./IntelligenceLabSheet.tsx";
 import { ScheduleSheet } from "./ScheduleSheet.tsx";
+import { OutcomesSheet } from "./OutcomesSheet.tsx";
+import { ReviewSheet } from "./ReviewSheet.tsx";
 import { ResearchSheet } from "./ResearchSheet.tsx";
 import { EditorSheet } from "./EditorSheet.tsx";
 import { RegulatorBenchSheet } from "./RegulatorBenchSheet.tsx";
@@ -56,6 +61,8 @@ type Overlay =
   | { kind: "engines" }
   | { kind: "workspaces"; section?: "task-models" }
   | { kind: "tasks" }
+  | { kind: "review" }
+  | { kind: "outcomes" }
   | { kind: "lab" }
   | { kind: "bench" }
   | { kind: "writing" }
@@ -107,6 +114,9 @@ export function Desk() {
   /** Text to put in the composer from outside the Home screen (e.g. "Try it: sort my unread mail"). */
   const [composerSeed, setComposerSeed] = useState<{ text: string; nonce: number; attachment?: ChatAttachment } | null>(null);
   const [runs, setRuns] = useState<TaskSummary[]>([]);
+  const [review, setReview] = useState<ReviewRun[] | null>(null);
+  /** The message a chat search led to. */
+  const [jumpTo, setJumpTo] = useState<{ id: MessageId; nonce: number } | null>(null);
   const [downloads, setDownloads] = useState<Download[]>([]);
   const finishedDownloads = useRef(new Set<string>());
   const [activeRunId, setActiveRunId] = useState<string | null>(readRunFromUrl);
@@ -153,13 +163,19 @@ export function Desk() {
   const loadRuns = useCallback(async (): Promise<readonly TaskSummary[]> => {
     try {
       const { tasks } = await api.tasks();
-      const waiting = newlyWaiting(lastRuns.current, tasks);
       lastRuns.current = tasks;
       setRuns(tasks);
-      if (document.hidden && waiting[0]) desktop?.notify("A task needs your OK", waiting[0].goal.slice(0, 80));
       return tasks;
     } catch {
       return lastRuns.current; // the next poll tries again
+    }
+  }, []);
+
+  const loadReview = useCallback(async () => {
+    try {
+      setReview((await api.review()).runs);
+    } catch {
+      // the next change in the count, or opening the review, tries again
     }
   }, []);
 
@@ -219,7 +235,9 @@ export function Desk() {
   }, [loadRuns]);
   // The live status counts what waits for the user, so a change there means the list is out of date.
   const waitingCount = status?.pendingGates ?? 0;
-  useEffect(() => void loadRuns(), [waitingCount, loadRuns]);
+  const reviewCount = status?.toReview ?? 0;
+  useEffect(() => void loadRuns(), [waitingCount, reviewCount, loadRuns]);
+  useEffect(() => void loadReview(), [reviewCount, loadReview]);
 
   useEffect(() => {
     const url = new URL(window.location.href);
@@ -402,8 +420,9 @@ export function Desk() {
     if (prefs.layout === "atelier") setPrefs({ layout: "desk" });
   }, [prefs.layout, setPrefs]);
   const openConversation = useCallback(
-    (id: ConversationId) => {
+    (id: ConversationId, at?: MessageId) => {
       showChat();
+      setJumpTo(at ? { id: at, nonce: Date.now() } : null);
       setConversationId(id);
     },
     [showChat],
@@ -417,11 +436,34 @@ export function Desk() {
     [loadRuns],
   );
 
+  const openReview = useCallback(() => {
+    void loadReview();
+    setOverlay({ kind: "review" });
+  }, [loadReview]);
+
   const newConversation = useCallback(() => {
     stop();
     showChat();
     setConversationId(null);
   }, [stop, showChat]);
+
+  // From the desktop shell: a clicked notice opens its run, the global shortcut lands in the message box.
+  const summoned = useRef(() => undefined as void);
+  summoned.current = () => {
+    if (document.querySelector("dialog[open]")) return; // never pull the user out of something they are deciding
+    const typed = document.querySelector<HTMLTextAreaElement>("#composer-input")?.value ?? "";
+    if (startsNewChat({ updatedAt: thread.conversation?.updatedAt ?? null, typed, replying: thread.draft !== null, now: Date.now() })) newConversation();
+    else showChat();
+    requestAnimationFrame(() => document.getElementById("composer-input")?.focus());
+  };
+  useEffect(() => desktop?.onSummon(() => summoned.current()), []);
+  useEffect(() => desktop?.onOpenTask(openRun), [openRun]);
+
+  // A finished run on screen counts as seen; schedules whose results are never opened ask whether to go on.
+  const seenRunId = activeRunId && sharedTaskView?.task.id === activeRunId && (sharedTaskView.task.state === "done" || sharedTaskView.task.state === "failed") ? activeRunId : null;
+  useEffect(() => {
+    if (seenRunId) void api.markTaskOpened(seenRunId).catch(() => undefined);
+  }, [seenRunId]);
 
   const deleteConversation = useCallback(
     (c: Conversation) => {
@@ -681,6 +723,8 @@ export function Desk() {
       { id: "editor", group: "Actions", title: "Edit text with suggestions…", keywords: "edit proofread grammar rewrite improve suggestions track changes essay paper email", run: () => setOverlay({ kind: "editor" }) },
       { id: "research", group: "Actions", title: "Research report…", keywords: "research report sources citations papers literature review web search ieee", run: () => setOverlay({ kind: "research", question: "" }) },
       { id: "tasks", group: "Actions", title: "Your tasks…", keywords: "runs delegate list approve history", run: openTasks },
+      { id: "review", group: "Actions", title: "Review email changes…", keywords: "drafts labels approve morning inbox set aside", ...(reviewCount ? { meta: `${reviewCount} waiting` } : {}), run: openReview },
+      { id: "outcomes", group: "Actions", title: "What came of it: the last four weeks…", keywords: "results outcomes history statistics drafts kept finished failed", run: () => setOverlay({ kind: "outcomes" }) },
       { id: "schedules", group: "Actions", title: "Scheduled tasks…", keywords: "schedule repeat daily morning every weekday recurring automatic timer", run: () => setOverlay({ kind: "schedules", goal: "" }) },
       { id: "workspaces", group: "Actions", title: "Project folders…", keywords: "folders workspaces delegate rag instincts rules mcp tools", run: () => setOverlay({ kind: "workspaces" }) },
       { id: "connect-gmail", group: "Actions", title: gmailConnected ? "Gmail accounts…" : "Connect Gmail…", keywords: "gmail email inbox mail google connect account", run: () => setOverlay({ kind: "connections", focus: "gmail" }) },
@@ -710,7 +754,7 @@ export function Desk() {
       });
     }
     for (const r of runs.slice(0, 20)) {
-      list.push({ id: `run-${r.id}`, group: "Tasks", title: `Open task: ${r.goal}`, meta: TASK_STATE_LABEL[r.state], run: () => setActiveRunId(r.id) });
+      list.push({ id: `run-${r.id}`, group: "Tasks", title: `Open task: ${r.goal}`, meta: taskLine(r), run: () => setActiveRunId(r.id) });
     }
     for (const theme of ThemeId.options) {
       list.push({ id: `theme-${theme}`, group: "Theme", title: `Theme: ${THEME_LABELS[theme]}`, meta: prefs.theme === theme ? "current" : "", run: () => setPrefs({ theme }) });
@@ -719,7 +763,7 @@ export function Desk() {
       list.push({ id: `conv-${c.id}`, group: "Chats", title: c.title, run: () => openConversation(c.id) });
     }
     return list;
-  }, [openCatalog, engines, startEngine, available, certificates, status?.resident, selection, mainModel, fastModel, mode, runs, prefs.effort, prefs.layout, prefs.theme, conversations, hidden, newConversation, selectModel, setPrefs, gmailConnected, tryInbox, openTasks, openConversation]);
+  }, [openCatalog, engines, startEngine, available, certificates, status?.resident, selection, mainModel, fastModel, mode, runs, prefs.effort, prefs.layout, prefs.theme, conversations, hidden, newConversation, selectModel, setPrefs, gmailConnected, tryInbox, openTasks, openConversation, openReview, reviewCount]);
 
   const onToggleAtelierAutoFollow = useCallback((atelierAutoFollow: boolean) => setPrefs({ atelierAutoFollow }), [setPrefs]);
   const onAtelierFrameModeChange = useCallback((atelierFrameMode: AtelierFrameMode) => setPrefs({ atelierFrameMode }), [setPrefs]);
@@ -764,6 +808,7 @@ export function Desk() {
         onOpenTasks={openTasks}
         liveTaskCount={runs.filter((r) => !isTerminalTask(r.state)).length}
         downloads={downloads}
+        onOpenReview={openReview}
         onOpenApprovals={() => {
           void loadRuns().then((list) => {
             const waiting = waitingTasks(list)[0];
@@ -781,6 +826,7 @@ export function Desk() {
           <Thread
             stepModel={prefs.workerModel?.model ?? null}
             thread={thread}
+            jumpTo={jumpTo}
             status={status}
             selectionLabel={selection ? `${selection.model}` : null}
             blockedReason={blockedReason}
@@ -829,6 +875,8 @@ export function Desk() {
                 enginesLoading={engines === null}
                 conversationsLoading={visibleConversations === null}
                 runs={runs}
+                review={review ?? []}
+                onOpenReview={openReview}
                 blockedReason={blockedReason}
                 stage={stage}
                 engines={engines}
@@ -881,6 +929,7 @@ export function Desk() {
             onSwitchTask={(nextId) => (setActiveRunId(nextId), void loadRuns())}
             onToast={(message) => setToast({ id: Date.now(), message })}
             onRepeat={(goal) => setOverlay({ kind: "schedules", goal })}
+            onReview={openReview}
           />
         ) : null}
         {prefs.layout !== "desk" ? (
@@ -933,6 +982,7 @@ export function Desk() {
         conversations={visibleConversations}
         loadError={historyError}
         currentId={conversationId}
+        hiddenIds={hidden}
         onClose={close}
         onOpen={openConversation}
         onNew={newConversation}
@@ -991,8 +1041,13 @@ export function Desk() {
           requestAnimationFrame(() => document.getElementById("composer-input")?.focus());
         }}
         onOpenSchedules={() => setOverlay({ kind: "schedules", goal: "" })}
+        onOpenOutcomes={() => setOverlay({ kind: "outcomes" })}
         onClose={close}
       />
+
+      <ReviewSheet open={overlay.kind === "review"} runs={review} onChanged={() => (void loadReview(), void loadRuns())} onOpenRun={openRun} onClose={close} />
+
+      <OutcomesSheet open={overlay.kind === "outcomes"} onClose={close} />
 
       <EditorSheet open={overlay.kind === "editor"} initialText={overlay.kind === "editor" ? overlay.text : undefined} onGetModel={getModel} selection={selection ? { provider: selection.provider, model: selection.model } : null} onClose={close} />
 

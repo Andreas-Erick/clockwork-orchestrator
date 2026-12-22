@@ -18,7 +18,8 @@ export interface ScheduleService {
 /**
  * Starts scheduled tasks (ADR-0016) while the server runs. A schedule makes an ordinary delegated task. With
  * "start without asking" the plan runs as soon as it's drafted, but every change, send and web call still waits at
- * the Approval Gate, and a plan with a check command waits for the user as usual.
+ * the Approval Gate, and a plan with a check command waits for the user as usual. Label changes and email drafts
+ * don't stop the run: they are set aside for one review afterwards (ADR-0030).
  */
 export function createScheduleService(deps: {
   schedules: ScheduleStore;
@@ -42,6 +43,7 @@ export function createScheduleService(deps: {
       roles: s.roles ?? undefined,
       webResearch: s.webResearch,
       startWhenPlanned: s.startWithoutAsking,
+      reviewLater: true,
     });
   }
 
@@ -88,7 +90,7 @@ export function createScheduleService(deps: {
       if (!s) throw new AppError("not_found", "That schedule doesn't exist.");
       if (previousStillGoing(s)) throw new AppError("conflict", "The previous run of this schedule hasn't finished yet.");
       const task = start(s);
-      deps.schedules.markRun(s.id, now().toISOString(), { taskId: task.id });
+      deps.schedules.markRun(s.id, now().toISOString(), { taskId: task.id, byHand: true });
       return task;
     },
     dispose() {

@@ -1,8 +1,9 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { describeSchedule, nextOccurrence, type ModelRoles, type ProviderId, type Schedule } from "@co/core";
+import { UNOPENED_BEFORE_ASKING, describeSchedule, nextOccurrence, type ModelRoles, type ProviderId, type Schedule } from "@co/core";
 import { ApiError, api } from "../api/client.ts";
 import { useArmed, useModalDialog } from "../lib/hooks.ts";
 import { DAY_PRESETS, WEEK, nextRunLabel } from "../lib/schedule-view.ts";
+import { BackgroundSettings } from "./BackgroundSettings.tsx";
 import { FolderPicker, type FolderControls } from "./FolderPicker.tsx";
 import { NeedsModel } from "./NeedsModel.tsx";
 import { TwoStepLabel } from "./TwoStepLabel.tsx";
@@ -90,8 +91,8 @@ export function ScheduleSheet(props: Props) {
             <div>
               <h2 id="schedules-title">Scheduled tasks</h2>
               <p style={{ ...hint, marginBlockStart: "var(--s-1)" }}>
-                A task that starts on its own, for example sorting your inbox every weekday morning. It runs while Clockwork is open. A run missed
-                while it was closed starts when you open it, if that was within 12 hours.
+                A task that starts on its own, for example sorting your inbox every weekday morning. It runs while Clockwork is running, also
+                with the window closed. A run missed while the PC was off starts when Clockwork does, if that was within 12 hours.
               </p>
             </div>
             <button type="button" className="btn btn--quiet" onClick={onClose}>
@@ -131,7 +132,8 @@ export function ScheduleSheet(props: Props) {
             </label>
             <label className="toggle">
               <input type="checkbox" checked={startWithoutAsking} onChange={(e) => setStartWithoutAsking(e.target.checked)} />
-              Start the plan without asking me. Changes, drafts and web calls still wait for my OK.
+              Start the plan without asking me. Nothing changes without my OK: label changes and drafts are
+              kept for me to review afterwards, and other changes and web calls wait for me.
             </label>
             {props.planner ? <p style={hint}>Runs with {props.planner.model}. If it needs your OK, you'll see a flag at the top of the window.</p> : <NeedsModel onGetModel={props.onGetModel} />}
             <div style={{ display: "flex", gap: "var(--s-3)", flexWrap: "wrap", alignItems: "center" }}>
@@ -141,6 +143,10 @@ export function ScheduleSheet(props: Props) {
               {blocker ? <span style={hint}>{blocker}</span> : null}
             </div>
           </form>
+
+          <div className="panel__body">
+            <BackgroundSettings />
+          </div>
 
           <div className="panel__body" style={{ display: "grid", gap: "var(--s-2)" }}>
             <h3 style={{ margin: 0, fontSize: "var(--fs-small)" }}>Your schedules</h3>
@@ -223,6 +229,7 @@ function ScheduleRow({
       </div>
       <div style={hint}>{nextRunLabel(s.enabled, next, new Date())}</div>
       {s.lastSkip ? <div style={{ ...hint, color: "var(--warn)" }}>Last time it didn't start: {s.lastSkip}</div> : null}
+      {s.enabled && (s.unopened ?? 0) >= UNOPENED_BEFORE_ASKING ? <div style={hint}>You haven't opened its last {s.unopened} results. Do you still want it? You can pause it below.</div> : null}
       <div style={{ display: "flex", gap: "var(--s-2)", flexWrap: "wrap" }}>
         <button type="button" className="btn" disabled={busy} onClick={() => void act(async () => onOpenRun((await api.runScheduleNow(s.id)).task.id), "Couldn't start it.")}>
           Run now

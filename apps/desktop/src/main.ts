@@ -17,11 +17,17 @@ import {
   type IpcMainInvokeEvent,
   type UtilityProcess,
 } from "electron";
-import { CHANNELS, NotifyPayload, ThemePayload } from "./ipc.ts";
+import { BackgroundStatus, NoticeMessage, type TaskId } from "@co/core";
+import { HOTKEYS, loadSettings, onWindowClose, runningInWords, saveSettings, trayTooltip, type DesktopSettings } from "./background.ts";
+import { BackgroundPatch, CHANNELS, NotifyPayload, ThemePayload, type BackgroundSettings } from "./ipc.ts";
 import { errorFields, openLogFile } from "./log-file.ts";
 import { createDeskWindow } from "./window.ts";
 
-const QUICK_OPEN_HOTKEY = "Control+Shift+Space";
+/** Start-at-sign-in passes this, so the window doesn't open on every sign-in. */
+const HIDDEN_FLAG = "--hidden";
+/** How often the tray tooltip is refreshed, and how long the server gets to say whether work is going on. */
+const STATUS_EVERY_MS = 60_000;
+const STATUS_TIMEOUT_MS = 2_000;
 const SERVER_START_TIMEOUT_MS = 15_000;
 
 // Packaged: resources sit next to the app; dev: resolve from the repo.
@@ -35,12 +41,20 @@ let tray: Tray | null = null;
 let serverUrl = "";
 /** Set while the app quits, so killing the server on purpose isn't reported as a crash. */
 let quitting = false;
+/** Windows is signing out or shutting down: never hold that up with a question. */
+let sessionEnding = false;
+/** A close or quit question is on screen. */
+let asking = false;
+let sessionToken = "";
+let hotkeyWorks = false;
 
 // Must match the shortcut created by scripts/create-shortcut.cjs so Windows groups the window under our icon.
 export const APP_USER_MODEL_ID = "Clockwork.Orchestrator";
 app.setAppUserModelId(APP_USER_MODEL_ID);
 
-if (!app.requestSingleInstanceLock()) app.quit();
+// Starting Clockwork while it already runs (also hidden in the tray) brings that window up instead: see "second-instance".
+const onlyCopy = app.requestSingleInstanceLock();
+if (!onlyCopy) app.quit();
 
 // %APPDATA%/Clockwork Orchestrator/logs/clockwork.log (+ clockwork.1.log). In dev, lines are mirrored to the terminal.
 const LOG_MAX_BYTES = 5 * 1024 * 1024;
@@ -55,6 +69,9 @@ process.on("uncaughtExceptionMonitor", (err) => log.line("FATAL", "main_uncaught
 process.on("unhandledRejection", (reason) => log.line("ERROR", "main_unhandled_rejection", { err: errorFields(reason) }));
 app.on("render-process-gone", (_e, _wc, d) => log.line("ERROR", "render_process_gone", { reason: d.reason, exitCode: d.exitCode }));
 app.on("child-process-gone", (_e, d) => log.line("ERROR", "child_process_gone", { type: d.type, reason: d.reason, exitCode: d.exitCode, ...(d.name ? { name: d.name } : {}) }));
+
+const settingsFile = path.join(app.getPath("userData"), "desktop-settings.json");
+let settings: DesktopSettings = loadSettings(settingsFile);
 
 function startServer(token: string): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -79,7 +96,10 @@ function startServer(token: string): Promise<string> {
       if (msg && typeof msg === "object" && (msg as { type?: unknown }).type === "ready" && typeof (msg as { url?: unknown }).url === "string") {
         clearTimeout(timer);
         resolve((msg as { url: string }).url);
+        return;
       }
+      const notice = NoticeMessage.safeParse(msg);
+      if (notice.success) showNotice(notice.data.title, notice.data.body, () => openTask(notice.data.taskId));
     });
     child.on("exit", (code) => {
       clearTimeout(timer);
@@ -106,6 +126,137 @@ function showWindow(): void {
   mainWindow.focus();
 }
 
+/** Shown only while the window isn't in front: otherwise the page itself says it. */
+function showNotice(title: string, body: string, onClick: () => void): void {
+  if (mainWindow?.isFocused() || !Notification.isSupported()) return;
+  const n = new Notification({ title, body, silent: false });
+  n.on("click", onClick);
+  n.show();
+}
+
+function openTask(taskId: TaskId): void {
+  showWindow();
+  mainWindow?.webContents.send(CHANNELS.openTask, taskId);
+}
+
+/** The global shortcut: brings the window up ready to type, or puts it away when it is already in front. */
+function summon(): void {
+  if (mainWindow?.isVisible() && mainWindow.isFocused()) return mainWindow.minimize();
+  showWindow();
+  mainWindow?.webContents.send(CHANNELS.summon);
+}
+
+async function backgroundStatus(): Promise<BackgroundStatus | null> {
+  try {
+    const res = await fetch(`${serverUrl}/api/background`, { headers: { cookie: `co_session=${sessionToken}` }, signal: AbortSignal.timeout(STATUS_TIMEOUT_MS) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return BackgroundStatus.parse(await res.json());
+  } catch (err) {
+    log.line("WARN", "background_status_failed", { err: errorFields(err) });
+    return null;
+  }
+}
+
+function quitNow(): void {
+  quitting = true;
+  app.quit();
+}
+
+async function confirmQuit(goals: readonly string[]): Promise<void> {
+  if (goals.length > 0) {
+    const question = {
+      type: "question" as const,
+      buttons: ["Quit anyway", "Keep it running"],
+      defaultId: 1,
+      cancelId: 1,
+      title: "Clockwork Orchestrator",
+      message: runningInWords(goals),
+      detail: "Quitting stops it. Email changes it has prepared are kept for your review.",
+    };
+    const { response } = await (mainWindow?.isVisible() ? dialog.showMessageBox(mainWindow, question) : dialog.showMessageBox(question));
+    if (response !== 0) return;
+  }
+  quitNow();
+}
+
+/** Runs one close or quit question at a time; a second click while it is open does nothing. */
+async function ask(question: () => Promise<void>): Promise<void> {
+  if (asking) return;
+  asking = true;
+  try {
+    await question();
+  } finally {
+    asking = false;
+  }
+}
+
+const requestQuit = () => ask(async () => confirmQuit((await backgroundStatus())?.activeGoals ?? []));
+
+const requestClose = (win: BrowserWindow) =>
+  ask(async () => {
+    const status = await backgroundStatus();
+    const action = onWindowClose(status, settings);
+    if (action === "quit") return quitNow();
+    if (action === "confirm_quit") return confirmQuit(status?.activeGoals ?? []);
+    if (action === "explain") {
+      const { response } = await dialog.showMessageBox(win, {
+        type: "info",
+        buttons: ["Keep it running", "Quit"],
+        defaultId: 0,
+        cancelId: 0,
+        title: "Clockwork Orchestrator",
+        message: "Keep Clockwork running with the window closed?",
+        detail:
+          "Your scheduled tasks only start while it runs. It stays next to the clock on the taskbar: click the icon to open the window, right-click it to quit.\n\nYou can change this later in Tasks, under Repeat on a schedule.",
+      });
+      updateSettings({ explained: true, keepRunning: response === 0 });
+      if (response !== 0) return confirmQuit(status?.activeGoals ?? []);
+    }
+    win.hide();
+  });
+
+function updateSettings(patch: Partial<DesktopSettings>): void {
+  settings = { ...settings, ...patch };
+  try {
+    saveSettings(settingsFile, settings);
+  } catch (err) {
+    log.line("WARN", "settings_not_saved", { err: errorFields(err) });
+  }
+}
+
+function registerHotkey(): void {
+  globalShortcut.unregisterAll();
+  hotkeyWorks = globalShortcut.register(settings.hotkey, summon);
+  if (!hotkeyWorks) log.line("WARN", "hotkey_unavailable", { hotkey: settings.hotkey });
+}
+
+// Electron quotes the path and each argument itself. In development the app is a folder passed to electron.exe.
+const loginItem = { path: process.execPath, args: app.isPackaged ? [HIDDEN_FLAG] : [app.getAppPath(), HIDDEN_FLAG] };
+
+function backgroundSettings(): BackgroundSettings {
+  const login = app.getLoginItemSettings(loginItem);
+  return {
+    keepRunning: settings.keepRunning,
+    // The second one is false when the user switched it off in Task Manager.
+    startAtSignIn: login.openAtLogin && login.executableWillLaunchAtLogin,
+    hotkey: settings.hotkey,
+    hotkeyWorks,
+    hotkeys: HOTKEYS,
+  };
+}
+
+function changeBackground(patch: BackgroundPatch): BackgroundSettings {
+  // A choice made here is as good as answering the question on the first close.
+  if (patch.keepRunning !== undefined) updateSettings({ keepRunning: patch.keepRunning, explained: true });
+  if (patch.startAtSignIn !== undefined) app.setLoginItemSettings({ ...loginItem, openAtLogin: patch.startAtSignIn });
+  if (patch.hotkey !== undefined) {
+    updateSettings({ hotkey: patch.hotkey });
+    registerHotkey();
+  }
+  updateTrayMenu();
+  return backgroundSettings();
+}
+
 function wireIpc(setTheme: (t: "graphite" | "paper" | "walnut") => void): void {
   ipcMain.on(CHANNELS.setTheme, (event, raw: unknown) => {
     const parsed = ThemePayload.safeParse(raw);
@@ -113,10 +264,12 @@ function wireIpc(setTheme: (t: "graphite" | "paper" | "walnut") => void): void {
   });
   ipcMain.on(CHANNELS.notify, (event, raw: unknown) => {
     const parsed = NotifyPayload.safeParse(raw);
-    if (!fromOurUi(event) || !parsed.success || mainWindow?.isFocused() || !Notification.isSupported()) return;
-    const n = new Notification({ title: parsed.data.title, body: parsed.data.body, silent: false });
-    n.on("click", showWindow);
-    n.show();
+    if (fromOurUi(event) && parsed.success) showNotice(parsed.data.title, parsed.data.body, showWindow);
+  });
+  ipcMain.handle(CHANNELS.getBackground, (event) => (fromOurUi(event) ? backgroundSettings() : null));
+  ipcMain.handle(CHANNELS.setBackground, (event, raw: unknown) => {
+    const parsed = BackgroundPatch.safeParse(raw);
+    return fromOurUi(event) && parsed.success ? changeBackground(parsed.data) : null;
   });
   ipcMain.handle(CHANNELS.pickFolder, async (event) => {
     if (!fromOurUi(event) || !mainWindow) return null;
@@ -178,25 +331,41 @@ app.on("web-contents-created", (_event, contents) => {
   contents.on("will-attach-webview", (event) => event.preventDefault());
 });
 
+function updateTrayMenu(): void {
+  const now = backgroundSettings();
+  tray?.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: `Open\t${now.hotkeyWorks ? now.hotkey.replace("Control", "Ctrl") : ""}`, click: showWindow },
+      { type: "separator" },
+      { label: "Keep running when the window is closed", type: "checkbox", checked: now.keepRunning, click: () => changeBackground({ keepRunning: !now.keepRunning }) },
+      { label: "Start when I sign in to Windows", type: "checkbox", checked: now.startAtSignIn, click: () => changeBackground({ startAtSignIn: !now.startAtSignIn }) },
+      { type: "separator" },
+      { label: "Quit", click: () => void requestQuit() },
+    ]),
+  );
+}
+
+async function updateTooltip(): Promise<void> {
+  tray?.setToolTip(trayTooltip(await backgroundStatus(), new Date()));
+}
+
 function createTray(): void {
   const icon = nativeImage.createFromPath(path.join(brandDir, "tray-16.png"));
   icon.addRepresentation({ scaleFactor: 2, buffer: nativeImage.createFromPath(path.join(brandDir, "tray-32.png")).toPNG() });
   tray = new Tray(icon);
   tray.setToolTip("Clockwork Orchestrator");
-  tray.setContextMenu(
-    Menu.buildFromTemplate([
-      { label: "Open", click: showWindow },
-      { type: "separator" },
-      { label: "Quit", click: () => app.quit() },
-    ]),
-  );
+  updateTrayMenu();
   tray.on("click", showWindow);
+  void updateTooltip();
+  setInterval(() => void updateTooltip(), STATUS_EVERY_MS);
 }
 
 app.on("second-instance", showWindow);
 
 app.whenReady().then(async () => {
+  if (!onlyCopy) return; // quitting: "ready" can still arrive first
   const token = randomBytes(24).toString("base64url");
+  sessionToken = token;
   try {
     serverUrl = await startServer(token);
   } catch (err) {
@@ -208,21 +377,34 @@ app.whenReady().then(async () => {
   // The UI authenticates with an HttpOnly cookie, so the token never reaches page scripts.
   await session.defaultSession.cookies.set({ url: serverUrl, name: "co_session", value: token, httpOnly: true, sameSite: "strict" });
 
-  const desk = createDeskWindow(path.join(__dirname, "preload.cjs"), path.join(brandDir, "app.ico"));
+  const desk = createDeskWindow(path.join(__dirname, "preload.cjs"), path.join(brandDir, "app.ico"), process.argv.includes(HIDDEN_FLAG));
   mainWindow = desk.win;
   mainWindow.on("closed", () => (mainWindow = null));
+  mainWindow.on("query-session-end", () => (sessionEnding = true));
+  mainWindow.on("session-end", () => (sessionEnding = true));
+  mainWindow.on("close", (event) => {
+    if (quitting || sessionEnding) return;
+    event.preventDefault();
+    void requestClose(desk.win);
+  });
   // Renderer errors (ErrorBoundary, unhandled rejections) otherwise only ever reach DevTools.
   mainWindow.webContents.on("console-message", (details) => {
     if (details.level === "error") log.line("ERROR", "renderer_console_error", { message: details.message.slice(0, 4_000), source: details.sourceId, line: details.lineNumber });
   });
   lockDownNavigation(mainWindow);
   wireIpc(desk.setTheme);
+  registerHotkey();
   createTray();
-  if (!globalShortcut.register(QUICK_OPEN_HOTKEY, showWindow)) log.line("WARN", "hotkey_unavailable", { hotkey: QUICK_OPEN_HOTKEY });
   await mainWindow.loadURL(`${serverUrl}/`);
 });
 
 app.on("window-all-closed", () => app.quit());
+app.on("before-quit", (event) => {
+  // Without a window there is nothing to ask about: the start failed, or another copy already runs.
+  if (quitting || sessionEnding || !mainWindow) return;
+  event.preventDefault();
+  void requestQuit();
+});
 app.on("will-quit", () => {
   quitting = true;
   globalShortcut.unregisterAll();

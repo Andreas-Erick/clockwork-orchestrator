@@ -4,6 +4,7 @@ import { z } from "zod";
 import {
   AppError,
   MAX_TOOL_ITERATIONS,
+  REVIEW_LATER_TOOLS,
   Plan,
   SUBTASK_TOKEN_BUDGET,
   SubtaskReport,
@@ -14,6 +15,9 @@ import {
   transitionSubtask,
   transitionTask,
   withRoleInstructions,
+  changedSinceRead,
+  emailsOf,
+  labelChangeKey,
   type ChatMessage,
   type ChatRequest,
   type DecideToolCallBody,
@@ -29,6 +33,8 @@ import {
   type TaskView,
   type ToolCall,
   type ToolCallId,
+  type ToolCallRecord,
+  type ToolPreview,
   type ToolSpec,
   type UsageStats,
   type Workspace,
@@ -73,6 +79,8 @@ const WORKER_TOKEN_CAP = 4_096;
 const WORKER_MAX_CTX = 16_384;
 const MAX_ATTEMPTS = 2;
 const KEEP_ALIVE = "15m";
+/** One decision in the review: a few Gmail calls, no model. */
+const REVIEW_DECISION_TIMEOUT_MS = 60_000;
 /** The same tool call with the same arguments this many times in one attempt means the step is going in circles. */
 const STUCK_REPEATS = 3;
 /** Malformed tool calls tolerated per attempt before the step counts as failed. */
@@ -94,16 +102,35 @@ export interface DelegationService {
      * user. A plan with a check command waits for plan approval as usual, since the user never saw that command.
      */
     startWhenPlanned?: boolean | undefined;
+    /** Scheduled runs (ADR-0030): set label changes and drafts aside for one review instead of waiting at each. */
+    reviewLater?: boolean | undefined;
   }): Task;
   replanFromTask(taskId: TaskId): Task;
   revertTask(taskId: TaskId): Promise<{ revertedFiles: string[]; view: TaskView }>;
   editPlan(taskId: TaskId, plan: Plan): TaskView;
   approvePlan(taskId: TaskId, opts?: { searchesWithoutAsking?: boolean | undefined }): void;
-  decide(toolCallId: ToolCallId, decision: DecideToolCallBody): void;
+  /** Answers a waiting call. For one set aside, resolves when the change is made; if it can't be, it stays for review. */
+  decide(toolCallId: ToolCallId, decision: DecideToolCallBody): Promise<void>;
   cancel(taskId: TaskId): void;
   subscribe(taskId: TaskId, listener: (view: TaskView) => void): () => void;
   isActive(workspaceId: Workspace["id"]): boolean;
   dispose(): void;
+}
+
+/** Whether a waiting proposal already covers this one, so tomorrow's run doesn't stack a second copy on it. */
+export function alreadyProposed(waiting: readonly ToolCallRecord[], name: string, args: Readonly<Record<string, unknown>>, preview: ToolPreview): boolean {
+  if (preview.kind !== "email_draft" && preview.kind !== "email_labels") return false;
+  const same = waiting.filter((c) => c.name === name && c.preview.kind === preview.kind && "account" in c.preview && c.preview.account === preview.account);
+  if (preview.kind === "email_labels") {
+    const key = labelChangeKey(preview);
+    const covered = new Set(same.filter((c) => c.preview.kind === "email_labels" && labelChangeKey(c.preview) === key).flatMap(emailsOf));
+    return preview.messages.every((m) => covered.has(m.id));
+  }
+  return same.some((c) =>
+    args["replyTo"] !== undefined
+      ? c.args["replyTo"] === args["replyTo"]
+      : c.args["replyTo"] === undefined && c.preview.kind === "email_draft" && c.preview.subject === preview.subject && c.preview.to.join() === preview.to.join(),
+  );
 }
 
 export function planJsonSchema(): Record<string, unknown> {
@@ -304,6 +331,10 @@ export function createDelegationService(deps: {
   scheduler: EngineScheduler;
   log: Logger;
   onApprovalsChanged: () => void;
+  /** A run stands still until the user answers. */
+  onNeedsUser?: (taskId: TaskId) => void;
+  /** A run reached "done" or "failed" after working for `durationMs`. */
+  onEnded?: (taskId: TaskId, durationMs: number) => void;
   profiles?: ProfileRegistry;
   regulator?: Regulator;
   /** Same-model slots the engine offers for read-only steps (Parallel benches). 1 when absent. */
@@ -326,6 +357,7 @@ export function createDelegationService(deps: {
   /** Sensitive folders are never indexed, and an index made before a folder was marked sensitive isn't used either. */
   const folderIndexed = (ws: Workspace) => deps.rag !== undefined && !ws.sensitive && (ws.indexedChunks ?? 0) > 0;
   const controllers = new Map<TaskId, AbortController>();
+  let disposing = false;
   const approvals = new Map<ToolCallId, (d: DecideToolCallBody) => void>();
   const listeners = new Map<TaskId, Set<(view: TaskView) => void>>();
   const taskMcpTools = new Map<TaskId, Map<string, McpToolInfo>>();
@@ -515,9 +547,14 @@ export function createDelegationService(deps: {
    * "pending_approval" until the next restart, the approvals badge never clears, and the dead run still offers
    * Approve/Deny buttons that can only answer 409.
    */
-  function closeAbandonedGate(toolCallId: ToolCallId): void {
+  function closeAbandonedGate(toolCallId: ToolCallId, ws: Workspace): void {
     const call = tasks.getToolCall(toolCallId);
     if (call?.status !== "pending_approval") return;
+    // The app is closing, not the user refusing: an email change can still be decided in the review next time.
+    if (disposing && REVIEW_LATER_TOOLS.has(call.name) && !ws.sensitive) {
+      tasks.updateToolCall(toolCallId, { status: "set_aside" });
+      return;
+    }
     tasks.updateToolCall(toolCallId, { status: "denied", denyReason: "The run was cancelled before you decided.", decidedAt: new Date().toISOString() });
   }
 
@@ -579,11 +616,12 @@ export function createDelegationService(deps: {
     sub = setSubtaskState(sub, "blocked_on_approval");
     task = setTaskState(task, "awaiting_tool_approval", { stage: `Step ${sub.index + 1} · waiting for your approval` });
     deps.onApprovalsChanged();
+    deps.onNeedsUser?.(task.id);
     let decision: DecideToolCallBody;
     try {
       decision = await waitForDecision(record.id, signal);
     } catch (err) {
-      closeAbandonedGate(record.id);
+      closeAbandonedGate(record.id, ws);
       throw err;
     } finally {
       deps.onApprovalsChanged();
@@ -645,6 +683,139 @@ export function createDelegationService(deps: {
     }
   }
 
+  /** What a tool call may use, for this run and folder. */
+  function toolContext(task: Task, ws: Workspace, signal: AbortSignal): ToolContext {
+    return {
+      rootReal: ws.path,
+      readOnly: ws.readOnly,
+      signal,
+      gmail: deps.gmail?.isConnected() ? deps.gmail.mailboxes() : undefined,
+      triage: ws.sensitive ? undefined : deps.triage,
+      ...(deps.ocr ? { ocrCache: deps.ocr.cached } : {}),
+      sawEmails: task.reviewLater && !ws.sensitive ? (account, emails) => tasks.recordRunEmails(task.id, account, emails) : undefined,
+      web: task.webResearch ? deps.web : undefined,
+      folderSearch: folderIndexed(ws)
+        ? async (question, searchSignal) => {
+            const hit = await deps.rag!.retrieve(ws.id, question, searchSignal);
+            return hit && { cragStatus: hit.cragStatus, passages: hit.citations.map((c, i) => ({ source: c.source, startLine: c.startLine, endLine: c.endLine, content: hit.passages[i]!.content })) };
+          }
+        : undefined,
+    };
+  }
+
+  /** Remembers what the user made of a proposal (ADR-0025, ADR-0028). */
+  async function learnFromDecision(d: {
+    readonly ctx: ToolContext;
+    readonly ws: Workspace;
+    readonly toolName: string;
+    readonly proposedArgs: unknown;
+    readonly proposedPreview: ToolPreview;
+    readonly preview: ToolPreview;
+    readonly editedByUser: boolean;
+    readonly labelsConfirmed: boolean;
+  }): Promise<void> {
+    const { ctx, ws, toolName, proposedArgs, proposedPreview, preview, editedByUser, labelsConfirmed } = d;
+    // Only a change or a ticked confirmation is a decision. Agreeing without reading would teach the model's own mistakes.
+    if (ctx.triage && ctx.gmail && preview.kind === "email_labels" && proposedPreview.kind === "email_labels" && (editedByUser || labelsConfirmed)) {
+      try {
+        const account = preview.account;
+        const kept = new Set(preview.messages.map((m) => m.id));
+        for (const email of await ctx.gmail.pick(account).summaries(proposedPreview.messages.map((m) => m.id), ctx.signal)) {
+          // An email the user took out of the change stays as it was, which is a decision too.
+          ctx.triage.record(account, email, proposedPreview, kept.has(email.id) ? preview : { add: [], remove: [] });
+        }
+      } catch (err) {
+        if (ctx.signal.aborted) throw err;
+        deps.log.warn("triage_record_failed", { err });
+      }
+    }
+
+    // What the user made of an email draft is the lesson; a sensitive folder's text is never kept.
+    if (toolName === "gmail_draft" && preview.kind === "email_draft" && !ws.sensitive) {
+      const proposed = GmailDraftInput.safeParse(proposedArgs);
+      if (proposed.success) {
+        deps.lessons?.record({ kind: preview.inReplyTo === null ? "email_new" : "email_reply", audience: audienceOf(preview.to), topic: preview.subject, draft: proposed.data.body, approved: preview.body });
+      }
+    }
+  }
+
+  /** Keeps a label change or draft for the review (ADR-0030) and tells the model so. Nothing reaches the mailbox. */
+  function setAside(task: Task, sub: Subtask, call: ToolCall, preview: ToolPreview): string {
+    if (alreadyProposed(tasks.listSetAside(), call.name, call.arguments, preview)) {
+      return "This is already waiting for the user's review, so it wasn't saved a second time. Go on with the rest of this step.";
+    }
+    // The mailbox is pinned now: which accounts are connected may differ by the time the user approves.
+    const args = "account" in preview ? { ...call.arguments, account: preview.account } : call.arguments;
+    tasks.insertToolCall({ taskId: task.id, subtaskId: sub.id, name: call.name, args, mutating: true, status: "set_aside", preview });
+    deps.onApprovalsChanged();
+    emit(task.id);
+    return "Saved for the user's review. It isn't in the mailbox yet: the user approves it later. Go on with the rest of this step.";
+  }
+
+  /** The user's answer to a proposal set aside. It stays for review unless the change was really made. */
+  async function decideSetAside(record: ToolCallRecord, decision: DecideToolCallBody): Promise<void> {
+    const task = tasks.getTask(record.taskId);
+    const ws = task && tasks.getWorkspace(task.workspaceId);
+    if (!task || !ws || !isToolName(record.name)) throw new AppError("not_found", "The run this belongs to was removed.");
+    if (decision.decision !== "approve" && decision.saveInstinct) {
+      tasks.addInstinct({ workspaceId: ws.id, rule: decision.saveInstinct, source: decision.decision === "deny" ? "denial" : "gate_edit" });
+    }
+    if (decision.decision === "deny") {
+      tasks.updateToolCall(record.id, { status: "denied", denyReason: decision.reason ?? null, decidedAt: new Date().toISOString() });
+      deps.onApprovalsChanged();
+      emit(task.id);
+      return;
+    }
+    const tool = TOOLS[record.name];
+    const edited = decision.decision === "edit";
+    // Always the mailbox the user was shown, also for a proposal kept from a run that was cut off at its gate.
+    const args = { ...(edited ? decision.args : record.args), ...("account" in record.preview ? { account: record.preview.account } : {}) };
+    const parsed = tool.input.safeParse(args);
+    if (!parsed.success) throw new AppError("validation_failed", `That can't be saved: ${parsed.error.issues.map((i) => `${i.path.join(".") || "text"}: ${i.message}`).join("; ")}`);
+
+    // Taken before the first await, so a second click finds it no longer waiting.
+    tasks.updateToolCall(record.id, { status: "running" });
+    const putBack = (preview: ToolPreview) => {
+      tasks.updateToolCall(record.id, { status: "set_aside", preview });
+      emit(task.id);
+    };
+    const ctx = toolContext(task, ws, AbortSignal.timeout(REVIEW_DECISION_TIMEOUT_MS));
+    try {
+      const preview = await tool.preview(parsed.data as never, ctx);
+      const changed = changedSinceRead(record.preview, preview);
+      if (changed) {
+        // Only the news is added: an edit the user is still working on stays in their form.
+        putBack(record.preview.kind === "email_draft" && preview.kind === "email_draft" ? { ...record.preview, newer: preview.newer } : preview);
+        throw new AppError("conflict", changed);
+      }
+      const output = await tool.run(parsed.data as never, ctx);
+      tasks.updateToolCall(record.id, {
+        status: "done",
+        args,
+        preview,
+        output: truncate(output),
+        decidedAt: new Date().toISOString(),
+        ...(edited ? { editedByUser: true } : {}),
+      });
+      emit(task.id);
+      await learnFromDecision({
+        ctx,
+        ws,
+        toolName: tool.name,
+        proposedArgs: record.args,
+        proposedPreview: record.preview,
+        preview,
+        editedByUser: edited,
+        labelsConfirmed: decision.decision === "approve" && decision.rememberLabels === true,
+      }).catch((err: unknown) => deps.log.warn("review_lesson_failed", { err }));
+    } catch (err) {
+      if (tasks.getToolCall(record.id)?.status === "running") putBack(record.preview);
+      throw err;
+    } finally {
+      deps.onApprovalsChanged();
+    }
+  }
+
   async function executeToolInner(task: Task, sub: Subtask, ws: Workspace, call: ToolCall, signal: AbortSignal): Promise<{ text: string; sub: Subtask; task: Task }> {
     const mcpLookup = taskMcpTools.get(task.id);
     if (sub.tools.includes(call.name) && mcpLookup?.has(call.name)) {
@@ -664,21 +835,7 @@ export function createDelegationService(deps: {
     if (deniedActions.get(sub.id)?.has(signature)) {
       throw new AppError("engine_error", `The model repeated an action you denied (${call.name}). Try a larger model, or rephrase the step.`);
     }
-    const ctx: ToolContext = {
-      rootReal: ws.path,
-      readOnly: ws.readOnly,
-      signal,
-      gmail: deps.gmail?.isConnected() ? deps.gmail.mailboxes() : undefined,
-      triage: ws.sensitive ? undefined : deps.triage,
-      ...(deps.ocr ? { ocrCache: deps.ocr.cached } : {}),
-      web: task.webResearch ? deps.web : undefined,
-      folderSearch: folderIndexed(ws)
-        ? async (question, searchSignal) => {
-            const hit = await deps.rag!.retrieve(ws.id, question, searchSignal);
-            return hit && { cragStatus: hit.cragStatus, passages: hit.citations.map((c, i) => ({ source: c.source, startLine: c.startLine, endLine: c.endLine, content: hit.passages[i]!.content })) };
-          }
-        : undefined,
-    };
+    const ctx = toolContext(task, ws, signal);
     // The planner was only offered the web tools for web-research tasks; a model naming them anyway is refused here.
     if (WEB_TOOL_NAMES.has(tool.name) && !task.webResearch) {
       return { text: "Error: this task wasn't started with web research, so it can't use the web.", sub, task };
@@ -696,6 +853,8 @@ export function createDelegationService(deps: {
     } catch (err) {
       return { text: `Error: ${err instanceof Error ? err.message : String(err)}`, sub, task };
     }
+    // Never in a sensitive folder: there every step keeps waiting for the user.
+    if (task.reviewLater && REVIEW_LATER_TOOLS.has(tool.name) && !ws.sensitive) return { text: setAside(task, sub, call, preview), sub, task };
     let effectiveData = parsed.data;
     let editedByUser = false;
     let labelsConfirmed = false;
@@ -714,11 +873,12 @@ export function createDelegationService(deps: {
       sub = setSubtaskState(sub, "blocked_on_approval");
       task = setTaskState(task, "awaiting_tool_approval", { stage: `Step ${sub.index + 1} · waiting for your approval` });
       deps.onApprovalsChanged();
+      deps.onNeedsUser?.(task.id);
       let decision: DecideToolCallBody;
       try {
         decision = await waitForDecision(record.id, signal);
       } catch (err) {
-        closeAbandonedGate(record.id);
+        closeAbandonedGate(record.id, ws);
         throw err;
       } finally {
         deps.onApprovalsChanged();
@@ -775,28 +935,7 @@ export function createDelegationService(deps: {
       emit(task.id);
     }
 
-    // Only a change or a ticked confirmation is a decision. Agreeing without reading would teach the model's own mistakes.
-    if (ctx.triage && ctx.gmail && preview.kind === "email_labels" && proposedPreview.kind === "email_labels" && (editedByUser || labelsConfirmed)) {
-      try {
-        const account = preview.account;
-        const kept = new Set(preview.messages.map((m) => m.id));
-        for (const email of await ctx.gmail.pick(account).summaries(proposedPreview.messages.map((m) => m.id), signal)) {
-          // An email the user took out of the change stays as it was, which is a decision too.
-          ctx.triage.record(account, email, proposedPreview, kept.has(email.id) ? preview : { add: [], remove: [] });
-        }
-      } catch (err) {
-        if (signal.aborted) throw err;
-        deps.log.warn("triage_record_failed", { err });
-      }
-    }
-
-    // What the user made of an email draft is the lesson; a sensitive folder's text is never kept.
-    if (tool.name === "gmail_draft" && preview.kind === "email_draft" && !ws.sensitive) {
-      const proposed = GmailDraftInput.safeParse(parsed.data);
-      if (proposed.success) {
-        deps.lessons?.record({ kind: preview.inReplyTo === null ? "email_new" : "email_reply", audience: audienceOf(preview.to), topic: preview.subject, draft: proposed.data.body, approved: preview.body });
-      }
-    }
+    await learnFromDecision({ ctx, ws, toolName: tool.name, proposedArgs: parsed.data, proposedPreview, preview, editedByUser, labelsConfirmed });
 
     if (tool.mutating && tool.targetPath) {
       try {
@@ -1206,12 +1345,14 @@ export function createDelegationService(deps: {
         phaseSpans.delete(taskId);
         controllers.delete(taskId);
         deps.onApprovalsChanged();
+        if (finalState === "done" || finalState === "failed") deps.onEnded?.(taskId, Date.now() - started);
+        else if (finalState === "awaiting_plan_approval") deps.onNeedsUser?.(taskId);
       });
   }
 
   return {
     createTask(input) {
-      const task = tasks.createTask({ goal: input.goal, workspaceId: input.workspace.id, provider: input.provider, model: input.model, roles: input.roles, webResearch: input.webResearch ?? false });
+      const task = tasks.createTask({ goal: input.goal, workspaceId: input.workspace.id, provider: input.provider, model: input.model, roles: input.roles, webResearch: input.webResearch ?? false, reviewLater: input.reviewLater ?? false });
       runInBackground(task.id, input.startWhenPlanned ? "plan_and_run" : "plan", async (signal) => {
         await plan(task.id, input.workspace, signal, input.priorContext);
         const planned = tasks.getTask(task.id);
@@ -1242,7 +1383,7 @@ export function createDelegationService(deps: {
       ]
         .filter(Boolean)
         .join("\n\n");
-      return this.createTask({ goal: prev.goal, workspace: ws, provider: prev.provider, model: prev.model, roles: prev.roles ?? undefined, priorContext, webResearch: prev.webResearch });
+      return this.createTask({ goal: prev.goal, workspace: ws, provider: prev.provider, model: prev.model, roles: prev.roles ?? undefined, priorContext, webResearch: prev.webResearch, reviewLater: prev.reviewLater });
     },
 
     async revertTask(taskId) {
@@ -1314,9 +1455,10 @@ export function createDelegationService(deps: {
       runInBackground(taskId, "execute", (signal) => execute(taskId, ws, signal));
     },
 
-    decide(id, decision) {
+    async decide(id, decision) {
       const record = tasks.getToolCall(id);
       if (!record) throw new AppError("not_found", "That approval request doesn't exist.");
+      if (record.status === "set_aside") return decideSetAside(record, decision);
       const resolve = approvals.get(id);
       if (record.status !== "pending_approval" || !resolve) throw new AppError("conflict", "This request was already decided.");
       resolve(decision);
@@ -1349,6 +1491,7 @@ export function createDelegationService(deps: {
     },
 
     dispose() {
+      disposing = true;
       for (const ac of controllers.values()) ac.abort();
       taskMcpTools.clear();
     },

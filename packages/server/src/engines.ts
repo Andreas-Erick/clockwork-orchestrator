@@ -71,6 +71,8 @@ export function createEnginesService(deps: {
   scheduler: EngineScheduler;
   gpu: (signal: AbortSignal) => Promise<GpuStatus | null>;
   pendingGates: () => number;
+  /** Proposals set aside for review (ADR-0030). */
+  toReview?: () => number;
   log: Logger;
   launchers?: Partial<Record<ProviderId, LaunchSpec>>;
   spawner?: Spawner;
@@ -201,6 +203,7 @@ export function createEnginesService(deps: {
       gpu,
       queueDepth: q.depth,
       pendingGates: deps.pendingGates(),
+      toReview: deps.toReview?.() ?? 0,
       activeRequest: q.active ? { provider: q.active.provider, model: q.active.label, startedAt: q.active.startedAt } : null,
       swap,
       ...(vramBreakdown ? { vramBreakdown } : {}),

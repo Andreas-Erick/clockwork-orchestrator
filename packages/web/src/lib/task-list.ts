@@ -29,14 +29,11 @@ export function waitingTasks(runs: readonly TaskSummary[]): TaskSummary[] {
   return runs.filter((r) => r.state === "awaiting_plan_approval" || r.state === "awaiting_tool_approval");
 }
 
-/** Waiting tasks the user hasn't been told about. A task that waits, runs on and waits again counts as new each time. */
-export function newlyWaiting(previous: readonly TaskSummary[], next: readonly TaskSummary[]): TaskSummary[] {
-  const known = new Map(waitingTasks(previous).map((r) => [r.id, r.state]));
-  return waitingTasks(next).filter((r) => known.get(r.id) !== r.state);
-}
+/** The state in words; a finished run with email changes for the user says so instead of "done". */
+export const taskLine = (r: TaskSummary): string => (r.toReview ? `${r.toReview} to review` : TASK_STATE_LABEL[r.state]);
 
 /** What needs the user first, then what is running, then the rest; newest first within each. */
 export function sortTasks(runs: readonly TaskSummary[]): TaskSummary[] {
-  const rank = (s: TaskState) => (s === "awaiting_plan_approval" || s === "awaiting_tool_approval" ? 0 : s === "done" || s === "failed" || s === "cancelled" ? 2 : 1);
-  return [...runs].sort((a, b) => rank(a.state) - rank(b.state) || Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+  const rank = ({ state: s, toReview }: TaskSummary) => (toReview || s === "awaiting_plan_approval" || s === "awaiting_tool_approval" ? 0 : s === "done" || s === "failed" || s === "cancelled" ? 2 : 1);
+  return [...runs].sort((a, b) => rank(a) - rank(b) || Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
 }

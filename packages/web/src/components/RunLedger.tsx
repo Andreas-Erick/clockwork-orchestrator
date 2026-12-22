@@ -259,7 +259,7 @@ const EDIT_PARSE_ERROR = "That change couldn't be used. Your text is still here;
 const listOf = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 const RULE_PLACEHOLDER = "Optional: remember this as a rule for future tasks";
 
-function OutsideNote({ content }: { readonly content: OutsideContent }) {
+export function OutsideNote({ content }: { readonly content: OutsideContent }) {
   const { headline, items } = outsideSummary(content);
   return (
     <div className="gate__outside" role="note">
@@ -282,11 +282,14 @@ export function ApprovalGate({
   call,
   onError,
   outside = null,
+  onSettled,
 }: {
   call: ToolCallRecord;
   onError: (m: string) => void;
   /** Text other people wrote that the run read before this action (emails, pages, MCP output). */
   outside?: OutsideContent | null;
+  /** Called after the server answered, whether or not it could carry the decision out. */
+  onSettled?: (() => void) | undefined;
 }) {
   const [pending, setPending] = useState(false);
   const [mode, setMode] = useState<"review" | "edit" | "deny">("review");
@@ -332,6 +335,7 @@ export function ApprovalGate({
       onError(err instanceof ApiError ? err.message : "Couldn't send your decision.");
       setPending(false);
     }
+    onSettled?.();
   };
 
   const approve = () => void decide({ decision: "approve", ...(p.kind === "email_labels" && p.usual && rememberLabels ? { rememberLabels: true } : {}) });
@@ -513,6 +517,11 @@ export function ApprovalGate({
             <p className="gate__path" role="note">
               <span className="pill pill--warn">Check recipients</span> {p.newRecipients.length === 1 ? "One address wasn't" : `${p.newRecipients.length} addresses weren't`} on the email
               this answers. Text inside an email can try to steer a reply to someone else.
+            </p>
+          ) : null}
+          {p.newer ? (
+            <p className="gate__path" role="note">
+              <span className="pill pill--warn">Newer message</span> {p.newer.from} wrote in this conversation after the email this answers ({p.newer.date.slice(0, 10)}). Read it in Gmail before you save this reply.
             </p>
           ) : null}
           <p className="gate__path">
@@ -737,6 +746,7 @@ export function RunLedger({
   onUpdateView,
   onToast,
   onRepeat,
+  onReview,
 }: {
   taskId: string;
   onClose: () => void;
@@ -748,6 +758,8 @@ export function RunLedger({
   onToast?: ((message: string) => void) | undefined;
   /** Opens Scheduled tasks with this task filled in. */
   onRepeat?: ((goal: string) => void) | undefined;
+  /** Opens the review of what this run set aside. */
+  onReview?: (() => void) | undefined;
 }) {
   const usesShared = sharedView !== undefined;
   const [localView, setLocalView] = useState<TaskView | null>(null);
@@ -788,6 +800,7 @@ export function RunLedger({
     );
   const { task, subtasks, toolCalls } = view;
   const pendingCalls = toolCalls.filter((c) => c.status === "pending_approval");
+  const setAside = toolCalls.filter((c) => c.status === "set_aside").length;
   const rolesLine = rolesSummary(task.roles);
   const canPin = task.state === "done" && task.plan !== null && pinnedTaskId !== task.id;
 
@@ -952,6 +965,19 @@ export function RunLedger({
             );
           })}
         </ol>
+      ) : null}
+
+      {setAside > 0 ? (
+        <div className="notice" role="status">
+          <p>
+            {setAside} email change{setAside === 1 ? "" : "s"} set aside for you. Nothing in your mailbox changes until you decide.
+          </p>
+          {onReview ? (
+            <button type="button" className="btn btn--primary" onClick={onReview}>
+              Review
+            </button>
+          ) : null}
+        </div>
       ) : null}
 
       {pendingCalls.map((c) => (

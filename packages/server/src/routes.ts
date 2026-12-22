@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   AppError,
+  ChatSearchQuery,
   ClaimVerdictBody,
   ConversationId,
   CreateConversationBody,
@@ -110,6 +111,14 @@ export function buildRoutes(deps: { store: Store; engines: EnginesService; chat:
         const q = parseOrThrow(ListQuery, Object.fromEntries(url.searchParams));
         const items = store.listConversations(q.limit, q.before);
         sendJson(res, 200, { conversations: items, nextBefore: items.length === q.limit ? items.at(-1)?.updatedAt ?? null : null });
+      },
+    },
+    {
+      method: "GET",
+      pattern: /^\/api\/conversations\/search$/,
+      handler: async ({ res, url }) => {
+        const { q } = parseOrThrow(ChatSearchQuery, Object.fromEntries(url.searchParams));
+        sendJson(res, 200, { hits: store.searchConversations(q) });
       },
     },
     {

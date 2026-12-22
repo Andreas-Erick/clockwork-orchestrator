@@ -195,6 +195,8 @@ export const Task = z.strictObject({
   roles: ModelRoles.nullable().default(null),
   /** The task may search the web and read pages, each call approved by the user (ADR-0014). */
   webResearch: z.boolean().default(false),
+  /** Label changes and drafts are set aside for one review at the end (scheduled runs, ADR-0030). */
+  reviewLater: z.boolean().optional(),
   state: TaskStateSchema,
   plan: Plan.nullable(),
   summary: z.string().nullable(),
@@ -231,7 +233,8 @@ export const Subtask = z.strictObject({
 });
 export type Subtask = z.infer<typeof Subtask>;
 
-export const ToolCallStatus = z.enum(["pending_approval", "approved", "denied", "running", "done", "failed"]);
+/** set_aside: proposed by a scheduled run and kept for the user's review; nothing has happened yet (ADR-0030). */
+export const ToolCallStatus = z.enum(["pending_approval", "set_aside", "approved", "denied", "running", "done", "failed"]);
 export type ToolCallStatus = z.infer<typeof ToolCallStatus>;
 
 /** What the user sees before approving a mutating call: the exact change or command. */
@@ -259,6 +262,8 @@ export const ToolPreview = z.discriminatedUnion("kind", [
     inReplyTo: z.string().nullable(),
     /** Recipients who weren't on the email being answered (every recipient for a new conversation). */
     newRecipients: z.array(z.string()),
+    /** The newest message in the conversation, when it came after the email this draft answers. */
+    newer: z.strictObject({ id: z.string(), from: z.string(), date: z.string() }).optional(),
   }),
   /** A web search or page read (ADR-0014): exactly what leaves the machine, approved before it does. */
   z.strictObject({
@@ -433,5 +438,8 @@ export const AcceptMcpMarkBody = z.strictObject({
   toolsHash: z.string().regex(/^[0-9a-f]{64}$/).nullable(),
 });
 
-export const TaskSummary = Task.pick({ id: true, goal: true, state: true, updatedAt: true });
+export const TaskSummary = Task.pick({ id: true, goal: true, state: true, updatedAt: true }).extend({
+  /** Label changes and drafts it set aside that the user hasn't decided yet. */
+  toReview: z.number().int().positive().optional(),
+});
 export type TaskSummary = z.infer<typeof TaskSummary>;
