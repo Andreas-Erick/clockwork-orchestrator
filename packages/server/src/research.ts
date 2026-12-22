@@ -9,7 +9,7 @@ import {
   type ClaimCheckSummary,
   type ProviderId,
   type ReportSource,
-  type ResearchCandidate,
+  ResearchCandidate,
   type ResearchGatherBody,
   type ResearchGathered,
   type ResearchGaps,
@@ -284,10 +284,11 @@ export function createResearchService(deps: {
         try {
           // The query goes out exactly as the user approved it.
           const results = await deps.web.search(step.source, step.query, RESULTS_PER_SEARCH, signal);
+          let skipped = 0;
           for (const r of results) {
             if (seenUrls.has(r.url)) continue;
             seenUrls.add(r.url);
-            candidates.push({
+            const candidate = ResearchCandidate.safeParse({
               title: r.title.slice(0, 500),
               url: r.url,
               snippet: r.snippet.slice(0, 4_000),
@@ -296,7 +297,11 @@ export function createResearchService(deps: {
               venue: r.venue?.slice(0, 300) ?? null,
               step: i,
             });
+            // One result with an unusable link must not cost the user all the others.
+            if (candidate.success) candidates.push(candidate.data);
+            else skipped++;
           }
+          if (skipped > 0) problems.push(`${skipped} result${skipped === 1 ? "" : "s"} for "${step.query}" had no usable link and ${skipped === 1 ? "was" : "were"} left out.`);
         } catch (err) {
           if (signal.aborted) throw err;
           problems.push(`The search "${step.query}" failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -365,6 +370,7 @@ export function createResearchService(deps: {
         try {
           const page = await deps.web.read(s.url, signal, READ_CHARS);
           const all = splitPassages(page.text);
+          if (all.length === 0) throw new AppError("engine_error", "This page has no readable text, so its summary is used instead.");
           // Picked from the whole page: its opening alone would be the title and introduction, never the results.
           const parts = await bestWithin(all, `${body.steps[s.step]?.question ?? ""} ${body.question}`, pageChars, signal);
           readUrls.add(s.url);

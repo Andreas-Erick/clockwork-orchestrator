@@ -8,7 +8,6 @@ import {
   Plan,
   SUBTASK_TOKEN_BUDGET,
   SubtaskReport,
-  isAbortError,
   isTerminalTask,
   searchesWithoutAskingBlocker,
   isOutsideContentTool,
@@ -70,8 +69,10 @@ import {
   type ToolContext,
   type ToolName,
 } from "./tools.ts";
+import { startStepClock, type StepClock } from "./step-clock.ts";
 
 const CALL_TIMEOUT_MS = 120_000;
+/** Working time of one step; waiting for the user doesn't count. */
 const SUBTASK_TIMEOUT_MS = 10 * 60_000;
 const PLANNER_TOKEN_CAP = 6_144;
 const WORKER_TOKEN_CAP = 4_096;
@@ -339,6 +340,8 @@ export function createDelegationService(deps: {
   regulator?: Regulator;
   /** Same-model slots the engine offers for read-only steps (Parallel benches). 1 when absent. */
   parallelSlots?: (ref: ModelRef) => number;
+  /** Working time of one step; 10 minutes when absent. */
+  stepTimeoutMs?: number;
   tracer?: Tracer;
   /** The Gmail connector; its tools are offered only while a mailbox is connected. */
   gmail?: GmailService;
@@ -361,6 +364,7 @@ export function createDelegationService(deps: {
   const approvals = new Map<ToolCallId, (d: DecideToolCallBody) => void>();
   const listeners = new Map<TaskId, Set<(view: TaskView) => void>>();
   const taskMcpTools = new Map<TaskId, Map<string, McpToolInfo>>();
+  const stepClocks = new Map<Subtask["id"], StepClock>();
   /** Tasks whose web searches the user approved together at Plan Review (page reads still ask). */
   const searchesPreApproved = new Set<TaskId>();
   /**
@@ -384,6 +388,9 @@ export function createDelegationService(deps: {
   function setTaskState(task: Task, to: TaskState, patch: Parameters<TaskStore["updateTask"]>[1] = {}): Task {
     // Read the stored state: parallel steps hold their own (possibly stale) copies of the task.
     const current = tasks.getTask(task.id)?.state ?? task.state;
+    // While one parallel step waits for the user, the run does too, whatever the other steps get done.
+    const waiting = current === "awaiting_tool_approval" && (to === "running" || to === "verifying");
+    if (waiting && tasks.listToolCalls(task.id).some((c) => approvals.has(c.id))) return tasks.getTask(task.id)!;
     if (current === to && (to === "running" || to === "verifying" || to === "awaiting_tool_approval")) {
       const next = Object.keys(patch).length ? tasks.updateTask(task.id, patch) : tasks.getTask(task.id)!;
       emit(task.id);
@@ -519,7 +526,9 @@ export function createDelegationService(deps: {
   }
 
   // ---------- execution ----------
-  async function waitForDecision(id: ToolCallId, signal: AbortSignal): Promise<DecideToolCallBody> {
+  async function waitForDecision(id: ToolCallId, stepId: Subtask["id"], signal: AbortSignal): Promise<DecideToolCallBody> {
+    const clock = stepClocks.get(stepId);
+    clock?.pause();
     return new Promise<DecideToolCallBody>((resolve, reject) => {
       const onAbort = () => {
         approvals.delete(id);
@@ -531,7 +540,7 @@ export function createDelegationService(deps: {
         approvals.delete(id);
         resolve(d);
       });
-    });
+    }).finally(() => clock?.resume());
   }
 
   /** Signatures of actions the user denied, per subtask: a model that repeats one is stopped instead of asking again. */
@@ -619,7 +628,7 @@ export function createDelegationService(deps: {
     deps.onNeedsUser?.(task.id);
     let decision: DecideToolCallBody;
     try {
-      decision = await waitForDecision(record.id, signal);
+      decision = await waitForDecision(record.id, sub.id, signal);
     } catch (err) {
       closeAbandonedGate(record.id, ws);
       throw err;
@@ -876,7 +885,7 @@ export function createDelegationService(deps: {
       deps.onNeedsUser?.(task.id);
       let decision: DecideToolCallBody;
       try {
-        decision = await waitForDecision(record.id, signal);
+        decision = await waitForDecision(record.id, sub.id, signal);
       } catch (err) {
         closeAbandonedGate(record.id, ws);
         throw err;
@@ -1026,7 +1035,10 @@ export function createDelegationService(deps: {
     ref: ModelRef,
     mode: { escalated: boolean; canEscalate: boolean },
   ): Promise<void> {
-    const signal = AbortSignal.any([taskSignal, AbortSignal.timeout(SUBTASK_TIMEOUT_MS)]);
+    const limitMs = deps.stepTimeoutMs ?? SUBTASK_TIMEOUT_MS;
+    const clock = startStepClock(limitMs);
+    stepClocks.set(sub.id, clock);
+    const signal = AbortSignal.any([taskSignal, clock.signal]);
     let task = tasks.getTask(taskId)!;
     const total = tasks.listSubtasks(task.id).length;
     const step = sub.index + 1;
@@ -1051,8 +1063,13 @@ export function createDelegationService(deps: {
       await runSubtaskAttempts();
       stepSpan.end();
     } catch (err) {
-      stepSpan.end(spanErrorFrom(err));
-      throw err;
+      const outOfTime = clock.signal.aborted && !taskSignal.aborted;
+      const failure = outOfTime ? new AppError("timeout", `Step ${step} worked for ${Math.round(limitMs / 60_000)} minutes without finishing, so it was stopped. Try again with a new plan, or split it into smaller steps.`, { cause: err }) : err;
+      stepSpan.end(spanErrorFrom(failure));
+      throw failure;
+    } finally {
+      clock.stop();
+      stepClocks.delete(sub.id);
     }
 
     async function runSubtaskAttempts(): Promise<void> {
@@ -1282,9 +1299,25 @@ export function createDelegationService(deps: {
     if (fatal !== null) throw fatal;
   }
 
+  /**
+   * The extra (MCP) tools a plan uses are only known to the process that planned it. After a restart they are looked
+   * up again; without that, the approved steps would run without their tools and could still report success.
+   */
+  async function restoreMcpTools(taskId: TaskId, signal: AbortSignal): Promise<void> {
+    const needed = new Set(tasks.listSubtasks(taskId).flatMap((s) => s.tools).filter((t) => !isToolName(t)));
+    if (needed.size === 0 || taskMcpTools.has(taskId)) return;
+    const discovered = await discoverMcpTools(tasks.listMcpServers(), signal, deps.log.child({ taskId }), tasks);
+    signal.throwIfAborted();
+    const found = new Map(discovered.filter((t) => needed.has(t.qualifiedName)).map((t) => [t.qualifiedName, t]));
+    const missing = [...needed].filter((t) => !found.has(t));
+    if (missing.length > 0) throw new AppError("engine_error", `This plan uses extra tools that aren't available right now: ${missing.join(", ")}. Check that they are running and approved, then plan the task again.`);
+    taskMcpTools.set(taskId, found);
+  }
+
   async function execute(taskId: TaskId, ws: Workspace, signal: AbortSignal): Promise<void> {
     let task = tasks.getTask(taskId)!;
     task = setTaskState(task, "running", { stage: null, error: null });
+    await restoreMcpTools(taskId, signal);
     const roles = resolveRoles(task);
     await runPhase(taskId, ws, signal, roles.worker, { escalated: false, canEscalate: roles.escalation !== null });
 
@@ -1327,7 +1360,7 @@ export function createDelegationService(deps: {
       .catch((err: unknown) => {
         const task = tasks.getTask(taskId);
         if (!task) return;
-        if (ac.signal.aborted || isAbortError(err)) {
+        if (ac.signal.aborted) {
           for (const s of tasks.listSubtasks(taskId)) if (transitionSubtask(s.state, "cancelled").ok) setSubtaskState(s, "cancelled");
           if (transitionTask(task.state, "cancelled").ok) setTaskState(task, "cancelled", { stage: null });
           log.info("task_cancelled", { durationMs: Date.now() - started });
@@ -1431,7 +1464,9 @@ export function createDelegationService(deps: {
       if (!task) throw new AppError("not_found", "That run doesn't exist.");
       if (task.state !== "awaiting_plan_approval") throw new AppError("conflict", "The plan can only be edited before the run starts.");
       const ws = tasks.getWorkspace(task.workspaceId);
-      const mcpNames = new Set(taskMcpTools.get(taskId)?.keys() ?? []);
+      // After a restart the map is empty, but the tools already in the plan were offered to the user when it was made.
+      const planned = tasks.listSubtasks(taskId).flatMap((s) => s.tools).filter((t) => !isToolName(t));
+      const mcpNames = new Set([...(taskMcpTools.get(taskId)?.keys() ?? []), ...planned]);
       const clean = sanitizePlan(nextPlan, ws?.readOnly ?? true, mcpNames);
       tasks.replaceSubtasks(taskId, clean.subtasks);
       tasks.updateTask(taskId, { plan: clean });

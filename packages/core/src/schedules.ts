@@ -108,7 +108,9 @@ export function dueOccurrence(s: Pick<Schedule, "time" | "days" | "enabled" | "l
   if (!s.enabled) return null;
   const occ = latestOccurrence(s, now);
   if (!occ) return null;
-  const handled = Math.max(Date.parse(s.createdAt), s.lastRunAt ? Date.parse(s.lastRunAt) : 0);
+  // A time more than a day ahead was written while the PC's clock was wrong; it would silence the schedule until then.
+  const past = (iso: string | null) => ((t) => (t > now.getTime() + 24 * 3_600_000 ? 0 : t))(iso ? Date.parse(iso) : 0);
+  const handled = Math.max(past(s.createdAt), past(s.lastRunAt));
   if (occ.getTime() <= handled) return null;
   if (now.getTime() - occ.getTime() > CATCH_UP_HOURS * 3_600_000) return null;
   return occ;

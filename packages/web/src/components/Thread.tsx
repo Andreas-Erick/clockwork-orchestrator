@@ -15,6 +15,7 @@ import { READINESS_LABELS, readiness, type FolderSearch, type ReadinessAction } 
 import { ApiError, api, ocrDocument } from "../api/client.ts";
 import { activeOptions, suggestion, textToEdit, type ActiveOption, type SuggestionKind } from "../lib/composer-options.ts";
 import { ComposerOptions } from "./ComposerOptions.tsx";
+import { decodeTextFile, putBack } from "../lib/typed-text.ts";
 import { ATTACH_ACTION_LABELS, pdfAttachNote, type AttachAction } from "../lib/attach-note.ts";
 
 const PIN_THRESHOLD_PX = 48;
@@ -30,6 +31,8 @@ interface Props {
   readonly blockedActionLabel?: string;
   /** A message sent during setup, shown until it goes out. */
   readonly queuedText: string | null;
+  /** The waiting message belongs to another chat, and goes out once that one is open. */
+  readonly queuedElsewhere: boolean;
   readonly onEditQueued: () => void;
   /** The chosen folder and whether chat can search it yet. */
   readonly folderState: { readonly name: string; readonly search: FolderSearch } | null;
@@ -73,7 +76,8 @@ interface Props {
   /** Gmail is connected: tasks may be about the inbox, so the placeholder suggests one. */
   readonly gmailConnected: boolean;
   /** Text put into the composer from elsewhere (a new nonce each time). */
-  readonly seed: { readonly text: string; readonly nonce: number; readonly attachment?: ChatAttachment } | null;
+  /** `returned`: the user's own unsent message, which joins what is in the box instead of replacing it. */
+  readonly seed: { readonly text: string; readonly nonce: number; readonly attachment?: ChatAttachment; readonly returned?: true } | null;
   /** Called once the seed has filled the composer, so a remount doesn't fill it again. */
   readonly onSeedUsed: () => void;
   readonly onUseNotesFolder: () => void;
@@ -585,7 +589,7 @@ export function Thread(props: Props) {
   const seedNonce = props.seed?.nonce;
   useEffect(() => {
     if (!props.seed) return;
-    fillComposer(props.seed.text);
+    fillComposer(props.seed.returned ? putBack(text, props.seed.text) : props.seed.text);
     if (props.seed.attachment) setAttachment(props.seed.attachment);
     props.onSeedUsed();
     // only a new seed (new nonce) fills the composer
@@ -631,7 +635,7 @@ export function Thread(props: Props) {
     }
     // Only the start of the file is kept, so only the start is read: a multi-GB log must not freeze the app (CB-A4).
     try {
-      const content = (await file.slice(0, 3_000_000).text()).slice(0, 750_000);
+      const content = decodeTextFile(new Uint8Array(await file.slice(0, 3_000_000).arrayBuffer())).slice(0, 750_000);
       // Pictures, Word files and other binary files decode to gibberish with zero characters in it.
       if (content.includes("\0")) setAttachNote(`${file.name} can't be read. Attach a PDF or a text file. For a Word document, save it as PDF first.`);
       else if (content.trim()) setAttachment({ name: file.name, content });
@@ -710,18 +714,22 @@ export function Thread(props: Props) {
     const trimmed = content.trim();
     if (!trimmed || streaming || blockedReason) return;
     if (props.mode === "delegate" && !props.workspaceId) return props.onOpenWorkspaces();
-    const attached = attachment ?? undefined;
-    setText("");
-    setAttachment(null);
-    requestAnimationFrame(autosize);
+    // "Try again" sends an earlier message: what is in the box stays there.
+    const typed = content === text;
+    const attached = typed ? (attachment ?? undefined) : undefined;
+    if (typed) {
+      setText("");
+      setAttachment(null);
+      requestAnimationFrame(autosize);
+    }
     setPinned(true);
     const ok = props.mode === "delegate" ? await props.onDelegate(trimmed) : await props.onSend(trimmed, attached);
     // One task at a time: the next message is a chat message again, so nobody starts a second task by accident.
     if (ok && props.mode === "delegate") props.onModeChange("chat");
     if (ok) setClosedSuggestion(null);
-    if (!ok) {
-      setText(trimmed);
-      if (attached) setAttachment(attached);
+    if (!ok && typed) {
+      setText((now) => putBack(now, trimmed));
+      if (attached) setAttachment((now) => now ?? attached);
     }
   };
 
@@ -878,7 +886,7 @@ export function Thread(props: Props) {
         ) : null}
         {props.queuedText !== null ? (
           <div className="notice notice--ok" role="status" style={{ maxInlineSize: "var(--measure)", marginInline: "auto", marginBlockEnd: "var(--s-2)" }}>
-            <p>Waiting to send: “{props.queuedText.length > 80 ? `${props.queuedText.slice(0, 80)}…` : props.queuedText}”. It goes out when the model is ready.</p>
+            <p>Waiting to send: “{props.queuedText.length > 80 ? `${props.queuedText.slice(0, 80)}…` : props.queuedText}”. It goes out when {props.queuedElsewhere ? "you go back to the chat you wrote it in" : "the model is ready"}.</p>
             <button type="button" className="btn" onClick={props.onEditQueued}>
               Edit
             </button>

@@ -250,7 +250,10 @@ export function createRequestHandler(deps: {
     res.on("close", () => abort.abort());
 
     void (async () => {
-      const url = new URL(req.url ?? "/", "http://localhost");
+      // Joined, not resolved: "//" and "//name/path" would otherwise be read as a host name.
+      const target = req.url?.startsWith("/") ? `http://localhost${req.url}` : (req.url ?? "/");
+      const url = URL.parse(target, "http://localhost");
+      if (!url) return sendError(res, new AppError("validation_failed", "That address can't be read."), correlationId);
       try {
         const originProblem = checkOrigin(req, deps.config, deps.boundPort());
         if (originProblem) throw new AppError("forbidden", originProblem);

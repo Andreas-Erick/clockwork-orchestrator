@@ -377,6 +377,8 @@ export function createChatService(deps: {
               ragResult = await deps.rag
                 .retrieve(body.workspaceId, searchQuery, signal, {
                   rawQuery: sanitized.text,
+                  // A third of the context: the conversation, the instructions and the reply need the rest.
+                  maxChars: Math.floor((numCtx * CHARS_PER_TOKEN) / 3),
                   relevance: (query, passage) =>
                     readYes(traced("relevance"), { ...helper, prompt: relevancePrompt(query, passage) }, signal).catch((err: unknown) => {
                       if (signal.aborted) throw err;
@@ -446,7 +448,7 @@ export function createChatService(deps: {
             }
             // In academic mode the passages carry their exact citation labels instead of [file:L] spans.
             const contextBlock = academic ? academic.passagesBlock : (ragResult?.contextBlock ?? "");
-            const reserved = reading ? reading.tokens + estimateTokens(contextBlock) : 0;
+            const reserved = (reading?.tokens ?? 0) + estimateTokens(contextBlock);
             const wholePrefix = reading?.prefix ?? [];
             const windowHistory = buildActiveWindowHistory(
               priorStored,

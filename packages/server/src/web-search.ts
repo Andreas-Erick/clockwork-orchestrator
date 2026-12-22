@@ -111,13 +111,38 @@ const BraveWeb = z.object({ web: z.object({ results: z.array(z.object({ title: z
  */
 export function pageText(html: string): string {
   let part = tagBlocks(html, "main")[0] ?? tagBlocks(html, "article")[0] ?? html;
-  for (const tag of ["nav", "header", "footer", "aside", "form"]) part = removeTagBlocks(part, tag);
-  return htmlToText(part)
+  for (const tag of ["nav", "header", "footer", "aside"]) part = removeTagBlocks(part, tag);
+  const text = readable(removeTagBlocks(part, "form"));
+  if (text.length >= FORM_PAGE_CHARS) return text;
+  // Some sites put the whole page in one form; then next to nothing is left without it.
+  const withForms = readable(part);
+  return withForms.length >= text.length + FORM_PAGE_CHARS ? withForms : text;
+}
+
+const FORM_PAGE_CHARS = 200;
+
+function readable(html: string): string {
+  return htmlToText(html)
     .split("\n")
     .map((l) => l.trim())
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
+}
+
+/** Page bytes as text, in the encoding the server or the page names. UTF-8 when neither does. */
+export function decodePage(body: Uint8Array, contentType: string): string {
+  const named = /charset\s*=\s*["']?\s*([\w.:-]+)/i;
+  const start = new TextDecoder("latin1").decode(body.subarray(0, 2_048));
+  const meta = /<meta\b[^>]{0,500}>/gi;
+  // A page whose <meta> can be read as plain bytes isn't UTF-16, whatever it says.
+  const inPage = start.match(meta)?.map((tag) => named.exec(tag)?.[1]).find((c) => c !== undefined && !/^utf-?16/i.test(c));
+  const label = named.exec(contentType)?.[1] ?? inPage;
+  try {
+    return new TextDecoder(label ?? "utf-8").decode(body);
+  } catch {
+    return new TextDecoder().decode(body); // an encoding nobody knows
+  }
 }
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
@@ -148,7 +173,7 @@ export function createWebClient(deps: { braveKey: () => string | null; openalexK
     const data = await getJson(`${ep.openalex}/works?search=${encodeURIComponent(query)}&per-page=${max}&select=${fields}`, OpenAlexWorks, signal, key ? { authorization: `Bearer ${key}` } : {});
     return data.results.map((w) => ({
       title: w.display_name ?? "(untitled)",
-      url: arxivPdfUrl(w.open_access?.oa_url ?? w.doi ?? w.id),
+      url: arxivPdfUrl(w.open_access?.oa_url || w.doi || w.id),
       snippet: clip(abstractFromIndex(w.abstract_inverted_index), 700),
       year: w.publication_year ?? null,
       authors: (w.authorships ?? []).map((a) => a.author.display_name ?? "").filter(Boolean),
@@ -226,14 +251,14 @@ export function createWebClient(deps: { braveKey: () => string | null; openalexK
         title = pdf.title;
         text = formatPdfText(pdf);
       } else if (type.includes("html") || type === "") {
-        const html = res.body.toString("utf8");
+        const html = decodePage(res.body, type);
         const t = /<title[^>]*>([^<]{1,300})<\/title>/i.exec(html.slice(0, 50_000))?.[1];
         title = t ? htmlToText(t) : null;
         kind = "html";
         text = pageText(html);
       } else if (type.startsWith("text/") || type.includes("json") || type.includes("xml")) {
         kind = "text";
-        text = res.body.toString("utf8");
+        text = decodePage(res.body, type);
       } else {
         throw new AppError("validation_failed", `That address is ${type.split(";")[0]}, not a page or PDF that can be read.`);
       }

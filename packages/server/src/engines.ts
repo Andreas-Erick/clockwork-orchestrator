@@ -279,6 +279,7 @@ export function createEnginesService(deps: {
           };
         }),
       );
+      const before = scan.filter((s) => s.reachable).map((s) => s.id).join();
       scan = results.map((r, i) =>
         r.status === "fulfilled"
           ? r.value
@@ -287,10 +288,9 @@ export function createEnginesService(deps: {
       results.forEach((r, i) => {
         if (r.status === "rejected" && !signal.aborted) deps.log.warn("engine_detect_failed", { engine: entries[i]!.id, err: r.reason });
       });
-      deps.log.info("engines_scanned", {
-        durationMs: Date.now() - started,
-        reachable: scan.filter((s) => s.reachable).map((s) => s.id),
-      });
+      // During setup this runs every few seconds, so only a change is worth a line in the log.
+      const reachable = scan.filter((s) => s.reachable).map((s) => s.id);
+      deps.log[reachable.join() === before ? "debug" : "info"]("engines_scanned", { durationMs: Date.now() - started, reachable });
       return scan;
     },
 

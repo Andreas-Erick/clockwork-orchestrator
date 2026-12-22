@@ -112,7 +112,7 @@ export function Desk() {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [gmailConnected, setGmailConnected] = useState(false);
   /** Text to put in the composer from outside the Home screen (e.g. "Try it: sort my unread mail"). */
-  const [composerSeed, setComposerSeed] = useState<{ text: string; nonce: number; attachment?: ChatAttachment } | null>(null);
+  const [composerSeed, setComposerSeed] = useState<{ text: string; nonce: number; attachment?: ChatAttachment; returned?: true } | null>(null);
   const [runs, setRuns] = useState<TaskSummary[]>([]);
   const [review, setReview] = useState<ReviewRun[] | null>(null);
   /** The message a chat search led to. */
@@ -318,7 +318,8 @@ export function Desk() {
   useEffect(() => {
     if (stage !== "no_engine") return;
     const id = window.setInterval(() => {
-      if (!document.hidden) void rescan(false);
+      // A real look: without it the server answers with its last scan, in which nothing was running.
+      if (!document.hidden) void rescan(true);
     }, 5_000);
     return () => window.clearInterval(id);
   }, [stage, rescan]);
@@ -354,7 +355,7 @@ export function Desk() {
   const { view: sharedTaskView, connected: sharedTaskConnected, setView: setSharedTaskView } = useTaskView(observedTaskId);
 
   // A first message typed during setup waits here and sends itself once a model is ready.
-  const [queued, setQueued] = useState<{ content: string; attachment?: ChatAttachment } | null>(null);
+  const [queued, setQueued] = useState<{ content: string; conversationId: ConversationId | null; attachment?: ChatAttachment } | null>(null);
   const onSend = useCallback(
     async (content: string, attachment?: ChatAttachment) => {
       if (!selection) {
@@ -366,7 +367,7 @@ export function Desk() {
           setToast({ id: Date.now(), message: "One message is already waiting to send. Press Edit to change it." });
           return false;
         }
-        setQueued({ content, ...(attachment ? { attachment } : {}) });
+        setQueued({ content, conversationId, ...(attachment ? { attachment } : {}) });
         return true;
       }
       const ok = await send(content, {
@@ -381,18 +382,26 @@ export function Desk() {
       if (document.hidden) desktop?.notify("Reply ready", content.slice(0, 80));
       return ok;
     },
-    [selection, send, prefs.effort, prefs.verifyCode, prefs.writingMode, prefs.groundInWorkspace, workspaceId, stage, queued],
+    [selection, send, prefs.effort, prefs.verifyCode, prefs.writingMode, prefs.groundInWorkspace, workspaceId, stage, queued, conversationId],
   );
+  const returnToBox = useCallback(
+    (m: { content: string; attachment?: ChatAttachment }) => setComposerSeed({ text: m.content, nonce: Date.now(), returned: true, ...(m.attachment ? { attachment: m.attachment } : {}) }),
+    [],
+  );
+  const chatLoaded = conversationId === null || (thread.load.status === "ready" && thread.conversation?.id === conversationId);
   useEffect(() => {
-    if (queued === null || !selection) return;
+    // Only into the chat it was written in, and once that chat's messages are there.
+    if (queued === null || !selection || queued.conversationId !== conversationId || !chatLoaded) return;
     setQueued(null);
-    void onSend(queued.content, queued.attachment);
-  }, [queued, selection, onSend]);
+    void onSend(queued.content, queued.attachment).then((ok) => {
+      if (!ok) returnToBox(queued);
+    });
+  }, [queued, selection, onSend, conversationId, chatLoaded, returnToBox]);
   const editQueued = useCallback(() => {
     if (!queued) return;
     setQueued(null);
-    setComposerSeed({ text: queued.content, nonce: Date.now(), ...(queued.attachment ? { attachment: queued.attachment } : {}) });
-  }, [queued]);
+    returnToBox(queued);
+  }, [queued, returnToBox]);
 
   const onDelegate = useCallback(
     async (goal: string) => {
@@ -831,6 +840,7 @@ export function Desk() {
             selectionLabel={selection ? `${selection.model}` : null}
             blockedReason={blockedReason}
             queuedText={queued?.content ?? null}
+            queuedElsewhere={queued !== null && queued.conversationId !== conversationId}
             onEditQueued={editQueued}
             folderState={activeWorkspace ? { name: activeWorkspace.name, search: folderSearch(activeWorkspace, preparingId) } : null}
             onPrepareFolder={() => activeWorkspace && void prepareFolder(activeWorkspace.id)}

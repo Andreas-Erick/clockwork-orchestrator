@@ -18,7 +18,7 @@ import {
   type UtilityProcess,
 } from "electron";
 import { BackgroundStatus, NoticeMessage, type TaskId } from "@co/core";
-import { HOTKEYS, loadSettings, onWindowClose, runningInWords, saveSettings, trayTooltip, type DesktopSettings } from "./background.ts";
+import { HOTKEYS, loadSettings, mayReload, onWindowClose, runningInWords, saveSettings, trayTooltip, type DesktopSettings } from "./background.ts";
 import { BackgroundPatch, CHANNELS, NotifyPayload, ThemePayload, type BackgroundSettings } from "./ipc.ts";
 import { errorFields, openLogFile } from "./log-file.ts";
 import { createDeskWindow } from "./window.ts";
@@ -43,6 +43,10 @@ let serverUrl = "";
 let quitting = false;
 /** Windows is signing out or shutting down: never hold that up with a question. */
 let sessionEnding = false;
+/** Another program can still cancel the shutdown. Windows then says nothing, so the questions come back after a while. */
+const SESSION_END_MS = 60_000;
+/** Clockwork was opened while a hidden start was still on its way: the window shows as soon as it exists. */
+let openWhenReady = false;
 /** A close or quit question is on screen. */
 let asking = false;
 let sessionToken = "";
@@ -120,7 +124,10 @@ function fromOurUi(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
 }
 
 function showWindow(): void {
-  if (!mainWindow) return;
+  if (!mainWindow) {
+    openWhenReady = true;
+    return;
+  }
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
@@ -377,11 +384,26 @@ app.whenReady().then(async () => {
   // The UI authenticates with an HttpOnly cookie, so the token never reaches page scripts.
   await session.defaultSession.cookies.set({ url: serverUrl, name: "co_session", value: token, httpOnly: true, sameSite: "strict" });
 
-  const desk = createDeskWindow(path.join(__dirname, "preload.cjs"), path.join(brandDir, "app.ico"), process.argv.includes(HIDDEN_FLAG));
+  const desk = createDeskWindow(path.join(__dirname, "preload.cjs"), path.join(brandDir, "app.ico"), process.argv.includes(HIDDEN_FLAG) && !openWhenReady);
   mainWindow = desk.win;
   mainWindow.on("closed", () => (mainWindow = null));
-  mainWindow.on("query-session-end", () => (sessionEnding = true));
-  mainWindow.on("session-end", () => (sessionEnding = true));
+  let sessionTimer: NodeJS.Timeout | undefined;
+  mainWindow.on("query-session-end", () => {
+    sessionEnding = true;
+    clearTimeout(sessionTimer);
+    sessionTimer = setTimeout(() => (sessionEnding = false), SESSION_END_MS);
+  });
+  mainWindow.on("session-end", () => {
+    clearTimeout(sessionTimer);
+    sessionEnding = true;
+  });
+  const reloads: number[] = [];
+  mainWindow.webContents.on("render-process-gone", (_e, details) => {
+    // Otherwise the window stays blank, also after it is closed to the tray and opened again.
+    if (quitting || details.reason === "clean-exit" || !mayReload(reloads, Date.now())) return;
+    reloads.push(Date.now());
+    desk.win.webContents.reload();
+  });
   mainWindow.on("close", (event) => {
     if (quitting || sessionEnding) return;
     event.preventDefault();

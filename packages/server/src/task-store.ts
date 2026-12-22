@@ -274,6 +274,13 @@ export interface TaskStore extends McpMarkRecorder {
   recoverInterrupted(): number;
 }
 
+const REVIEWABLE = [...REVIEW_LATER_TOOLS].map((n) => `'${n}'`).join(", ");
+/**
+ * What the review lists: proposals waiting for an answer, and one being saved right now. Until Gmail has it, it can
+ * still come back, and a list that dropped it in between would drop the user's edits with it.
+ */
+const IN_REVIEW = `(status = 'set_aside' OR (status = 'running' AND decided_at IS NULL AND name IN (${REVIEWABLE})))`;
+
 export function openTaskStore(db: DatabaseSync, now: () => Date = () => new Date()): TaskStore {
   const ts = () => now().toISOString();
   const one = (sql: string, ...params: (string | number | null)[]) => db.prepare(sql).get(...params) as Row | undefined;
@@ -498,11 +505,11 @@ export function openTaskStore(db: DatabaseSync, now: () => Date = () => new Date
     },
     listSetAside: (taskId) =>
       (taskId === undefined
-        ? all("SELECT * FROM tool_calls WHERE status = 'set_aside' ORDER BY created_at, rowid")
-        : all("SELECT * FROM tool_calls WHERE status = 'set_aside' AND task_id = ? ORDER BY created_at, rowid", taskId)
+        ? all(`SELECT * FROM tool_calls WHERE ${IN_REVIEW} ORDER BY created_at, rowid`)
+        : all(`SELECT * FROM tool_calls WHERE ${IN_REVIEW} AND task_id = ? ORDER BY created_at, rowid`, taskId)
       ).map(rowToToolCall),
     listToolCalls: (taskId) => all("SELECT * FROM tool_calls WHERE task_id = ? ORDER BY created_at, rowid", taskId).map(rowToToolCall),
-    countSetAside: () => Number((one("SELECT COUNT(*) AS n FROM tool_calls WHERE status = 'set_aside'") ?? { n: 0 })["n"]),
+    countSetAside: () => Number((one(`SELECT COUNT(*) AS n FROM tool_calls WHERE ${IN_REVIEW}`) ?? { n: 0 })["n"]),
     recordRunEmails(taskId, account, emails) {
       const insert = db.prepare("INSERT OR IGNORE INTO run_emails (task_id, account, message_id, sender, subject, date) VALUES (?, ?, ?, ?, ?, ?)");
       for (const m of emails) insert.run(taskId, account, m.id, m.from, m.subject, m.date);
@@ -539,9 +546,8 @@ export function openTaskStore(db: DatabaseSync, now: () => Date = () => new Date
       const reason = "Interrupted: the server stopped while this was running.";
       // A label change or draft waiting for an answer only needs the mailbox, not the run: keep it for the review.
       // One the user was approving in the review when the server stopped goes back there too.
-      const reviewable = [...REVIEW_LATER_TOOLS].map((n) => `'${n}'`).join(", ");
       db.prepare(
-        `UPDATE tool_calls SET status = 'set_aside' WHERE name IN (${reviewable})
+        `UPDATE tool_calls SET status = 'set_aside' WHERE name IN (${REVIEWABLE})
            AND task_id IN (SELECT t.id FROM tasks t JOIN workspaces w ON w.id = t.workspace_id WHERE w.sensitive = 0
              AND (tool_calls.status = 'pending_approval' OR (tool_calls.status = 'running' AND tool_calls.decided_at IS NULL)))`,
       ).run();

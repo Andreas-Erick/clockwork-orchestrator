@@ -15,6 +15,7 @@ import type {
 import { ApiError, api, streamMessage } from "../api/client.ts";
 import { createDeltaBatcher } from "../lib/delta-batcher.ts";
 import { isReplyOnScreen } from "../lib/reply-target.ts";
+import { loadSettled } from "../lib/settled-thread.ts";
 
 export type DraftPhase = "sending" | "queued" | "loading" | "streaming";
 
@@ -229,10 +230,19 @@ export function useThread(conversationId: ConversationId | null, onConversationC
         );
         deltas.flush();
         if ((ac.signal.aborted || failure !== null) && viewId.current === convId) {
-          await reload(convId);
-          setReplyState((s) => ({ ...s, draft: null, sendError: accepted ? null : failure }));
+          // The draft stays on screen until the saved reply can take its place.
+          const saved = await loadSettled(() => api.messages(convId)).catch((err: unknown) => (err instanceof ApiError ? err.message : "Couldn't load this conversation."));
+          setReplyState((s) => ({
+            ...s,
+            draft: null,
+            sendError: accepted ? null : failure,
+            ...(typeof saved === "string"
+              ? { load: { status: "error", message: saved } }
+              : { conversation: saved.conversation, messages: saved.messages, document: saved.document, load: { status: "ready" } }),
+          }));
         }
-        return failure === null;
+        // A message the server took is in the chat, with its error and "Try again": it isn't unsent.
+        return accepted || failure === null;
       } catch (err) {
         setReplyState((s) => ({
           ...s,
@@ -240,7 +250,7 @@ export function useThread(conversationId: ConversationId | null, onConversationC
           messages: s.messages.filter((m) => m.id !== ("pending-user" as string)),
           sendError: err instanceof ApiError ? err.message : "The message couldn't be sent.",
         }));
-        return false;
+        return accepted;
       } finally {
         deltas.discard();
         streamAbort.current = null;
@@ -248,7 +258,7 @@ export function useThread(conversationId: ConversationId | null, onConversationC
         onChanged();
       }
     },
-    [conversationId, onConversationCreated, onChanged, reload],
+    [conversationId, onConversationCreated, onChanged],
   );
 
   const dismissError = useCallback(() => setState((s) => ({ ...s, sendError: null })), []);

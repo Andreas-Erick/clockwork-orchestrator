@@ -684,11 +684,13 @@ export function openStore(file: string, now: () => Date = () => new Date()): Sto
     },
     searchConversations(query) {
       const words = fold(query).match(/[\p{L}\p{N}]+/gu) ?? [];
+      // The index folds the terms its own way, which isn't ours for Korean, kana, Hindi, й and others: it gets them as typed.
+      const terms = query.normalize("NFC").match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
       if (words.length === 0) return [];
       const has = (text: string) => ((folded) => words.every((w) => folded.includes(w)))(fold(text));
       const found = new Map<string, Omit<ChatHit, "conversation">>();
       // The best message of each chat, best first.
-      for (const raw of stmt.searchMsg.all(words.map((w) => `"${w}"*`).join(" "))) {
+      for (const raw of stmt.searchMsg.all(terms.map((w) => `"${w}"*`).join(" "))) {
         const r = HitRow.parse(raw);
         if (!found.has(r.conversation_id)) {
           found.set(r.conversation_id, { document: null, message: { id: r.id as MessageId, role: r.role === "user" ? "user" : "assistant", createdAt: r.created_at, snippet: snippetParts(r.snippet) } });

@@ -80,12 +80,14 @@ export interface FakeGoogle {
   refreshGate: Promise<void> | null;
   /** While set, sign-in code exchanges wait for it (to race Google's callback against a cancel). */
   signInGate: Promise<void> | null;
+  /** Holds back every Gmail call until it resolves. */
+  apiGate: Promise<void> | null;
   /** Messages that arrived in a conversation after the scripted ones, by thread id. */
   readonly arrived: Record<string, unknown[]>;
 }
 
 export async function fakeGoogle(): Promise<FakeGoogle> {
-  const state: Omit<FakeGoogle, "url"> = { calls: [], failNext: [], refresh: "ok", challenge: null, email: "me@example.com", signInAccess: "at-1", signInRefresh: "rt-1", refreshGate: null, signInGate: null, arrived: {} };
+  const state: Omit<FakeGoogle, "url"> = { calls: [], failNext: [], refresh: "ok", challenge: null, email: "me@example.com", signInAccess: "at-1", signInRefresh: "rt-1", refreshGate: null, signInGate: null, apiGate: null, arrived: {} };
   const json = (res: ServerResponse, status: number, body: unknown) => {
     res.writeHead(status, { "content-type": "application/json" });
     res.end(JSON.stringify(body));
@@ -108,6 +110,7 @@ export async function fakeGoogle(): Promise<FakeGoogle> {
     }
     if (url.pathname === "/revoke") return json(res, 200, {});
     const api = url.pathname.replace("/gmail/v1/users/me/", "");
+    if (state.apiGate) await state.apiGate;
     const fail = state.failNext.shift();
     if (fail) return json(res, fail, { error: { message: "nope" } });
     if (api === "profile") return json(res, 200, { emailAddress: state.email });

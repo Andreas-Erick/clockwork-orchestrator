@@ -1,4 +1,4 @@
-import { useEffect, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
   MAX_SUBTASKS,
   MAX_TOOL_ITERATIONS,
@@ -776,6 +776,8 @@ export function RunLedger({
   const [pinning, setPinning] = useState(false);
   const [pinnedTaskId, setPinnedTaskId] = useState<string | null>(null);
   const active = view !== null && !isTerminalTask(view.task.state);
+  const shownTask = useRef(taskId);
+  shownTask.current = taskId;
   const now = useNow(active);
 
   useEffect(() => {
@@ -809,10 +811,11 @@ export function RunLedger({
     setBusyAction(true);
     try {
       const res = await api.revertTask(task.id);
+      if (shownTask.current !== task.id) return; // another task was opened meanwhile
       setView(res.view);
       setRevertNotice(`↺ Reverted ${res.revertedFiles.length} file${res.revertedFiles.length === 1 ? "" : "s"} (${res.revertedFiles.join(", ")}).`);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Couldn't revert file changes.");
+      if (shownTask.current === task.id) setError(err instanceof ApiError ? err.message : "Couldn't revert file changes.");
     } finally {
       setBusyAction(false);
     }

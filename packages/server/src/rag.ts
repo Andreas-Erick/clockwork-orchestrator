@@ -21,7 +21,7 @@ import type { OcrService } from "./ocr.ts";
 import { MAX_PDF_BYTES, extractPdfFile, isPdfPath, unreadScans } from "./pdf.ts";
 import type { Logger } from "./log.ts";
 import type { EngineScheduler } from "./scheduler.ts";
-import { cutPoint, rankByKeywords, splitPages } from "./passages.ts";
+import { cutPoint, rankByKeywords, splitPages, splitPassages } from "./passages.ts";
 import { extractSearchTerms } from "./search-terms.ts";
 
 export { extractSearchTerms };
@@ -54,6 +54,13 @@ const MAX_FILE_BYTES = 256 * 1024;
 const INDEX_OCR_PAGES_PER_RUN = 40;
 const CHUNK_LINES = 55;
 const CHUNK_OVERLAP = 10;
+/** Notes with a paragraph per line and one-line data files would otherwise make chunks larger than the whole context. */
+const CHUNK_CHARS = 4_000;
+/** How much of the previous chunk is repeated when characters, not lines, ended it. */
+const OVERLAP_CHARS = 400;
+/** Folders prepared before the character limit still hold oversized chunks: only the best part of those is used. */
+const OVERSIZED_CHARS = CHUNK_CHARS * 1.5;
+const MAX_CONTEXT_CHARS = MAX_RAG_CHUNKS * CHUNK_CHARS;
 const CHARS_PER_TOKEN = 3.5;
 /** Active verbatim conversation window kept inside peak RULER reasoning fidelity ([MI] p.2, 12). */
 export const ACTIVE_RULER_WINDOW_TOKENS = 6_144;
@@ -123,6 +130,8 @@ export interface RetrieveOptions {
   readonly rawQuery?: string;
   /** P(yes) that a passage helps answer the query. Decides the gate when vectors were used without a reranker. */
   readonly relevance?: (query: string, passage: string) => Promise<number | null>;
+  /** Most characters of passages to return, so they fit the context they go into. The best one always comes along. */
+  readonly maxChars?: number;
 }
 
 export interface RagService {
@@ -157,26 +166,64 @@ export function buildContextualChunks(relPath: string, text: string, context?: s
       .map((l) => l.trim())
       .find((l) => l.length > 12 && !l.startsWith("import ")) ?? path.basename(relPath);
 
+  // Lines, or the parts of a line too long for one chunk.
+  const units = lines.flatMap((text, line) => cutLine(text).map((part) => ({ line, text: part })));
   const chunks: IndexedChunk[] = [];
-  const step = Math.max(10, CHUNK_LINES - CHUNK_OVERLAP);
-  for (let start = 0; start < lines.length; start += step) {
-    const end = Math.min(lines.length, start + CHUNK_LINES);
-    const slice = lines.slice(start, end).join("\n").trim();
+  for (let start = 0; start < units.length; ) {
+    let end = start;
+    for (let chars = 0; end < units.length && end - start < CHUNK_LINES; end++) {
+      chars += units[end]!.text.length + 1;
+      if (chars > CHUNK_CHARS && end > start) break;
+    }
+    const slice = units.slice(start, end).map((u) => u.text).join("\n").trim();
     if (slice.length > 0) {
-      const scope = detectScopeBreadcrumb(lines, start);
-      const header = `File: ${relPath} | Lines: ${start + 1}-${end} | Scope: ${scope} | Context: ${firstSummary.slice(0, 100)}`;
+      const startLine = units[start]!.line + 1;
+      const endLine = units[end - 1]!.line + 1;
+      const scope = detectScopeBreadcrumb(lines, startLine - 1);
+      const header = `File: ${relPath} | Lines: ${startLine}-${endLine} | Scope: ${scope} | Context: ${firstSummary.slice(0, 100)}`;
       chunks.push({
         id: randomUUID(),
         relPath,
-        startLine: start + 1,
-        endLine: end,
+        startLine,
+        endLine,
         header,
         content: slice,
       });
     }
-    if (end >= lines.length) break;
+    if (end >= units.length) break;
+    let next = end;
+    const byLines = end - start === CHUNK_LINES;
+    for (let chars = 0; end - next < CHUNK_OVERLAP && next - 1 > start; next--) {
+      chars += units[next - 1]!.text.length + 1;
+      if (!byLines && chars > OVERLAP_CHARS) break;
+    }
+    start = next;
   }
   return chunks;
+}
+
+function cutLine(line: string): string[] {
+  const parts: string[] = [];
+  let rest = line;
+  while (rest.length > CHUNK_CHARS) {
+    const cut = cutPoint(rest.slice(0, CHUNK_CHARS + 1), CHUNK_CHARS);
+    parts.push(rest.slice(0, cut));
+    rest = rest.slice(cut);
+  }
+  return [...parts, rest];
+}
+
+type ChunkRow = { id: string; rel_path: string; start_line: number; end_line: number; header: string; content: string };
+
+/** A chunk as it goes to a model: one from before the character limit is narrowed to its part that fits the question best. */
+function narrowed(row: ChunkRow, query: string): ChunkRow {
+  if (row.content.length <= OVERSIZED_CHARS) return row;
+  const parts = splitPassages(row.content, CHUNK_CHARS).map((p) => p.text);
+  const content = parts[rankByKeywords(parts, query)[0]?.index ?? 0] ?? row.content.slice(0, CHUNK_CHARS);
+  const newlines = (s: string) => s.split("\n").length - 1;
+  const startLine = row.start_line + newlines(row.content.slice(0, Math.max(0, row.content.indexOf(content))));
+  const endLine = startLine + newlines(content);
+  return { ...row, content, start_line: startLine, end_line: endLine, header: row.header.replace(/\| Lines: \d+-\d+ \|/, () => `| Lines: ${startLine}-${endLine} |`) };
 }
 
 export function buildFtsMatchExpression(terms: readonly string[], operator: "OR" | "AND" = "OR"): string | null {
@@ -555,11 +602,11 @@ export function createRagService(deps: {
       }
 
       const fetchChunk = db.prepare("SELECT id, rel_path, start_line, end_line, header, content FROM rag_chunks WHERE id = ?");
-      type ChunkRow = { id: string; rel_path: string; start_line: number; end_line: number; header: string; content: string };
 
       // Stage 4.5: optional cross-encoder rerank of the top fused candidates.
       const candidates = fused.slice(0, RERANK_CANDIDATES).flatMap((f) => {
-        const row = fetchChunk.get(f.id) as ChunkRow | undefined;
+        const stored = fetchChunk.get(f.id) as ChunkRow | undefined;
+        const row = stored && narrowed(stored, query);
         return row ? [{ id: f.id, text: `${row.header}\n${row.content}` }] : [];
       });
       const reranked = await tryRerank(query, candidates, signal);
@@ -569,9 +616,13 @@ export function createRagService(deps: {
       const ranked: { header: string; content: string; citation: RagCitation; termHits: number }[] = [];
       const lowerTerms = terms.map((t) => t.toLowerCase());
 
+      let room = Math.min(options.maxChars ?? MAX_CONTEXT_CHARS, MAX_CONTEXT_CHARS);
       for (const item of top) {
-        const row = fetchChunk.get(item.id) as ChunkRow | undefined;
-        if (!row) continue;
+        const stored = fetchChunk.get(item.id) as ChunkRow | undefined;
+        if (!stored) continue;
+        const row = narrowed(stored, query);
+        if (ranked.length > 0 && row.content.length > room) break;
+        room -= row.content.length;
         const hay = `${row.header}\n${row.content}`.toLowerCase();
         const termHits = lowerTerms.filter((t) => hay.includes(t)).length;
         ranked.push({

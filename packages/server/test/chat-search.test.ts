@@ -38,6 +38,13 @@ describe("search in old chats", () => {
     store.close();
   });
 
+  it.each(["회의", "データ", "ガイド", "हिन्दी", "йогурт", "ёлка", "ελλάδα", "مُحَمَّد", "Việt", "Ødegård"])("finds %s", (word) => {
+    const { store, chat, found } = setup();
+    const c = chat("Chat", `x ${word} y`);
+    expect(found(word)).toEqual([c.id]);
+    store.close();
+  });
+
   it("puts chats named for it first", () => {
     const { store, chat, found } = setup();
     const said = chat("Something else", "budget budget budget");
@@ -63,6 +70,7 @@ describe("search in old chats", () => {
   it("covers chats written before the search existed", () => {
     const file = path.join(tempDir("co-old-db-"), "old.db");
     const db = new DatabaseSync(file);
+    db.exec("BEGIN"); // one disk write, not one per statement: slow disks took half a minute
     db.exec("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)");
     for (const m of MIGRATIONS.filter((x) => x.version < 20)) {
       db.exec(m.sql);
@@ -70,12 +78,11 @@ describe("search in old chats", () => {
     }
     const at = "2026-12-01T08:00:00.000Z";
     db.prepare("INSERT INTO conversations (id, title, created_at, updated_at) VALUES (?, 'Old', ?, ?)").run("6f1f7f1e-0000-4000-8000-000000000001", at, at);
-    db.exec("BEGIN"); // one disk write, not one per statement: slow disks took half a minute
     db.prepare("INSERT INTO messages (id, conversation_id, seq, role, content, status, created_at) VALUES (?, ?, 1, 'user', 'about pomegranates', 'complete', ?)").run("6f1f7f1e-0000-4000-8000-000000000002", "6f1f7f1e-0000-4000-8000-000000000001", at);
+    db.exec("COMMIT");
     db.close();
     const store = openStore(file);
     expect(store.searchConversations("pomegranate")).toHaveLength(1);
     store.close();
   });
 });
-    db.exec("COMMIT");

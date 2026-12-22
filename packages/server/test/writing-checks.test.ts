@@ -49,6 +49,14 @@ describe("parseConstraints", () => {
     ["Replace these 3 words with synonyms", {}],
     ["Make 5 points about privacy", {}],
     ["Write about it", {}],
+    ["Write a 1,500-word essay", { minWords: 1125, maxWords: 1875 }],
+    ["between 1.000 and 1.500 words", { minWords: 1000, maxWords: 1500 }],
+    ["under 1\u00a0200 words", { maxWords: 1200 }],
+    ["Write 1 500 words on X", {}], // one number or two? better no check than the wrong one
+    ["In 2025, 300 words was the norm. Keep it under 80 words", { maxWords: 80 }],
+    ["Rewrite this email: send an abstract (at most 50 words) and the three paragraphs", {}],
+    ["Shorten this to under 90 words:\n\nPlease send an abstract of 300 words and 5 bullets.", { maxWords: 90 }],
+    ["Proofread the following text:\n\nAbstracts have two paragraphs.\n\nKeep it under 40 words", { maxWords: 40 }],
   ] as const)("%s", (request, expected) => {
     expect(parseConstraints(request)).toEqual(expected);
   });

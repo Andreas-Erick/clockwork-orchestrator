@@ -8,7 +8,8 @@ export const TASK_TRANSITIONS = {
   awaiting_plan_approval: ["running", "planning", "cancelled"],
   running: ["awaiting_tool_approval", "verifying", "failed", "cancelled"],
   awaiting_tool_approval: ["running", "failed", "cancelled"],
-  verifying: ["done", "running", "failed", "cancelled"],
+  /** With parallel steps, one can ask for approval while another is being checked. */
+  verifying: ["done", "running", "awaiting_tool_approval", "failed", "cancelled"],
   done: [],
   failed: [],
   cancelled: [],

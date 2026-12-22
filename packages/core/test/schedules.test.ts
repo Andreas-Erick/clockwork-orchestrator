@@ -26,6 +26,11 @@ describe("schedule occurrences", () => {
     expect(dueOccurrence(base, mon(20, 1))).toBeNull();
   });
 
+  it("isn't silenced by a run recorded while the PC's clock was years ahead, but doesn't repeat one a small correction moved back", () => {
+    expect(dueOccurrence({ ...base, lastRunAt: "2030-01-01T08:00:00.000Z" }, mon(9))).toEqual(mon(8, 0));
+    expect(dueOccurrence({ ...base, lastRunAt: mon(8, 2).toISOString() }, mon(8, 0))).toBeNull();
+  });
+
   it("describes the days in plain words and validates the time", () => {
     expect(describeSchedule(weekdays)).toBe("Weekdays at 08:00");
     expect(describeSchedule({ time: "18:30", days: [0, 1, 2, 3, 4, 5, 6] })).toBe("Every day at 18:30");

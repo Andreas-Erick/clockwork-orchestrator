@@ -5,6 +5,7 @@ import { useModalDialog } from "../lib/hooks.ts";
 import { changedParagraphs } from "../lib/lesson-view.ts";
 import { NeedsModel } from "./NeedsModel.tsx";
 import { EDIT_PRESETS, acceptedOf, segmentsOf, tally, type EditStatus } from "../lib/edit-view.ts";
+import { decodeTextFile } from "../lib/typed-text.ts";
 
 interface Props {
   readonly open: boolean;
@@ -57,7 +58,7 @@ export function EditorSheet({ open, initialText, onGetModel, selection, onClose 
     setError(null);
     try {
       setBusy(`Opening ${file.name}…`);
-      const content = file.name.toLowerCase().endsWith(".pdf") ? (await api.extractDocument(file)).text : await file.text();
+      const content = file.name.toLowerCase().endsWith(".pdf") ? (await api.extractDocument(file)).text : decodeTextFile(new Uint8Array(await file.arrayBuffer()));
       if (content.length > MAX_EDIT_TEXT) setNote(`${file.name} is long: only the first ${MAX_EDIT_TEXT.toLocaleString("en-US")} characters were opened.`);
       setText(content.slice(0, MAX_EDIT_TEXT));
       setFileName(file.name.replace(/\.pdf$/i, ".txt"));
@@ -148,7 +149,7 @@ export function EditorSheet({ open, initialText, onGetModel, selection, onClose 
                   <label htmlFor="editor-text">
                     Text{fileName ? ` · ${fileName}` : ""} <span style={hint}>({text.length.toLocaleString("en-US")} / {MAX_EDIT_TEXT.toLocaleString("en-US")} characters)</span>
                   </label>
-                  <textarea id="editor-text" data-autofocus rows={14} value={text} maxLength={MAX_EDIT_TEXT} onChange={(e) => setText(e.target.value)} placeholder="Paste your email, essay or paper here, or open a file." />
+                  <textarea id="editor-text" data-autofocus rows={14} value={text} readOnly={busy !== null} maxLength={MAX_EDIT_TEXT} onChange={(e) => setText(e.target.value)} placeholder="Paste your email, essay or paper here, or open a file." />
                 </div>
                 <div style={{ display: "flex", gap: "var(--s-2)", flexWrap: "wrap", alignItems: "center" }}>
                   <label className="btn btn--quiet">

@@ -357,9 +357,19 @@ const FsEditInput = z.strictObject({
   content: z.string().max(1_000_000).optional(),
 });
 
+/** The file's text. Another encoding is refused: writing it back would replace every æ, é or £ in it. */
+function utf8Text(bytes: Buffer, name: string): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch (err) {
+    throw new AppError("validation_failed", `${name} isn't saved as UTF-8 text, so editing it would damage its special characters. Save it as UTF-8 first.`, { cause: err });
+  }
+}
+
 async function computeFsEditPreview(args: z.output<typeof FsEditInput>, ctx: ToolContext): Promise<Extract<ToolPreview, { kind: "write" }>> {
   const file = await resolveInside(ctx.rootReal, args.path);
-  const before = await readFile(file, "utf8").catch(() => null);
+  const bytes = await readFile(file).catch(() => null);
+  const before = bytes && utf8Text(bytes, args.path);
   if (before === null) throw new AppError("not_found", `${args.path} does not exist yet; use fs_write to create a new file.`);
   let after: string;
   if (args.content !== undefined) {

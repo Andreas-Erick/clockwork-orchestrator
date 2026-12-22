@@ -3,10 +3,18 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { BackgroundStatus } from "@co/core";
-import { loadSettings, onWindowClose, runningInWords, saveSettings, trayTooltip, whenInWords, type DesktopSettings } from "../src/background.ts";
+import { loadSettings, mayReload, onWindowClose, runningInWords, saveSettings, trayTooltip, whenInWords, type DesktopSettings } from "../src/background.ts";
 
 const idle: BackgroundStatus = { schedulesOn: 0, nextRunAt: null, activeGoals: [], toReview: 0, lastSkip: null };
 const settings: DesktopSettings = { schemaVersion: 1, keepRunning: true, explained: true, hotkey: "Control+Shift+Space" };
+
+describe("a page that crashed", () => {
+  it("is loaded again, but not endlessly when it keeps crashing", () => {
+    expect(mayReload([], 1_000)).toBe(true);
+    expect(mayReload([1_000, 2_000, 3_000], 4_000)).toBe(false);
+    expect(mayReload([1_000, 2_000, 3_000], 400_000)).toBe(true);
+  });
+});
 
 describe("closing the window", () => {
   it.each([

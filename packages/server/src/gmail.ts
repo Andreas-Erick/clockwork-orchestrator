@@ -191,7 +191,8 @@ function collectAttachments(part: Part, out: string[]): string[] {
 export function messageText(payload: Part | undefined): string {
   if (!payload) return "";
   const plain = findPart(payload, "text/plain");
-  if (plain?.body?.data) return decodeBase64Url(plain.body.data).slice(0, MAX_EMAIL_TEXT_CHARS).trim();
+  const plainText = plain?.body?.data ? decodeBase64Url(plain.body.data).slice(0, MAX_EMAIL_TEXT_CHARS).trim() : "";
+  if (plainText) return plainText; // some senders add a blank text part next to the real HTML one
   const html = findPart(payload, "text/html");
   if (html?.body?.data) return htmlToText(decodeBase64Url(html.body.data));
   return "";
@@ -614,7 +615,9 @@ export async function createGmailService(opts: {
   async function onCallback(p: PendingConnect, req: IncomingMessage, res: ServerResponse): Promise<void> {
     const reply = (status: number, title: string, detail: string, then?: () => void) => {
       res.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" });
-      res.end(callbackPage(title, detail), then);
+      res.end(callbackPage(title, detail));
+      // Also when the tab was closed before the answer was ready; the page itself is only a courtesy then.
+      if (then) res.destroyed ? then() : res.once("close", then);
     };
     const finish = () => {
       if (pending === p) closePending();

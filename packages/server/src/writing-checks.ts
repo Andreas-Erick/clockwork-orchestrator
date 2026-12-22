@@ -55,8 +55,30 @@ const NUMBER_WORDS: Readonly<Record<string, number>> = { one: 1, a: 1, single: 1
 const N = String.raw`(\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|a single|single|a)`;
 const num = (s: string): number => (/single$/i.test(s) ? 1 : (NUMBER_WORDS[s.toLowerCase()] ?? Number(s)));
 
+/** "Rewrite this email: …" names what follows as material, not as instructions. */
+const INTRODUCES_MATERIAL = /\b(?:this|these|the following|below)\b[^:\n]{0,80}:/i;
+/** A message this long carries material even when nothing introduces it. */
+const LONG_REQUEST_CHARS = 1_500;
+
+/** The user's own words in a request that also carries a text to work on: what comes before it, and a closing line after it. */
+function instructionOf(request: string): string {
+  const text = request.trim();
+  const newline = text.indexOf("\n");
+  const intro = INTRODUCES_MATERIAL.exec(text.slice(0, 500));
+  const introEnd = intro ? intro.index + intro[0].length : -1;
+  const end = introEnd > 0 ? introEnd : text.length > LONG_REQUEST_CHARS && newline > 0 ? newline : text.length;
+  // With a single paragraph after the introduction, that paragraph is the material.
+  const after = text.slice(end).trim().split(/\n\s*\n/);
+  return after.length > 1 ? `${text.slice(0, end)}\n${after.at(-1)!}` : text.slice(0, end);
+}
+
+/** "1,500", "1.500" and "1 500" (with a fixed space) are one number; with a normal space it can't be told, so it is left out. */
+const plainNumbers = (text: string): string =>
+  text.replace(/(?<=\b\d{1,3})[,.\u00a0\u202f](?=\d{3}\b)/g, "").replace(/\b\d{1,3} \d{3}(?=[- ]words?\b)/gi, "");
+
 /** Limits stated in a request: "under 120 words", "80–120 words", "about 200 words", "5 bullet points", "one paragraph". */
-export function parseConstraints(request: string): WritingConstraints {
+export function parseConstraints(message: string): WritingConstraints {
+  const request = plainNumbers(instructionOf(message));
   const out: { minWords?: number; maxWords?: number; bullets?: number; paragraphs?: number } = {};
   const range = new RegExp(String.raw`\b(?:between\s+)?(\d{1,5})\s*(?:-|–|—|to|and)\s*(\d{1,5})\s+words\b`, "i").exec(request);
   const upTo = new RegExp(String.raw`\b(?:under|below|less than|fewer than|no more than|not more than|at most|max(?:imum)?|up to|within)\s+(\d{1,5})\s+words\b`, "i").exec(request);

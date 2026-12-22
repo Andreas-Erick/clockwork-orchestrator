@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { putBack } from "../lib/typed-text.ts";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { GLTFLoader, type GLTF } from "three/addons/loaders/GLTFLoader.js";
@@ -1786,9 +1787,11 @@ export default function AtelierFloor({
     const trimmed = quickPrompt.trim();
     if (!trimmed || quickSending) return;
     setQuickSending(true);
+    // Cleared now, not when the reply has ended: the next message may be half typed by then.
+    setQuickPrompt("");
     try {
       const ok = quickMode === "chat" ? await onSendChat(trimmed) : await onDelegateTask(trimmed);
-      if (ok) setQuickPrompt("");
+      if (!ok) setQuickPrompt((now) => putBack(now, trimmed));
     } finally {
       setQuickSending(false);
     }

@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { reportFileName, type ResearchGathered, type ResearchPlan, type ResearchReportEvent } from "@co/core";
+import { ResearchGathered, reportFileName, type ResearchPlan, type ResearchReportEvent } from "@co/core";
 import { startFakeServer } from "../../providers/test/fake-server.ts";
 import { withinBudget } from "../src/research.ts";
 import { makePdf } from "./make-pdf.ts";
@@ -30,6 +30,7 @@ async function fakeWeb() {
               abstract_inverted_index: { Recall: [0], rose: [1], to: [2], "74%.": [3] },
               open_access: { oa_url: null },
             },
+            ...(url.includes("broken") ? [{ id: "not an address", display_name: "Broken link" }, { id: "https://openalex.org/W2", doi: "https://doi.org/10.1000/2", display_name: "Empty link", open_access: { oa_url: "" } }] : []),
           ],
         }),
       );
@@ -42,6 +43,10 @@ async function fakeWeb() {
     if (url === "/paper.pdf") {
       res.writeHead(200, { "content-type": "application/pdf" });
       return void res.end(makePdf([["Cover page of the paper"], ["Recall rose by 13 points with chunking"]]));
+    }
+    if (url === "/app") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      return void res.end('<html><head><title>App</title></head><body><div id="root"></div></body></html>');
     }
     if (url === "/page") {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
@@ -163,6 +168,21 @@ describe("what the writer gets to read", () => {
     expect(prompt).toContain("A. Novak"); // still citable without the title page
     expect(prompt.length).toBeLessThan(12_000);
     expect(events.find((e) => e.type === "page")).toMatchObject({ detail: expect.stringMatching(/passages used$/) });
+  });
+
+  it("uses the summary of a page that turns out blank, and says so", async () => {
+    const { app, web, writerCalls } = await setup();
+    const events = await report(app, { sources: [source(`${web.server.url}/app`, { snippet: "Recall rose by 13 points." })] });
+    expect(writerCalls[0]!.messages[1]!.content).toContain("Recall rose by 13 points.");
+    expect(events.find((e) => e.type === "page")).toMatchObject({ ok: false, detail: expect.stringContaining("no readable text") });
+  });
+
+  it("leaves out a search result without a usable link and keeps the others", async () => {
+    const { app } = await setup();
+    const res = await postJson(app, "/api/research/gather", { question: "Does chunking improve recall?", steps: [{ question: "Recall?", query: "broken links", source: "scholar" }] });
+    const found = ResearchGathered.parse(await res.json());
+    expect(found.candidates.map((c) => c.url)).toEqual(["https://doi.org/10.1000/chunk.2026", "https://doi.org/10.1000/2"]);
+    expect(found.problems).toEqual(['1 result for "broken links" had no usable link and was left out.']);
   });
 
   it("gives passages of an online PDF their page, and catches a page it never showed", async () => {

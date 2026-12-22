@@ -41,6 +41,14 @@ export function onWindowClose(status: BackgroundStatus | null, settings: Desktop
   return settings.explained ? "hide" : "explain";
 }
 
+const RELOADS = 3;
+const RELOADS_WITHIN_MS = 5 * 60_000;
+
+/** Whether to load the page again after it crashed, given when that was done before. A page that keeps crashing is left alone. */
+export function mayReload(before: readonly number[], now: number): boolean {
+  return before.filter((t) => now - t < RELOADS_WITHIN_MS).length < RELOADS;
+}
+
 const shorten = (s: string, max: number) => (s.length <= max ? s : `${s.slice(0, max - 1)}…`);
 const inQuotes = (goal: string) => `“${shorten(goal.replace(/\s+/g, " "), 80)}”`;
 

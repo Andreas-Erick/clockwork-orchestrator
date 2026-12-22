@@ -4,6 +4,9 @@
  * and only move forward.
  */
 
+/** Lower case for A-Z only. toLowerCase() makes "İ" two characters long, which would shift every position after it. */
+const asciiLower = (s: string): string => s.replace(/[A-Z]+/g, (c) => c.toLowerCase());
+
 const isWordChar = (c: string | undefined) => c !== undefined && /\w/.test(c);
 
 /** Where the next `<tag` opening starts at or after `from` in lower-cased text, honouring a name boundary. */
@@ -32,7 +35,7 @@ function nextClosing(lower: string, tag: string, from: number): { start: number;
  * (like a regex \b), "space" only ">" or whitespace.
  */
 export function tagBlocks(xml: string, tag: string, attrs: "word" | "space" = "word"): string[] {
-  const lower = xml.toLowerCase();
+  const lower = asciiLower(xml);
   const name = tag.toLowerCase();
   const out: string[] = [];
   let from = 0;
@@ -51,7 +54,7 @@ export function tagBlocks(xml: string, tag: string, attrs: "word" | "space" = "w
 
 /** Replaces every <tag>…</tag> block with a space; an unclosed one is dropped through the end. */
 export function removeTagBlocks(html: string, tag: string): string {
-  const lower = html.toLowerCase();
+  const lower = asciiLower(html);
   const name = tag.toLowerCase();
   let out = "";
   let from = 0;
