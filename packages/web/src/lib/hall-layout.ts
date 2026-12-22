@@ -148,14 +148,14 @@ export interface FloorSlot extends Vec2 {
 }
 
 /**
- * Brass chandeliers: the hero piece on the aisle centre line in front of the dais, where it frames the core
- * from the overview and the core close-up without crossing either camera's line of sight, and a smaller pair
- * over the entrance bays beside the windows. The aisle nearer the entrance stays clear: a fixture there sat in
- * the middle of the default overview.
+ * Brass chandeliers: a pair either side of the dais steps, framing the tower clock without covering it or the
+ * status board from the overview, and a smaller pair over the entrance bays beside the windows. The aisle itself
+ * stays clear: a fixture there sat in the middle of the default overview.
  */
 export const CHANDELIER = { width: 1.05, height: 0.95 } as const;
 export const CHANDELIER_SLOTS: readonly (Vec2 & { readonly scale: number })[] = [
-  { x: 0, z: -7.0, scale: 1 },
+  { x: -3.0, z: -6.3, scale: 0.9 },
+  { x: 3.0, z: -6.3, scale: 0.9 },
   { x: -4.3, z: 7.7, scale: 0.8 },
   { x: 4.3, z: 7.7, scale: 0.8 },
 ];
@@ -210,6 +210,33 @@ export const GEAR_CLUSTERS: readonly { readonly x: number; readonly y: number }[
 
 /** Split-flap status board above the back-lit grille. */
 export const STATUS_BOARD = { width: 6.4, height: 0.38, y: 3.79, cells: 52 } as const;
+
+/** Back-lit tower clock in the window behind the core. */
+export const TOWER_CLOCK = { radius: 1.32, y: 2.06 } as const;
+
+/** Opening view: just inside the entrance, below the ceiling beams, looking down the aisle to the dais. */
+export const OVERVIEW_CAMERA = { position: { x: 0, y: 3.55, z: 11.2 }, lookAt: { x: 0, y: 1.25, z: -4 } } as const;
+
+/** Centres of the light pools along the aisle, baked into the floor and followed by the dust motes. */
+export const AISLE_POOL_Z: readonly number[] = [4.2, 0.2, -3.8];
+
+/** Bench footprint that casts the baked floor shadow (the widest bench top). */
+const BENCH_SHADOW = { hx: 0.95, hz: 0.45 } as const;
+
+export interface FloorShadowRect extends Vec2 {
+  readonly hx: number;
+  readonly hz: number;
+  readonly rotY: number;
+}
+
+/** Everything fixed that rests on the floor, for the baked contact shadows. */
+export function floorShadowRects(): FloorShadowRect[] {
+  return [
+    ...[...Object.values(HALL_STATIONS), ...HALL_WORKBENCHES].map((b) => ({ x: b.pos.x, z: b.pos.z, rotY: b.rotY, ...BENCH_SHADOW })),
+    ...furnishingFootprints().map((f) => ({ x: f.x, z: f.z, hx: f.hx * 0.8, hz: f.hz * 0.8, rotY: 0 })),
+    { x: 0, z: DAIS.centerZ, hx: DAIS.width / 2, hz: DAIS.depth / 2, rotY: 0 },
+  ];
+}
 
 /** Floor footprint (half-extents in x/z after rotation) of every free-standing furnishing, for clearance checks. */
 export function furnishingFootprints(): { readonly id: string; readonly x: number; readonly z: number; readonly hx: number; readonly hz: number }[] {

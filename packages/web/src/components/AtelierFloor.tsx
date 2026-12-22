@@ -13,11 +13,15 @@ import {
   RACK_POSITIONS,
   coreAgentSlot,
   hallWaypoint,
+  OVERVIEW_CAMERA,
+  SCONCE,
 } from "../lib/hall-layout.ts";
 import { buildHallDecor } from "./hall-decor.ts";
 import { buildHallFurnishings } from "./hall-furnishings.ts";
+import { buildFloorShading, buildHallEnvironment, buildTowerClock, makeBlobShadowTexture } from "./hall-light.ts";
 import {
   OFFICE_ASSETS,
+  WALL_WASH_LAMP_V,
   applyHeadLook,
   applyTypingPose,
   attachVisorGlow,
@@ -27,7 +31,7 @@ import {
   fitToBox,
   loadOfficeGlb,
   loadOfficeTexture,
-  makeLightboxTexture,
+  makeGlowSpriteTexture,
   makeWallWashTexture,
   updateGlow,
   type GlowMaterial,
@@ -161,6 +165,12 @@ function createGearGeometry(innerR: number, outerR: number, teeth: number, thick
   return geo;
 }
 
+const overviewPosition = () => new THREE.Vector3(OVERVIEW_CAMERA.position.x, OVERVIEW_CAMERA.position.y, OVERVIEW_CAMERA.position.z);
+const overviewLookAt = () => new THREE.Vector3(OVERVIEW_CAMERA.lookAt.x, OVERVIEW_CAMERA.lookAt.y, OVERVIEW_CAMERA.lookAt.z);
+
+/** Monitor canvases are drawn in 320 × 160 units at this many pixels per unit, so text stays crisp close up. */
+const SCREEN_SCALE = 2;
+
 function paintMonitorCanvas(
   canvas: HTMLCanvasElement,
   tex: THREE.CanvasTexture,
@@ -169,8 +179,9 @@ function paintMonitorCanvas(
 ) {
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
-  const w = canvas.width;
-  const h = canvas.height;
+  ctx.setTransform(SCREEN_SCALE, 0, 0, SCREEN_SCALE, 0, 0);
+  const w = canvas.width / SCREEN_SCALE;
+  const h = canvas.height / SCREEN_SCALE;
   ctx.fillStyle = palette.screenBg;
   ctx.fillRect(0, 0, w, h);
 
@@ -186,10 +197,13 @@ function paintMonitorCanvas(
   ctx.lineWidth = 4;
   ctx.strokeRect(2, 2, w - 4, h - 4);
 
+  // Title bar: a dim wash of the state colour with the colour itself in the text and the rule below, so a
+  // floor full of idle screens doesn't outshine the room.
   ctx.fillStyle = ctx.strokeStyle;
+  ctx.globalAlpha = 0.2;
   ctx.fillRect(4, 4, w - 8, 28);
-
-  ctx.fillStyle = "#081012";
+  ctx.globalAlpha = 1;
+  ctx.fillRect(4, 31, w - 8, 1.5);
   ctx.font = "bold 15px Consolas, monospace";
   ctx.fillText(station.label.toUpperCase().slice(0, 26), 12, 23);
 
@@ -207,6 +221,84 @@ function paintMonitorCanvas(
   });
 
   tex.needsUpdate = true;
+}
+
+/** A drafted gear train on blueprint paper, for the planning desk. */
+function paintBlueprint(): HTMLCanvasElement {
+  const c = document.createElement("canvas");
+  c.width = 512;
+  c.height = 273;
+  const g = c.getContext("2d");
+  if (!g) return c;
+  g.fillStyle = "#143a5e";
+  g.fillRect(0, 0, 512, 273);
+  g.strokeStyle = "rgba(190,220,245,0.14)";
+  g.lineWidth = 1;
+  g.beginPath();
+  for (let x = 16; x < 512; x += 16) g.moveTo(x, 0), g.lineTo(x, 273);
+  for (let y = 16; y < 273; y += 16) g.moveTo(0, y), g.lineTo(512, y);
+  g.stroke();
+  g.strokeStyle = "rgba(225,240,252,0.85)";
+  g.lineWidth = 2;
+  g.strokeRect(12, 12, 488, 249);
+  g.strokeRect(372, 213, 128, 48);
+  const gear = (cx: number, cy: number, r: number, teeth: number) => {
+    g.beginPath();
+    for (let i = 0; i < teeth * 4; i++) {
+      const a = (i / (teeth * 4)) * Math.PI * 2;
+      const rr = i % 4 < 2 ? r + 8 : r;
+      g.lineTo(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr);
+    }
+    g.closePath();
+    g.stroke();
+    for (const k of [0.7, 0.2]) {
+      g.beginPath();
+      g.arc(cx, cy, r * k, 0, Math.PI * 2);
+      g.stroke();
+    }
+    g.setLineDash([8, 4, 2, 4]);
+    g.beginPath();
+    g.moveTo(cx - r - 18, cy), g.lineTo(cx + r + 18, cy);
+    g.moveTo(cx, cy - r - 18), g.lineTo(cx, cy + r + 18);
+    g.stroke();
+    g.setLineDash([]);
+  };
+  gear(150, 136, 78, 22);
+  gear(288, 104, 48, 14);
+  gear(376, 142, 34, 10);
+  g.fillStyle = "rgba(225,240,252,0.85)";
+  g.font = "14px Consolas, monospace";
+  g.fillText("GEAR TRAIN", 382, 234);
+  g.fillText("SHEET 1 OF 3", 382, 252);
+  return c;
+}
+
+/** Key caps for the bench keyboards: round typewriter keys on a dark deck. */
+function paintKeyboard(): HTMLCanvasElement {
+  const c = document.createElement("canvas");
+  c.width = 448;
+  c.height = 176;
+  const g = c.getContext("2d");
+  if (!g) return c;
+  g.fillStyle = "#17120e";
+  g.fillRect(0, 0, 448, 176);
+  for (let row = 0; row < 4; row++) {
+    for (let k = 0; k < 13; k++) {
+      const x = 26 + k * 32 + (row % 2) * 12;
+      const y = 24 + row * 34;
+      g.fillStyle = "#a98548";
+      g.beginPath();
+      g.arc(x, y, 13, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = "#e9dfc8";
+      g.beginPath();
+      g.arc(x, y, 10, 0, Math.PI * 2);
+      g.fill();
+    }
+  }
+  g.fillStyle = "#a98548";
+  g.fillRect(120, 154, 208, 14);
+  return c;
 }
 
 function beaconHex(beacon: BeaconKind, palette: ThemePalette): number {
@@ -329,8 +421,8 @@ export default function AtelierFloor({
     targetCamPos: THREE.Vector3;
   }>({
     active: false,
-    targetLookAt: new THREE.Vector3(0, 0.8, -4),
-    targetCamPos: new THREE.Vector3(0, 5.4, 11.5),
+    targetLookAt: overviewLookAt(),
+    targetCamPos: overviewPosition(),
   });
 
   const customGlbLoaderRef = useRef<((buffer: ArrayBuffer | null) => void) | null>(null);
@@ -367,8 +459,8 @@ export default function AtelierFloor({
     cameraGlideRef.current = {
       active: true,
       // From the entrance, looking down the aisle to the dais.
-      targetLookAt: new THREE.Vector3(0, 0.8, -4),
-      targetCamPos: new THREE.Vector3(0, 5.4, 11.5),
+      targetLookAt: overviewLookAt(),
+      targetCamPos: overviewPosition(),
     };
   }, []);
 
@@ -400,7 +492,7 @@ export default function AtelierFloor({
     scene.fog = new THREE.FogExp2(palette.fog, 0.018); // thinner: the hall is ~23 m deep from the entrance
 
     const camera = new THREE.PerspectiveCamera(42, Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight), 0.1, 80);
-    camera.position.set(0, 5.4, 11.5);
+    camera.position.copy(overviewPosition());
 
     let renderer: THREE.WebGLRenderer;
     try {
@@ -423,7 +515,7 @@ export default function AtelierFloor({
     controls.minDistance = 2.6;
     controls.maxDistance = 22;
     controls.maxPolarAngle = Math.PI * 0.47;
-    controls.target.set(0, 0.8, -4);
+    controls.target.copy(overviewLookAt());
 
     let userInteracting = false;
     const onControlStart = () => {
@@ -438,36 +530,26 @@ export default function AtelierFloor({
 
     // ---------- Lighting (zero shadow maps) ----------
     // Value ladder: lit aisle floor brightest, walls a step down (washes), racks silhouetted
-    // against the back-lit dais. Ambient is kept low so those steps actually read.
+    // against the back-lit dais. Ambient light and reflections come from a captured hall, which costs less per
+    // pixel than the hemisphere and rim lights it replaced and gives the brass something to reflect.
     const darkRoom = theme !== "paper";
-    const hemi = new THREE.HemisphereLight(darkRoom ? 0x9fb7c2 : 0xffffff, palette.floorMain, darkRoom ? 0.55 : 1.1);
-    scene.add(hemi);
+    const environment = buildHallEnvironment(renderer, theme);
+    scene.environment = environment.texture;
+    scene.environmentIntensity = darkRoom ? 0.8 : 0.75;
 
-    const keyLight = new THREE.DirectionalLight(theme === "walnut" ? 0xffe2b0 : 0xf4f9fa, darkRoom ? 1.0 : 1.25);
+    const keyLight = new THREE.DirectionalLight(theme === "walnut" ? 0xffe2b0 : 0xf4f0ea, darkRoom ? 0.9 : 1.25);
     keyLight.position.set(4, 10, 8);
     scene.add(keyLight);
-
-    const rimLight = new THREE.DirectionalLight(palette.accent, darkRoom ? 0.35 : 0.2);
-    rimLight.position.set(-4, 6, -10);
-    scene.add(rimLight);
 
     const coreGlowLight = new THREE.PointLight(palette.accent, 1.6, 7, 1.6);
     coreGlowLight.position.set(CORE_POS.x, DAIS.height + 1.6, CORE_POS.z);
     scene.add(coreGlowLight);
 
-    // Warm pools down the aisle from recessed ceiling lights (no visible fixture: a pendant
-    // between the entrance camera and the dais would block the view of the core).
+    // The hall's lamp colour. The pools down the aisle are baked into the floor (hall-light.ts).
     const poolColor = theme === "graphite" ? 0xffe8c8 : theme === "walnut" ? 0xffdcae : 0xfff6e8;
-    const aisleSpotZ = [4.2, 0.2, -3.8] as const;
-    for (const z of aisleSpotZ) {
-      const spot = new THREE.SpotLight(poolColor, darkRoom ? 42 : 12, 9, 0.6, 0.7, 2);
-      spot.position.set(0, HALL.height - 0.25, z);
-      spot.target.position.set(0, 0, z);
-      scene.add(spot, spot.target);
-    }
 
     // Back light behind the racks: rims their edges and lights the dais from behind.
-    const backlightColor = theme === "graphite" ? 0xffcf8f : theme === "walnut" ? 0xffc27a : 0xfff0d6;
+    const backlightColor = theme === "graphite" ? 0xffc682 : theme === "walnut" ? 0xffc27a : 0xfff0d6;
     const backLight = new THREE.PointLight(backlightColor, darkRoom ? 9 : 4, 8, 2);
     backLight.position.set(0, 2.4, HALL.zBack + 0.9);
     scene.add(backLight);
@@ -507,9 +589,9 @@ export default function AtelierFloor({
       new THREE.MeshStandardMaterial({
         color: palette.brass,
         emissive: palette.brass,
-        emissiveIntensity: darkRoom ? 0.18 : 0.04,
-        roughness: 0.35,
-        metalness: 0.85,
+        emissiveIntensity: darkRoom ? 0.03 : 0.02,
+        roughness: 0.3,
+        metalness: 1,
       }),
     );
     const pilasterMat = trackMat(new THREE.MeshStandardMaterial({ color: darkRoom ? 0x5a3f2c : 0xb59a78, roughness: 0.55, metalness: 0.1 }));
@@ -532,9 +614,9 @@ export default function AtelierFloor({
     const washMat = trackMat(
       new THREE.MeshBasicMaterial({
         map: washTex,
-        color: poolColor,
+        color: darkRoom ? 0xffb066 : poolColor,
         transparent: true,
-        opacity: darkRoom ? 0.6 : 0.14,
+        opacity: darkRoom ? 0.55 : 0.14,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       }),
@@ -545,35 +627,25 @@ export default function AtelierFloor({
         addBox(0.18, HALL.height, 0.36, sx * (halfW - 0.09), HALL.height / 2, z, pilasterMat);
         addBox(0.32, 0.06, 0.4, x, 0.2, z, brassMat);
         addBox(0.32, 0.06, 0.4, x, HALL.height - 0.4, z, brassMat);
-        const wash = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(2.8, 3.2)), washMat);
-        wash.position.set(sx * (halfW - 0.02), 1.75, z);
+        const washH = 4;
+        const wash = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(3.4, washH)), washMat);
+        wash.position.set(sx * (halfW - 0.02), SCONCE.y + 0.05 - washH * (0.5 - WALL_WASH_LAMP_V), z);
         wash.rotation.y = -sx * (Math.PI / 2);
         scene.add(wash);
       }
     }
 
     // The dais: core and racks raised at the far end, with a brass nosing and a task-state lip.
-    const daisMat = trackMat(new THREE.MeshStandardMaterial({ color: darkRoom ? 0x1a1411 : 0xcfc3ae, roughness: 0.5, metalness: 0.2 }));
+    // Its own, weaker reflections: at the overview's grazing angle the full-strength bright window turned the top white.
+    const daisMat = trackMat(
+      new THREE.MeshStandardMaterial({ color: darkRoom ? 0x1c120c : 0xcfc3ae, roughness: 0.6, metalness: 0, envMap: environment.texture, envMapIntensity: darkRoom ? 0.2 : 0.75 }),
+    );
     addBox(DAIS.width, DAIS.height, DAIS.depth, 0, DAIS.height / 2, DAIS.centerZ, daisMat);
     addBox(DAIS.width + 0.04, 0.04, 0.06, 0, DAIS.height, DAIS_FRONT_Z, brassMat);
     const daisGlow = trackMat(createGlowMaterial(0.9));
     const daisLip = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(DAIS.width * 0.96, 0.08)), daisGlow);
     daisLip.position.set(0, DAIS.height * 0.5, DAIS_FRONT_Z + 0.004);
     scene.add(daisLip);
-
-    // Back-lit grille behind the racks, framed in brass.
-    const lightboxW = 7.6;
-    const lightboxH = 2.9;
-    const lightboxY = DAIS.height + 0.25 + lightboxH / 2;
-    const lightbox = new THREE.Mesh(
-      trackGeo(new THREE.PlaneGeometry(lightboxW, lightboxH)),
-      trackMat(new THREE.MeshBasicMaterial({ map: trackTex(makeLightboxTexture()), color: backlightColor })),
-    );
-    lightbox.position.set(0, lightboxY, HALL.zBack + 0.04);
-    scene.add(lightbox);
-    addBox(lightboxW + 0.12, 0.06, 0.06, 0, lightboxY + lightboxH / 2 + 0.03, HALL.zBack + 0.06, brassMat);
-    addBox(lightboxW + 0.12, 0.06, 0.06, 0, lightboxY - lightboxH / 2 - 0.03, HALL.zBack + 0.06, brassMat);
-    for (const sx of [-1, 1]) addBox(0.06, lightboxH + 0.12, 0.06, sx * (lightboxW / 2 + 0.03), lightboxY, HALL.zBack + 0.06, brassMat);
 
     // Furnishings: aisle runner, grandfather clock (shows the real local time), framed paintings.
     const decor = buildHallDecor({
@@ -586,6 +658,9 @@ export default function AtelierFloor({
       trackTex,
       alive: () => !disposed,
     });
+    const lightDeps = { scene, theme, brass: brassMat, maxAnisotropy: renderer.capabilities.getMaxAnisotropy(), trackGeo, trackMat, trackTex, alive: () => !disposed };
+    buildFloorShading(lightDeps, backlightColor, poolColor);
+    const towerClock = buildTowerClock(lightDeps, backlightColor, trackTex(makeGlowSpriteTexture()));
 
     // ---------- Central GPU Escapement Core ----------
     const coreGroup = new THREE.Group();
@@ -604,18 +679,18 @@ export default function AtelierFloor({
       new THREE.MeshStandardMaterial({
         color: palette.brass,
         emissive: palette.brass,
-        emissiveIntensity: 0.12,
-        roughness: 0.32,
-        metalness: 0.82,
+        emissiveIntensity: 0.03,
+        roughness: 0.3,
+        metalness: 1,
       }),
     );
     const gearMatAccent = trackMat(
       new THREE.MeshStandardMaterial({
         color: palette.accent,
         emissive: palette.accent,
-        emissiveIntensity: 0.22,
-        roughness: 0.28,
-        metalness: 0.75,
+        emissiveIntensity: 0.08,
+        roughness: 0.26,
+        metalness: 0.9,
       }),
     );
 
@@ -669,6 +744,7 @@ export default function AtelierFloor({
     const pickables: THREE.Object3D[] = [plinth, mainGear, upperGear];
 
     const deskBodyMat = trackMat(new THREE.MeshStandardMaterial({ color: palette.deskBody, roughness: 0.6, metalness: 0.25 }));
+    const jointMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x1c2529, roughness: 0.55, metalness: 0.5 }));
     const deskTopMat = trackMat(new THREE.MeshStandardMaterial({ color: palette.deskTop, roughness: 0.45, metalness: 0.2 }));
     // Procedural desks, kept as invisible pick proxies once the generated desk model loads.
     const deskSlots = new Map<
@@ -679,6 +755,12 @@ export default function AtelierFloor({
     // The dais lip is the core station's status strip.
     deskGlows.set("escapement-core", daisGlow);
 
+    const keyboardTex = trackTex(new THREE.CanvasTexture(paintKeyboard()));
+    keyboardTex.colorSpace = THREE.SRGBColorSpace;
+    keyboardTex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    const keyboardTopMat = trackMat(new THREE.MeshStandardMaterial({ map: keyboardTex, roughness: 0.55, metalness: 0.2 }));
+    const keyboardSideMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x4a3a22, roughness: 0.4, metalness: 0.7 }));
+
     for (const st of sceneModelRef.current.stations) {
       const group = new THREE.Group();
       group.position.set(st.position.x, st.position.y, st.position.z);
@@ -688,32 +770,17 @@ export default function AtelierFloor({
 
       // Screen canvas texture (shared mechanism for crisp virtual monitors)
       const screenCanvas = document.createElement("canvas");
-      screenCanvas.width = 320;
-      screenCanvas.height = 160;
+      screenCanvas.width = 320 * SCREEN_SCALE;
+      screenCanvas.height = 160 * SCREEN_SCALE;
       const screenTex = trackTex(new THREE.CanvasTexture(screenCanvas));
       screenTex.colorSpace = THREE.SRGBColorSpace;
+      screenTex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
       paintMonitorCanvas(screenCanvas, screenTex, st, palette);
 
       let pistons: THREE.Mesh[] | undefined;
       let archiveBooks: THREE.Mesh[] | undefined;
 
       if (st.id !== "escapement-core") {
-        // Subtle contact shadow disc under desk
-        const shadowDisc = new THREE.Mesh(
-          trackGeo(new THREE.CircleGeometry(1.3, 24)),
-          trackMat(
-            new THREE.MeshBasicMaterial({
-              color: 0x000000,
-              transparent: true,
-              opacity: theme === "paper" ? 0.08 : 0.24,
-              depthWrite: false,
-            }),
-          ),
-        );
-        shadowDisc.rotation.x = -Math.PI / 2;
-        shadowDisc.position.y = 0.024;
-        group.add(shadowDisc);
-
         // Desk tabletop & legs
         const tableWidth = st.id === "rag-archive" ? 2.1 : 1.75;
         const tableDepth = st.id === "drafting-table" ? 1.05 : 0.85;
@@ -756,28 +823,27 @@ export default function AtelierFloor({
 
         // Station-specific props
         if (st.id === "drafting-table") {
+          const blueprintTex = trackTex(new THREE.CanvasTexture(paintBlueprint()));
+          blueprintTex.colorSpace = THREE.SRGBColorSpace;
+          blueprintTex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
           const blueprintPad = new THREE.Mesh(
             trackGeo(new THREE.PlaneGeometry(1.35, 0.72)),
-            trackMat(
-              new THREE.MeshStandardMaterial({
-                color: palette.accent,
-                emissive: palette.accent,
-                emissiveIntensity: 0.25,
-                roughness: 0.4,
-              }),
-            ),
+            trackMat(new THREE.MeshStandardMaterial({ map: blueprintTex, emissive: 0xffffff, emissiveMap: blueprintTex, emissiveIntensity: 0.25, roughness: 0.85 })),
           );
           blueprintPad.rotation.x = -Math.PI / 2 + 0.14;
           blueprintPad.position.set(0, 0.8, 0.08);
           group.add(blueprintPad);
         } else if (st.id === "pal-forge") {
+          const sleeveGeo = trackGeo(new THREE.CylinderGeometry(0.095, 0.11, 0.16, 20));
           pistons = [0, 1, 2].map((idx) => {
             const p = new THREE.Mesh(
               trackGeo(new THREE.CylinderGeometry(0.08, 0.08, 0.42, 16)),
               gearMatBrass,
             );
             p.position.set(-0.52 + idx * 0.22, 0.96, 0.16);
-            group.add(p);
+            const sleeve = new THREE.Mesh(sleeveGeo, jointMat);
+            sleeve.position.set(p.position.x, 0.86, 0.16);
+            group.add(p, sleeve);
             return p;
           });
         } else if (st.id === "rag-archive") {
@@ -787,6 +853,12 @@ export default function AtelierFloor({
           shelf.userData = { stationId: st.id };
           group.add(shelf);
           pickables.push(shelf);
+
+          for (const y of [0.8, 1.28, 1.8]) {
+            const board = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.0, 0.025, 0.26)), brassMat);
+            board.position.set(0, y, -0.42);
+            group.add(board);
+          }
 
           archiveBooks = [];
           const bookColors = [palette.accent, palette.brass, palette.violet, palette.ok];
@@ -813,7 +885,7 @@ export default function AtelierFloor({
           // Keyboard pad + status desk lamp on workbenches & dialogue desk
           const kb = new THREE.Mesh(
             trackGeo(new THREE.BoxGeometry(0.56, 0.025, 0.22)),
-            trackMat(new THREE.MeshStandardMaterial({ color: 0x101719, roughness: 0.5 })),
+            [keyboardSideMat, keyboardSideMat, keyboardTopMat, keyboardSideMat, keyboardSideMat, keyboardSideMat],
           );
           kb.position.set(0, 0.79, 0.16);
           group.add(kb);
@@ -860,7 +932,7 @@ export default function AtelierFloor({
         const lineGeo = trackGeo(new THREE.BufferGeometry().setFromPoints([startPt, endPt]));
         const line = new THREE.Line(
           lineGeo,
-          trackMat(new THREE.LineBasicMaterial({ color: palette.ringMetal, transparent: true, opacity: 0.45 })),
+          trackMat(new THREE.LineBasicMaterial({ color: palette.ringMetal, transparent: true, opacity: 0.25 })),
         );
         scene.add(line);
       }
@@ -904,7 +976,11 @@ export default function AtelierFloor({
     // ---------- Articulated Agents Builder ----------
     const agentRuntimes = new Map<string, AgentRuntime>();
     const chassisMat = trackMat(new THREE.MeshStandardMaterial({ color: palette.chassis, roughness: 0.42, metalness: 0.25 }));
-    const jointMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x1c2529, roughness: 0.55, metalness: 0.5 }));
+
+    const blobGeo = trackGeo(new THREE.PlaneGeometry(1.1, 1.1));
+    const blobMat = trackMat(
+      new THREE.MeshBasicMaterial({ map: trackTex(makeBlobShadowTexture()), color: 0x000000, transparent: true, opacity: darkRoom ? 0.85 : 0.35, depthWrite: false }),
+    );
 
     sceneModelRef.current.agents.forEach((ag, idx) => {
       const homeSt = sceneModelRef.current.stations.find((s) => s.id === ag.homeStation) ?? sceneModelRef.current.stations[0]!;
@@ -942,19 +1018,10 @@ export default function AtelierFloor({
       );
 
       // Ground contact shadow
-      const footShadow = new THREE.Mesh(
-        trackGeo(new THREE.CircleGeometry(0.32, 18)),
-        trackMat(
-          new THREE.MeshBasicMaterial({
-            color: 0x000000,
-            transparent: true,
-            opacity: theme === "paper" ? 0.12 : 0.28,
-            depthWrite: false,
-          }),
-        ),
-      );
+      const footShadow = new THREE.Mesh(blobGeo, blobMat);
       footShadow.rotation.x = -Math.PI / 2;
       footShadow.position.y = 0.026;
+      footShadow.renderOrder = -1;
       root.add(footShadow);
 
       const body = new THREE.Group();
@@ -1347,6 +1414,7 @@ export default function AtelierFloor({
       accumRenderMs = 0;
       const t = now * 0.001;
       decor.update(t);
+      towerClock.update();
       furnishings.update(t, dt, model, camera);
 
       // 1. Camera Glide Tween
@@ -1455,7 +1523,9 @@ export default function AtelierFloor({
         // Project station label button to 2D overlay
         const tagBtn = stationTagRefs.current.get(st.id);
         if (tagBtn) {
-          projVec.set(st.position.x, st.id === "escapement-core" ? 2.55 : 2.15, st.position.z);
+          // The core's label sits on the dais step, clear of the tower clock behind it.
+          if (st.id === "escapement-core") projVec.set(CORE_POS.x, 0.1, DAIS_FRONT_Z);
+          else projVec.set(st.position.x, 2.15, st.position.z);
           projVec.project(camera);
           if (projVec.z > 1 || projVec.z < -1) {
             tagBtn.style.opacity = "0";
@@ -1677,6 +1747,7 @@ export default function AtelierFloor({
           mat.dispose();
         }
       });
+      environment.dispose();
       for (const g of geometries) g.dispose();
       for (const m of materials) m.dispose();
       for (const tx of textures) tx.dispose();

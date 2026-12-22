@@ -563,6 +563,15 @@ dialog.drawer[open] { animation: slide-in var(--t-space) var(--ease-out); }
   cursor: grab;
 }
 .atelier__canvas canvas:active { cursor: grabbing; }
+/* Soft vignette: done here because a post-processing pass would cost frames on an integrated GPU. */
+.atelier__canvas::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse at 50% 52%, transparent 55%, rgb(0 0 0 / 0.42) 100%);
+}
+:root[data-theme="paper"] .atelier__canvas::after { opacity: 0.3; }
 
 .atelier__overlay-layer {
   position: absolute;

@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { CLOCK, CLOCK_SLOT, HALL, RUNNER, WALL_ART, framedSize, type ArtworkId, type WallArtSlot } from "../lib/hall-layout.ts";
+import { clockAngles } from "../lib/hall-motion.ts";
 import { OFFICE_ASSETS, fitToBox, loadOfficeGlb, loadOfficeTexture, officeArtUrl } from "./office-scene.ts";
 
 /**
@@ -1119,13 +1120,10 @@ export function buildHallDecor(d: DecorDeps): HallDecor {
       const parts = clock.parts();
       // Seconds pendulum: 2 s period, ±6° swing.
       parts.pendulum.rotation.z = 0.1 * Math.sin(Math.PI * t);
-      const s = now.getSeconds() + now.getMilliseconds() / 1000;
-      const m = now.getMinutes() + s / 60;
-      const h = (now.getHours() % 12) + m / 60;
-      // Hands are built pointing at 12 (+y); clockwise on the dial is negative z rotation.
-      parts.second.rotation.z = -(Math.floor(s) / 60) * Math.PI * 2; // ticks once a second
-      parts.minute.rotation.z = -(m / 60) * Math.PI * 2;
-      parts.hour.rotation.z = -(h / 12) * Math.PI * 2;
+      const a = clockAngles(now);
+      parts.second.rotation.z = a.second;
+      parts.minute.rotation.z = a.minute;
+      parts.hour.rotation.z = a.hour;
     },
   };
 }

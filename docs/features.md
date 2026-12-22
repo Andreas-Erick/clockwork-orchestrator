@@ -175,6 +175,12 @@ station and can be decided in 3D. An Eco mode caps the frame rate to
 leave GPU headroom for the model; a custom `.glb` avatar can replace
 the agents.
 
+Light and reflections are built to run on a laptop's integrated graphics:
+brass, glass and polished wood reflect a small captured copy of the hall,
+contact shadows and the aisle's pools of light are baked into the floor
+once, and there are no shadow maps or post-processing passes. A back-lit
+tower clock behind the GPU core shows the local time.
+
 The hall is furnished with generated models (each drawn procedurally
 until its file loads, and repeated pieces share one copy in GPU
 memory): brass chandeliers and pilaster sconces, a coffered ceiling,

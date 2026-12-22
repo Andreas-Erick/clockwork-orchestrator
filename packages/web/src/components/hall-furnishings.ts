@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import type { AtelierSceneModel, StationDescriptor } from "../lib/atelier-state.ts";
 import {
+  AISLE_POOL_Z,
   BOOKCASE,
   BOOKCASE_SLOT,
   CATALOG,
@@ -34,7 +35,7 @@ import { OFFICE_ASSETS, fitWithin, loadOfficeGlb, loadOfficeTexture, makeGlowSpr
  * Second pass of hall furnishing: lighting fixtures, furniture, architecture and small motion tied to real
  * activity. Every model is drawn procedurally first and swapped for its Higgsfield-generated GLB when that
  * loads (clones share one geometry and material, so repeated props cost no extra GPU memory). Nothing here
- * adds a shadow map; the two chandelier point lights are the only new real lights.
+ * adds a shadow map; the two point lights are the only real lights it adds.
  */
 
 export interface FurnishingDeps extends DecorDeps {
@@ -97,7 +98,7 @@ export function buildHallFurnishings(d: FurnishingDeps): HallFurnishings {
   const leaf = mat(0x2f6b3a, 0.8, 0);
   const glowTex = d.trackTex(makeGlowSpriteTexture());
   const glowMat = (opacity: number) =>
-    d.trackMat(new THREE.SpriteMaterial({ map: glowTex, color: d.lightColor, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false }));
+    d.trackMat(new THREE.SpriteMaterial({ map: glowTex, color: dark ? 0xffc98a : d.lightColor, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false }));
   const box = (w: number, h: number, depth: number, m: THREE.Material, x = 0, y = 0, z = 0) => {
     const mesh = new THREE.Mesh(d.trackGeo(new THREE.BoxGeometry(w, h, depth)), m);
     mesh.position.set(x, y, z);
@@ -140,12 +141,13 @@ export function buildHallFurnishings(d: FurnishingDeps): HallFurnishings {
     halo.scale.setScalar(1.8 * c.scale);
     d.scene.add(halo);
   }
-  // Real lights cost per pixel on every surface: the hero chandelier gets one, the entrance pair share one.
-  for (const [x, z, y, intensity] of [
-    [0, -7.0, HALL.height - CHANDELIER.height * 0.65, 7],
-    [0, 7.7, HALL.height - 0.7, 5],
+  // Real lights cost per pixel on every surface: the dais pair share one, and one over the aisle stands in for
+  // the entrance pair and the ceiling pools. Both hang low enough not to burn out the beams above them.
+  for (const [x, z, y, intensity, reach] of [
+    [0, -6.3, 2.5, 8, 8],
+    [0, 1.6, 2.4, 18, 13],
   ] as const) {
-    const light = new THREE.PointLight(d.lightColor, dark ? intensity : intensity * 0.35, 7, 2);
+    const light = new THREE.PointLight(d.lightColor, dark ? intensity : intensity * 0.35, reach, 1.7);
     light.position.set(x, y, z);
     d.scene.add(light);
   }
@@ -212,7 +214,7 @@ export function buildHallFurnishings(d: FurnishingDeps): HallFurnishings {
   )[0]!;
 
   const coffers = new THREE.Group();
-  const beamMat = woodDark;
+  const beamMat = mat(dark ? 0x24150c : 0x5a3a24, 1, 0); // matt: seen edge-on, any polish turned the centre beam white
   const beamY = HALL.height - 0.08;
   for (const x of [-4, -2, 0, 2, 4]) coffers.add(box(0.14, 0.16, hallLength, beamMat, x, beamY, hallCenterZ));
   for (let z = HALL.zBack + 1.5; z < HALL.zFront; z += 2.1) {
@@ -262,21 +264,9 @@ export function buildHallFurnishings(d: FurnishingDeps): HallFurnishings {
     d.benches.map((b) => b.group),
   );
 
-  // Contact shadows so free-standing pieces sit on the floor.
-  const shadowMat = d.trackMat(new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: dark ? 0.28 : 0.1, depthWrite: false }));
-  const shadowAt = (x: number, z: number, w: number, depth: number) => {
-    const s = new THREE.Mesh(d.trackGeo(new THREE.PlaneGeometry(w, depth)), shadowMat);
-    s.rotation.x = -Math.PI / 2;
-    s.position.set(x, 0.007, z);
-    d.scene.add(s);
-  };
-  shadowAt(BOOKCASE_SLOT.x, BOOKCASE_SLOT.z, BOOKCASE.width + 0.25, BOOKCASE.depth + 0.25);
-  shadowAt(GLOBE_SLOT.x, GLOBE_SLOT.z, GLOBE.width + 0.1, GLOBE.width + 0.1);
-  shadowAt(CATALOG_SLOT.x, CATALOG_SLOT.z, CATALOG.depth + 0.2, CATALOG.width + 0.2);
-  for (const p of PLANT_SLOTS) shadowAt(p.x, p.z, 0.7, 0.7);
-
   // ---------- Living motion ----------
   const gears = buildGearTrains(d, iron);
+  buildDeskLampGlow(d, glowTex);
   const board = buildStatusBoard(d, iron);
   const tube = buildMessageTube(d);
   const motes = dark ? buildDustMotes(d, glowTex) : null;
@@ -300,6 +290,20 @@ export function buildHallFurnishings(d: FurnishingDeps): HallFurnishings {
       motes?.update(t);
     },
   };
+}
+
+/** Pool of lamplight on each bench top under its banker's lamp. */
+function buildDeskLampGlow(d: FurnishingDeps, glowTex: THREE.Texture): void {
+  const geo = d.trackGeo(new THREE.PlaneGeometry(0.8, 0.6));
+  const mat = d.trackMat(
+    new THREE.MeshBasicMaterial({ map: glowTex, color: 0xffd08a, transparent: true, opacity: d.theme === "paper" ? 0.12 : 0.4, blending: THREE.AdditiveBlending, depthWrite: false }),
+  );
+  for (const b of d.benches) {
+    const pool = new THREE.Mesh(geo, mat);
+    pool.rotation.x = -Math.PI / 2;
+    pool.position.set(b.width / 2 - 0.36, DESK_SET.topY + 0.012, 0.12);
+    b.group.add(pool);
+  }
 }
 
 // ---------- Windows ----------
@@ -618,7 +622,6 @@ function buildDustMotes(d: FurnishingDeps, glowTex: THREE.Texture): { update(t: 
   const positions = new Float32Array(COUNT * 3);
   const colors = new Float32Array(COUNT * 3);
   const light = new THREE.Color(d.lightColor);
-  const pools = [4.2, 0.2, -3.8];
   let seed = 7;
   const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
   for (let i = 0; i < COUNT; i++) {
@@ -627,7 +630,7 @@ function buildDustMotes(d: FurnishingDeps, glowTex: THREE.Texture): { update(t: 
     const z = -5 + rand() * 10.5;
     base.set([x, y, z], i * 3);
     // Brightest inside the cones of the aisle spotlights, nearly invisible between them.
-    const near = Math.min(...pools.map((p) => Math.abs(p - z)));
+    const near = Math.min(...AISLE_POOL_Z.map((p) => Math.abs(p - z)));
     const k = Math.max(0.08, 1 - near / 1.6) * (1 - Math.abs(x) / 2.2);
     colors.set([light.r * k, light.g * k, light.b * k], i * 3);
   }

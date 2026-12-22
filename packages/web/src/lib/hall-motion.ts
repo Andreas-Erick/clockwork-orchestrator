@@ -90,3 +90,11 @@ export function capsuleProgress(elapsed: number, durationSec = 1.8): number | nu
   const x = elapsed / durationSec;
   return x < 0.5 ? 2 * x * x : 1 - (-2 * x + 2) ** 2 / 2; // ease in-out: accelerate, then brake at the drop
 }
+
+/** Hand rotations about +z for a clock whose hands are built pointing at 12 (+y): clockwise is negative. */
+export function clockAngles(now: Date): { readonly hour: number; readonly minute: number; readonly second: number } {
+  const TURN = Math.PI * 2;
+  const m = now.getMinutes() + now.getSeconds() / 60;
+  const h = (now.getHours() % 12) + m / 60;
+  return { hour: -(h / 12) * TURN, minute: -(m / 60) * TURN, second: -(now.getSeconds() / 60) * TURN };
+}

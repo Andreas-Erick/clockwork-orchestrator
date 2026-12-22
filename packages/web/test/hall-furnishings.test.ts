@@ -10,17 +10,20 @@ import {
   HALL,
   HALL_STATIONS,
   HALL_WORKBENCHES,
+  OVERVIEW_CAMERA,
   PILASTER_HALF_DEPTH,
   PILASTER_Z,
   STATUS_BOARD,
+  TOWER_CLOCK,
   TUBE,
   WALL_ART,
   WINDOW,
   WINDOW_SLOTS,
+  floorShadowRects,
   framedSize,
   furnishingFootprints,
 } from "../src/lib/hall-layout.ts";
-import { boardCells, boardLineAt, capsuleProgress, newlyBusyStations, statusBoardLines, wallGearSpeed } from "../src/lib/hall-motion.ts";
+import { boardCells, boardLineAt, capsuleProgress, clockAngles, newlyBusyStations, statusBoardLines, wallGearSpeed } from "../src/lib/hall-motion.ts";
 
 const benches = [...Object.values(HALL_STATIONS), ...HALL_WORKBENCHES];
 const halfW = HALL.width / 2;
@@ -53,17 +56,50 @@ describe("hall furnishings stay out of the way", () => {
 
 describe("lights and architecture respect the cameras and the walls", () => {
   it.each([
-    ["overview", { y: 5.4, z: 11.5 }],
+    ["overview", OVERVIEW_CAMERA.position],
     ["core close-up", { y: 3.4, z: CORE_POS.z + 7.2 }],
   ] as const)("no chandelier crosses the %s camera's line of sight to the core", (_name, cam) => {
     const coreTop = { y: DAIS.height + 2.2, z: CORE_POS.z };
     for (const c of CHANDELIER_SLOTS) {
       if (c.z >= cam.z || c.z <= coreTop.z) continue; // not between the camera and the core
+      const innerEdge = Math.abs(c.x) - (CHANDELIER.width * c.scale) / 2;
+      if (innerEdge > 1.78) continue; // hangs to one side of the core's plinth
       const sightY = cam.y + ((coreTop.y - cam.y) * (cam.z - c.z)) / (cam.z - coreTop.z);
       const lowest = HALL.height - CHANDELIER.height;
       const clear = sightY < lowest - 0.2 || sightY > HALL.height + 0.2;
       expect(clear, `chandelier at z=${c.z}: sightline at y=${sightY.toFixed(2)}, shades from ${lowest}`).toBe(true);
     }
+  });
+
+  it("no chandelier covers the tower clock or the status board from the overview", () => {
+    const cam = OVERVIEW_CAMERA.position;
+    const widest = Math.max(STATUS_BOARD.width / 2, TOWER_CLOCK.radius);
+    for (const c of CHANDELIER_SLOTS) {
+      const toBackWall = (cam.z - HALL.zBack) / (cam.z - c.z);
+      const innerEdge = (Math.abs(c.x) - (CHANDELIER.width * c.scale) / 2) * toBackWall;
+      expect(innerEdge, `chandelier at x=${c.x}, z=${c.z}`).toBeGreaterThan(widest);
+    }
+  });
+
+  it("the overview camera stands below the ceiling beams, so the hall never opens onto a void", () => {
+    expect(OVERVIEW_CAMERA.position.y).toBeLessThan(HALL.height - 0.16);
+  });
+
+  it("bakes a floor shadow under every bench, furnishing and the dais, inside the hall", () => {
+    const rects = floorShadowRects();
+    for (const p of [...benches.map((b) => b.pos), ...furnishingFootprints(), { x: 0, z: DAIS.centerZ }]) {
+      expect(rects.some((r) => r.x === p.x && r.z === p.z), `shadow at ${p.x}, ${p.z}`).toBe(true);
+    }
+    for (const r of rects) expect(Math.abs(r.x)).toBeLessThan(halfW);
+  });
+
+  it("clock hands turn clockwise from 12", () => {
+    const at = (h: number, m: number, s: number) => clockAngles(new Date(2026, 0, 1, h, m, s));
+    expect(at(0, 0, 0)).toEqual({ hour: -0, minute: -0, second: -0 });
+    expect(at(15, 0, 0).hour).toBeCloseTo(-Math.PI / 2);
+    expect(at(6, 30, 0).hour).toBeCloseTo(-Math.PI * (13 / 12));
+    expect(at(6, 30, 0).minute).toBeCloseTo(-Math.PI);
+    expect(at(6, 30, 45).second).toBeCloseTo(-Math.PI * 1.5);
   });
 
   it("windows sit in bays without pilasters or paintings", () => {

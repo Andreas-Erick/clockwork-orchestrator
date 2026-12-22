@@ -155,8 +155,11 @@ export function makeGlowSpriteTexture(): THREE.CanvasTexture {
 
 // ---------- Baked light textures (zero shadow maps, zero extra lights) ----------
 
+/** How far down the wash plane the lamp sits (0 = top edge). */
+export const WALL_WASH_LAMP_V = 0.26;
+
 /**
- * Scalloped wall wash from a sconce: a soft teardrop of light hanging from the top centre.
+ * Scalloped wall wash from a sconce: a short glow above the lamp and a long soft one below it.
  * Drawn additively on the wall, it lifts the wall a value step without another real light.
  */
 export function makeWallWashTexture(): THREE.CanvasTexture {
@@ -165,44 +168,29 @@ export function makeWallWashTexture(): THREE.CanvasTexture {
   c.height = 256;
   const g = c.getContext("2d");
   if (g) {
-    // Elliptical falloff (3x taller than wide) that reaches zero before every edge of the
-    // plane, so the wash reads as a soft scallop instead of a lit rectangle.
-    g.save();
-    g.scale(1, 3);
-    const grad = g.createRadialGradient(64, 8, 1, 64, 8, 62);
-    grad.addColorStop(0, "rgba(255,255,255,1)");
-    grad.addColorStop(0.3, "rgba(255,255,255,0.55)");
-    grad.addColorStop(0.7, "rgba(255,255,255,0.12)");
-    grad.addColorStop(1, "rgba(255,255,255,0)");
-    g.fillStyle = grad;
-    g.fillRect(0, 0, 128, 256 / 3);
-    g.restore();
-  }
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-/**
- * Back-lit grille behind the dais: a bright core fading to the edges, crossed by vertical
- * slats, so the server racks read as silhouettes against it.
- */
-export function makeLightboxTexture(): THREE.CanvasTexture {
-  const c = document.createElement("canvas");
-  c.width = 512;
-  c.height = 192;
-  const g = c.getContext("2d");
-  if (g) {
-    const grad = g.createRadialGradient(256, 96, 10, 256, 96, 300);
-    grad.addColorStop(0, "#ffffff");
-    grad.addColorStop(0.45, "#b8b8b8");
-    grad.addColorStop(1, "#262626");
-    g.fillStyle = grad;
-    g.fillRect(0, 0, 512, 192);
-    g.fillStyle = "rgba(0,0,0,0.55)";
-    for (let x = 6; x < 512; x += 16) g.fillRect(x, 0, 3, 192);
-    g.fillStyle = "rgba(0,0,0,0.35)";
-    g.fillRect(0, 92, 512, 4);
+    // Two half-ellipses meeting at the lamp (WALL_WASH_LAMP_V down the plane): a short one up the wall and a
+    // long one down it. Both reach zero before every edge, so the plane's outline never shows.
+    const lampY = 256 * WALL_WASH_LAMP_V;
+    for (const [reach, from, height] of [
+      [lampY, 0, lampY],
+      [256 - lampY, lampY, 256 - lampY],
+    ] as const) {
+      g.save();
+      g.beginPath();
+      g.rect(0, from, 128, height);
+      g.clip();
+      g.translate(64, lampY);
+      g.scale(1, reach / 64);
+      const grad = g.createRadialGradient(0, 0, 0, 0, 0, 63);
+      grad.addColorStop(0, "rgba(255,255,255,1)");
+      grad.addColorStop(0.25, "rgba(255,255,255,0.58)");
+      grad.addColorStop(0.55, "rgba(255,255,255,0.2)");
+      grad.addColorStop(0.8, "rgba(255,255,255,0.05)");
+      grad.addColorStop(1, "rgba(255,255,255,0)");
+      g.fillStyle = grad;
+      g.fillRect(-64, -64, 128, 128);
+      g.restore();
+    }
   }
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
