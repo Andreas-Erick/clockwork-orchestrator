@@ -323,7 +323,7 @@ export function deriveAtelierScene(input: DeriveAtelierInput): AtelierSceneModel
                 ? `Using ${activeTask?.instinctsApplied?.length ?? 0} saved rules`
                 : `${activeTask?.subtasks.length ?? 0} steps scheduled`,
             ]
-          : ["Delegate a goal to wake the Planner"],
+          : ["Give the AI a task to wake the Planner"],
     badge: planReview ? "Approve Plan" : planning ? "Planning…" : task ? `${activeTask?.subtasks.length ?? 0} steps` : null,
     subtaskOrdinal: null,
     pendingCall: null,

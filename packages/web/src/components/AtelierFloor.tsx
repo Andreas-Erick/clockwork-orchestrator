@@ -2050,7 +2050,7 @@ export default function AtelierFloor({
               Chat
             </button>
             <button type="button" aria-pressed={quickMode === "delegate"} onClick={() => setQuickMode("delegate")}>
-              Delegate
+              Task
             </button>
           </div>
           {quickMode === "delegate" && workspaces.length > 0 ? (

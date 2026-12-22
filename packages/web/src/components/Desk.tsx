@@ -603,7 +603,7 @@ export function Desk() {
   const getImageModel = useCallback(async () => {
     const target = pullTarget(engines);
     if (!target) {
-      setToast({ id: Date.now(), message: "Start Ollama first (Models, then Get and manage models), then try again." });
+      setToast({ id: Date.now(), message: "Start Ollama first (Menu, then AI models), then try again." });
       return;
     }
     try {
@@ -699,7 +699,7 @@ export function Desk() {
       },
       { id: "history", group: "Actions", title: "Your chats", keywords: "history conversations old find", meta: `${modKey}+B`, run: () => setOverlay({ kind: "history" }) },
       { id: "engines", group: "Actions", title: "Models & engines (download, start, memory)…", keywords: "ollama lm studio llama vllm settings engines vram catalog", run: () => setOverlay({ kind: "engines" }) },
-      { id: "delegate", group: "Actions", title: mode === "chat" ? "Give the AI a task in a folder…" : "Back to chat", meta: `${modKey}+Shift+D`, keywords: "plan run agent", run: () => setMode(mode === "chat" ? "delegate" : "chat") },
+      { id: "delegate", group: "Actions", title: mode === "chat" ? "Do the next message as a task" : "Back to chat", meta: `${modKey}+Shift+D`, keywords: "delegate plan run agent folder", run: () => setMode(mode === "chat" ? "delegate" : "chat") },
       ...(engines ?? []).filter((e) => !e.reachable && e.canStart).map((e) => ({ id: `start-${e.id}`, group: "Actions", title: `Start ${e.label}`, keywords: "run launch engine", run: () => void startEngine(e.id) })),
       {
         id: "shield",
@@ -861,6 +861,8 @@ export function Desk() {
             onWorkspaceChange={(id) => setPrefs({ workspaceId: id })}
             onOpenWorkspaces={() => setOverlay({ kind: "workspaces" })}
             onOpenSchedules={(goal) => setOverlay({ kind: "schedules", goal })}
+            onOpenEditor={(text) => setOverlay({ kind: "editor", ...(text ? { text } : {}) })}
+            onConnectGmail={() => setOverlay({ kind: "connections", focus: "gmail" })}
             onDelegate={onDelegate}
             gmailConnected={gmailConnected}
             seed={composerSeed}

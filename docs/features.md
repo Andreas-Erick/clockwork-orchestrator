@@ -22,6 +22,14 @@ code point at the research summarised in
 
 ## Chat
 
+- **A plain message box.** Text, Attach, Options and Send. Thinking
+  time, your folder, the writing style and "Do this as a task" are
+  under Options, and whatever is switched on shows as a tag you can
+  remove. After a task starts, the next message is chat again.
+- **Suggestions.** When a message sounds like a task, something to
+  repeat, a research report or a text to edit, one line offers that.
+  Fixed rules on this PC decide (English wording only), and nothing
+  switches without your click.
 - **Thinking modes.** `Auto` picks between `Instant` (thinking off),
   `Balanced` and `Deep` from the prompt. Thinking that starts to loop
   is stopped mid-stream, and hard logic gets a decode-time "Wait"
@@ -150,7 +158,7 @@ code point at the research summarised in
 
 ## Regression Bench
 
-In the app: Models, My test questions (`Ctrl+Shift+G`). A "test question"
+In the app: Menu, Compare and test models, My test questions (`Ctrl+Shift+G`). A "test question"
 there is a golden case here, and "Passed your tests" is a Chronometer
 Certificate.
 

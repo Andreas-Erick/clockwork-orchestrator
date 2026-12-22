@@ -71,7 +71,7 @@ export function PinCaseDialog({ target, onClose }: Props) {
           {saved !== null ? (
             <div className="notice notice--ok" role="status">
               <p>
-                Saved “{saved}”. It runs with your other test questions under Models, My test questions ({modKey}+Shift+G).
+                Saved “{saved}”. It runs with your other test questions under Menu, Compare and test models ({modKey}+Shift+G).
               </p>
               <button type="button" className="btn" autoFocus onClick={onClose}>
                 Done

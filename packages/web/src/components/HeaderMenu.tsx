@@ -6,11 +6,33 @@ export interface HeaderMenuItem {
   readonly run: () => void;
 }
 
+export interface HeaderMenuGroup {
+  readonly label: string;
+  readonly items: readonly HeaderMenuItem[];
+  /** Rarely needed: shown as one line until it is opened. */
+  readonly folded?: boolean;
+}
+
 /** A labelled header button that opens a short list. The browser's popover handles Escape and clicks outside. */
-export function HeaderMenu({ label, title, items }: { readonly label: ReactNode; readonly title: string; readonly items: readonly HeaderMenuItem[] }) {
+export function HeaderMenu({ label, title, groups }: { readonly label: ReactNode; readonly title: string; readonly groups: readonly HeaderMenuGroup[] }) {
   const id = useId();
   const buttonRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+
+  const renderItem = (item: HeaderMenuItem) => (
+    <button
+      key={item.label}
+      type="button"
+      className="header-menu__item"
+      onClick={() => {
+        menuRef.current?.hidePopover();
+        item.run();
+      }}
+    >
+      <strong>{item.label}</strong>
+      <span>{item.hint}</span>
+    </button>
+  );
 
   /** Under the button, kept inside the window. */
   const place = () => {
@@ -42,25 +64,26 @@ export function HeaderMenu({ label, title, items }: { readonly label: ReactNode;
           if (e.key === "Escape") e.stopPropagation();
           if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
           e.preventDefault();
-          const all = [...e.currentTarget.querySelectorAll("button")];
-          const at = all.indexOf(document.activeElement as HTMLButtonElement);
+          const all = [...e.currentTarget.querySelectorAll<HTMLElement>("button, summary")].filter((el) => el.checkVisibility());
+          const at = all.findIndex((el) => el === document.activeElement);
           all[(at + (e.key === "ArrowDown" ? 1 : all.length - 1)) % all.length]?.focus();
         }}
       >
-        {items.map((item) => (
-          <button
-            key={item.label}
-            type="button"
-            className="header-menu__item"
-            onClick={() => {
-              menuRef.current?.hidePopover();
-              item.run();
-            }}
-          >
-            <strong>{item.label}</strong>
-            <span>{item.hint}</span>
-          </button>
-        ))}
+        {groups.map((group) =>
+          group.folded ? (
+            <details key={group.label} className="header-menu__group">
+              <summary className="header-menu__item">{group.label}</summary>
+              {group.items.map(renderItem)}
+            </details>
+          ) : (
+            <div key={group.label} role="group" aria-label={group.label} className="header-menu__group">
+              <p className="header-menu__title" aria-hidden="true">
+                {group.label}
+              </p>
+              {group.items.map(renderItem)}
+            </div>
+          ),
+        )}
       </div>
     </>
   );

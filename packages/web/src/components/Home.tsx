@@ -221,7 +221,7 @@ export function Home(p: Props) {
           </h2>
           {p.runs.length === 0 ? (
             <p className="panel-card__meta">
-              No tasks yet. Switch to <strong>Delegate</strong> to let the AI work on files in a folder you choose. It asks before each change,
+              No tasks yet. Under <strong>Options</strong>, tick “Do this as a task” to let the AI work on files in a folder you choose. It asks before each change,
               and you can put changed files back afterwards.
             </p>
           ) : (

@@ -1156,8 +1156,6 @@ dialog.drawer[open] { animation: slide-in var(--t-space) var(--ease-out); }
 /* Long names (PDFs, model ids) inside a pill or button end in "…" instead of being cut. */
 .pill__name, .btn__label { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer__row .btn { max-inline-size: 100%; }
-/* Related composer controls wrap together; Send/Stop stays at the end of the row. */
-.composer__group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); min-inline-size: 0; max-inline-size: 100%; }
 .composer__style { max-inline-size: 34ch; }
 .composer__send { display: flex; align-items: center; gap: var(--s-2); margin-inline-start: auto; }
 /* Approval-card forms */
@@ -1242,6 +1240,32 @@ dialog.sheet:not(.sheet--wide) > .panel { overflow: visible; max-block-size: non
 }
 .header-menu__item:hover, .header-menu__item:focus-visible { background: var(--bg-surface); }
 .header-menu__item span { color: var(--ink-2); font-size: var(--fs-meta); }
+.header-menu__group { display: grid; }
+.header-menu__group + .header-menu__group { border-block-start: 1px solid var(--hairline); margin-block-start: var(--s-1); padding-block-start: var(--s-1); }
+.header-menu__item:focus-visible { outline-offset: -2px; }
+summary.header-menu__item { display: list-item; list-style-position: inside; font-weight: 600; }
+.header-menu__title { margin: 0; padding: var(--s-1) var(--s-3) 0; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-2); }
+
+/* ---------- Message options ---------- */
+.composer-options {
+  position: fixed; inset: auto; margin: 0; padding: var(--s-3); gap: var(--s-3);
+  inline-size: min(420px, calc(100vw - 16px)); overflow-y: auto;
+  background: var(--bg-elevated); color: var(--ink-1);
+  border: 1px solid var(--hairline-strong); border-radius: var(--r-md); box-shadow: var(--rim), var(--shadow-pop);
+}
+.composer-options:popover-open { display: grid; }
+.composer-options__check { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: var(--s-2); cursor: pointer; font-size: var(--fs-small); }
+.composer-options__check input { accent-color: var(--accent); margin: 4px 0 0; }
+.composer-options__check > span { display: grid; gap: 2px; }
+.composer-options__check > span > span { color: var(--ink-2); font-size: var(--fs-meta); }
+.composer-options__row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-2); font-size: var(--fs-small); }
+.composer-options__row > span:first-child { min-inline-size: 7ch; }
+.composer__tag {
+  display: inline-flex; align-items: center; gap: 6px; min-inline-size: 0; max-inline-size: 28ch; min-block-size: 28px; padding: 0 var(--s-2);
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--ink-1); font-size: var(--fs-meta); cursor: pointer;
+}
+.composer__tag:hover { border-color: var(--accent); }
 
 /* ---------- Folder picker ---------- */
 .folder-picker__row { display: flex; flex-wrap: wrap; gap: var(--s-2); align-items: center; }

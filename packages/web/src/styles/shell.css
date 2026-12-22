@@ -27,8 +27,7 @@
 .escapement__hide-narrow, .escapement__hide-mid { display: inline-flex; gap: inherit; }
 /* Everything keeps its size; the model name gives way first, but never down to a bare dot. */
 .escapement > :not(.escapement__spacer) { flex: none; }
-.escapement__wide { display: flex; align-items: center; gap: inherit; }
-.escapement > .escapement__compact { display: none; }
+.escapement__nav { display: flex; align-items: center; gap: inherit; }
 .escapement .btn { padding-inline: var(--s-2); gap: 6px; }
 .escapement > .chip:not(.escapement__spacer) { flex: 0 1 auto; min-inline-size: 12ch; }
 
@@ -86,11 +85,6 @@
   .escapement { gap: var(--s-1); }
   .escapement__hide-mid { display: none; }
   .vram { inline-size: 56px; }
-}
-/* No room for a row of buttons: the same places move into one labelled menu. */
-@media (max-width: 1280px) {
-  .escapement > .escapement__wide { display: none; }
-  .escapement > .escapement__compact { display: block; }
 }
 @media (max-width: 760px) {
   .escapement__hide-narrow { display: none; }

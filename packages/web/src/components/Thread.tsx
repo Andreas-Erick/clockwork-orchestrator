@@ -13,16 +13,11 @@ import { claimPill, documentPill, documentSummary } from "../lib/claim-view.ts";
 import { writingPill, writingSummary } from "../lib/writing-check-view.ts";
 import { READINESS_LABELS, readiness, type FolderSearch, type ReadinessAction } from "../lib/readiness.ts";
 import { ApiError, api, ocrDocument } from "../api/client.ts";
+import { activeOptions, suggestion, textToEdit, type ActiveOption, type SuggestionKind } from "../lib/composer-options.ts";
+import { ComposerOptions } from "./ComposerOptions.tsx";
 import { ATTACH_ACTION_LABELS, pdfAttachNote, type AttachAction } from "../lib/attach-note.ts";
 
 const PIN_THRESHOLD_PX = 48;
-
-const EFFORT_OPTIONS: readonly { id: CognitiveEffort; label: string; hint: string }[] = [
-  { id: "auto", label: "Auto", hint: "Picks the right speed for each question" },
-  { id: "instant", label: "Instant", hint: "Fastest answers, no step-by-step thinking" },
-  { id: "balanced", label: "Balanced", hint: "Thinks briefly before answering" },
-  { id: "deep", label: "Deep", hint: "Thinks longest and double-checks math and code (slower)" },
-];
 
 interface Props {
   readonly thread: ThreadState;
@@ -68,7 +63,10 @@ interface Props {
   readonly onWorkspaceChange: (id: string) => void;
   readonly onOpenWorkspaces: () => void;
   /** Opens Scheduled tasks with the composer's text as the task. */
-  readonly onOpenSchedules?: (goal: string) => void;
+  readonly onOpenSchedules: (goal: string) => void;
+  /** Opens Edit text with this text in it. */
+  readonly onOpenEditor: (text: string) => void;
+  readonly onConnectGmail: () => void;
   readonly onDelegate: (goal: string) => Promise<boolean>;
   /** The start screen, given a way to put text into the message box. */
   readonly renderHome: (fill: (text: string) => void, actions: { readonly pickFile: () => void }) => ReactNode;
@@ -519,6 +517,8 @@ export function Thread(props: Props) {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const streaming = thread.draft !== null;
+  /** A suggestion the user closed stays closed for the rest of this message. */
+  const [closedSuggestion, setClosedSuggestion] = useState<SuggestionKind | null>(null);
   const messages = thread.messages;
   const [pinTarget, setPinTarget] = useState<PinTarget | null>(null);
   // Stable, so memoised turns don't re-render while a reply streams.
@@ -716,6 +716,9 @@ export function Thread(props: Props) {
     requestAnimationFrame(autosize);
     setPinned(true);
     const ok = props.mode === "delegate" ? await props.onDelegate(trimmed) : await props.onSend(trimmed, attached);
+    // One task at a time: the next message is a chat message again, so nobody starts a second task by accident.
+    if (ok && props.mode === "delegate") props.onModeChange("chat");
+    if (ok) setClosedSuggestion(null);
     if (!ok) {
       setText(trimmed);
       if (attached) setAttachment(attached);
@@ -747,6 +750,44 @@ export function Thread(props: Props) {
     else if (a === "prepare-folder") props.onPrepareFolder();
     else if (a === "use-folder") props.onGroundInWorkspaceChange(true);
     else props.onUseNotesFolder();
+  };
+
+  const suggested = suggestion({
+    mode: props.mode,
+    draft: text,
+    hasAttachment: attachment !== null || thread.document !== null || readingFile !== null,
+    folders: props.workspaces.length,
+    groundInFolder: props.groundInWorkspace,
+    writingMode: props.writingMode,
+    gmailConnected: props.gmailConnected,
+  });
+  // One line at a time. What the message asks for comes before what a plain answer to it would be missing.
+  const offered = suggested?.kind === closedSuggestion ? null : suggested;
+  const onSuggestion = (kind: SuggestionKind) => {
+    if (kind === "research") return props.onLookUp(text.trim());
+    if (kind === "edit") return props.onOpenEditor(textToEdit(text));
+    if (kind === "schedule") return props.onOpenSchedules(text.trim());
+    if (kind === "connect-gmail") return props.onConnectGmail();
+    if (kind === "task") props.onModeChange("delegate");
+    else if (kind === "academic") props.onWritingModeChange("academic_ieee");
+    else props.onGroundInWorkspaceChange(true);
+    inputRef.current?.focus();
+  };
+  const active = activeOptions({
+    mode: props.mode,
+    effort: props.effort,
+    groundInFolder: props.groundInWorkspace,
+    folderName: props.folderState?.name ?? null,
+    writingMode: props.writingMode,
+    webResearch: props.webResearch,
+  });
+  const turnOff = (option: ActiveOption) => {
+    if (option === "task") props.onModeChange("chat");
+    else if (option === "web-research") props.onWebResearchChange(false);
+    else if (option === "thinking") props.onEffortChange("auto");
+    else if (option === "folder") props.onGroundInWorkspaceChange(false);
+    else props.onWritingModeChange("normal");
+    inputRef.current?.focus();
   };
 
   const lastUserContent = [...messages].reverse().find((m) => m.role === "user")?.content ?? null;
@@ -900,15 +941,25 @@ export function Thread(props: Props) {
               </button>
             </div>
           ) : null}
-          {ready ? (
+          {ready && !offered ? (
             <div className="attachment-bar" role="note">
               <span className="attachment-bar__text">{ready.message}</span>
-              {/* "Choose a folder…" is already in the row below, so the line offers only the one-click folder. */}
               {ready.actions.map((a) => (
                 <button key={a} type="button" className="btn" onClick={() => onReadinessAction(a)}>
                   {READINESS_LABELS[a]}
                 </button>
               ))}
+            </div>
+          ) : null}
+          {offered ? (
+            <div className="attachment-bar" role="status">
+              <span className="attachment-bar__text">{offered.message}</span>
+              <button type="button" className="btn" onClick={() => onSuggestion(offered.kind)}>
+                {offered.action}
+              </button>
+              <button type="button" className="btn btn--quiet" onClick={() => setClosedSuggestion(offered.kind)} aria-label="Close this suggestion" title="No, just answer">
+                ✕
+              </button>
             </div>
           ) : null}
           <label className="sr-only" htmlFor="composer-input">
@@ -923,7 +974,7 @@ export function Thread(props: Props) {
               props.mode === "delegate"
                 ? props.gmailConnected
                   ? "Describe a task, e.g. 'Sort today's unread mail and draft replies to anything urgent'"
-                  : "Describe a task for the AI to plan and carry out in your folder"
+                  : "Describe a task for Clockwork to plan and carry out"
                 : "Ask anything, or attach a PDF to summarise"
             }
             onChange={(e) => {
@@ -937,129 +988,42 @@ export function Thread(props: Props) {
             }}
           />
           <div className="composer__row">
-            <div className="mode-switch" role="group" aria-label="Mode">
-              <button type="button" aria-pressed={props.mode === "chat"} onClick={() => props.onModeChange("chat")}>
-                Chat
-              </button>
-              <button type="button" aria-pressed={props.mode === "delegate"} onClick={() => props.onModeChange("delegate")} title={`Plan and carry out a task (${modKey}+Shift+D)`}>
-                Delegate
-              </button>
-            </div>
-
-            {props.mode === "delegate" ? (
-              props.workspaces.length ? (
-                <span className="composer__group">
-                  <label className="sr-only" htmlFor="ws-select">
-                    Folder
-                  </label>
-                  <select id="ws-select" value={props.workspaceId ?? ""} onChange={(e) => props.onWorkspaceChange(e.target.value)}>
-                    {props.workspaces.map((w) => (
-                      <option key={w.id} value={w.id}>
-                        {w.name}
-                        {w.readOnly ? " (read-only)" : ""}
-                      </option>
-                    ))}
-                  </select>
-                  <button type="button" className="btn btn--quiet" onClick={props.onOpenWorkspaces}>
-                    Manage folders…
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn--quiet"
-                    onClick={props.onOpenTaskModels}
-                    title={props.stepModel ? `Steps run on ${props.stepModel}. Choose a faster model for task steps, and a bigger one for steps that fail.` : "Choose a faster model for task steps, and a bigger one for steps that fail"}
-                  >
-                    <span className="btn__label">{props.stepModel ? `Steps on ${props.stepModel}` : "Models for task steps…"}</span>
-                  </button>
-                </span>
-              ) : (
-                <button type="button" className="btn btn--quiet" onClick={props.onOpenWorkspaces}>
-                  Choose a folder…
-                </button>
-              )
-            ) : null}
-            {props.mode === "delegate" ? (
-              <label
-                className="toggle"
-                title="New tasks may search academic papers, preprints and Wikipedia, and open web pages. Each search and page asks you first, showing exactly what goes out. Expect one OK per search or page, unless you approve the plan's searches together."
-              >
-                <input type="checkbox" checked={props.webResearch} onChange={(e) => props.onWebResearchChange(e.target.checked)} />
-                Allow web research (asks before each search)
-              </label>
-            ) : null}
-            {props.mode === "delegate" && props.onOpenSchedules ? (
+            {props.mode === "chat" ? (
               <button
                 type="button"
                 className="btn btn--quiet"
-                onClick={() => props.onOpenSchedules?.(text)}
-                title="Save this task to start on its own at a set time, for example every weekday at 08:00"
+                onClick={pickFile}
+                title="Attach a PDF, text, code, log or CSV file (large files are read in parts). You can also drop a file on the window or paste it"
+                disabled={readingFile !== null}
               >
-                Repeat on a schedule…
+                📎 Attach file
               </button>
             ) : null}
-            {props.mode === "delegate" ? null : (
-              <>
-                <div className="mode-switch" role="group" aria-label="Thinking">
-                  {EFFORT_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      aria-pressed={props.effort === opt.id}
-                      onClick={() => props.onEffortChange(opt.id)}
-                      title={opt.hint}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-                {props.workspaces.length > 0 ? (
-                  <span className="composer__group">
-                    <label className="toggle" title="Answer using your files in the chosen folder, and point to where each fact came from.">
-                      <input
-                        type="checkbox"
-                        checked={props.groundInWorkspace}
-                        onChange={(e) => props.onGroundInWorkspaceChange(e.target.checked)}
-                      />
-                      Use my folder
-                    </label>
-                    {props.groundInWorkspace ? (
-                      <select
-                        aria-label="Folder to use"
-                        value={props.workspaceId ?? ""}
-                        onChange={(e) => props.onWorkspaceChange(e.target.value)}
-                      >
-                        {props.workspaces.map((w) => (
-                          <option key={w.id} value={w.id}>
-                            {w.name}
-                          </option>
-                        ))}
-                      </select>
-                    ) : null}
-                  </span>
-                ) : null}
-                <span className="composer__group">
-                  <select
-                    aria-label="Writing style"
-                    className="composer__style"
-                    title="Academic: cites only your own sources (a PDF you attach, or your folder with Use my folder) as numbered references [1], IEEE style, and checks every citation after the reply."
-                    value={props.writingMode}
-                    onChange={(e) => props.onWritingModeChange(e.target.value === "academic_ieee" ? "academic_ieee" : "normal")}
-                  >
-                    <option value="normal">Normal style</option>
-                    <option value="academic_ieee">Academic, numbered citations [1]</option>
-                  </select>
-                  <button
-                    type="button"
-                    className="btn btn--quiet"
-                    onClick={pickFile}
-                    title="Attach a PDF, text, code, log or CSV file (large files are read in parts). You can also drop a file on the window or paste it"
-                    disabled={readingFile !== null}
-                  >
-                    📎 Attach file
-                  </button>
-                </span>
-              </>
-            )}
+            <ComposerOptions
+              mode={props.mode}
+              onModeChange={props.onModeChange}
+              effort={props.effort}
+              onEffortChange={props.onEffortChange}
+              groundInWorkspace={props.groundInWorkspace}
+              onGroundInWorkspaceChange={props.onGroundInWorkspaceChange}
+              writingMode={props.writingMode}
+              onWritingModeChange={props.onWritingModeChange}
+              webResearch={props.webResearch}
+              onWebResearchChange={props.onWebResearchChange}
+              workspaces={props.workspaces}
+              workspaceId={props.workspaceId}
+              onWorkspaceChange={props.onWorkspaceChange}
+              onOpenWorkspaces={props.onOpenWorkspaces}
+              stepModel={props.stepModel ?? null}
+              onOpenTaskModels={props.onOpenTaskModels}
+              onOpenSchedules={() => props.onOpenSchedules(text)}
+            />
+            {active.map((option) => (
+              <button key={option.id} type="button" className="composer__tag" onClick={() => turnOff(option.id)} aria-label={`${option.label}: turn off`} title={option.id === "task" ? "Back to a normal chat message" : "Turn this off"}>
+                <span className="btn__label">{option.label}</span>
+                <span aria-hidden="true">✕</span>
+              </button>
+            ))}
 
             <input
               ref={fileInputRef}

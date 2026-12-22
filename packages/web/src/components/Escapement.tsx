@@ -79,9 +79,11 @@ export function Escapement({
   const busy = status?.activeRequest !== null && status?.activeRequest !== undefined;
   const dotState = enginesLoading && connected ? "idle" : !engineReachable || !connected ? "offline" : busy ? "busy" : isResident ? "resident" : "idle";
   const gpu = status?.gpu ?? null;
-  const fraction = gpu ? Math.min(1, gpu.usedMb / gpu.totalMb) : 0;
-  const swapProgress = swap ? Math.min(0.95, (now - Date.parse(swap.startedAt)) / Math.max(1, swap.estMs)) : 0;
   const spillover = status?.coTenancy?.spilloverDetected ?? false;
+  const fraction = gpu ? Math.min(1, gpu.usedMb / gpu.totalMb) : 0;
+  /** Memory only needs a place in the bar when it is running out; the rest is under AI models. */
+  const memoryTight = spillover || fraction > HIGH_PRESSURE;
+  const swapProgress = swap ? Math.min(0.95, (now - Date.parse(swap.startedAt)) / Math.max(1, swap.estMs)) : 0;
 
   const chipLabel = swap ? `→ ${swap.to}` : (selection?.model ?? (enginesLoading ? "Checking engines…" : engineReachable ? "Choose a model" : "Set up AI"));
   const chipStatus = !connected
@@ -109,19 +111,43 @@ export function Escapement({
     );
   }
 
-  const destinations = [
-    { label: "Research", hint: "A report with sources, from your folder and, if you choose, the web", run: onOpenResearch },
-    { label: "Edit text", hint: "Suggested edits you accept or reject one by one", run: onOpenEditor },
-    { label: liveTaskCount > 0 ? `Tasks (${liveTaskCount})` : "Tasks", hint: "Tasks you've handed to the AI, and tasks on a schedule", run: onOpenTasks },
-    { label: "Folders", hint: "Project folders the AI may read and (with your approval) change", run: onOpenWorkspaces },
-    { label: "Connections", hint: "Gmail and web research: accounts and online sources the AI can use", run: onOpenConnections },
-  ];
-  const modelItems = [
-    { label: "Get and manage models", hint: "Download models, start your AI engine, check memory", run: onOpenEngines },
-    { label: "Which model writes best?", hint: "Compares your models on emails, summaries and papers", run: onOpenWriting },
-    { label: "Test my model", hint: `The same questions with and without Clockwork (${modKey}+Shift+L)`, run: onOpenLab },
-    { label: "My test questions", hint: `Check any model against your own questions (${modKey}+Shift+G)`, run: onOpenBench },
-    { label: "AI news", hint: `New models from official sources, uses the internet (${modKey}+Shift+I)`, run: onOpenIntel },
+  const groups = [
+    {
+      label: "Make something",
+      items: [
+        { label: "Research report", hint: "A report with sources, from your folder and, if you choose, the web", run: onOpenResearch },
+        { label: "Edit text", hint: "Suggested edits you accept or reject one by one", run: onOpenEditor },
+      ],
+    },
+    {
+      label: "Set up",
+      items: [
+        { label: "Folders", hint: "Files the AI may read and, with your approval, change", run: onOpenWorkspaces },
+        { label: "Connections", hint: "Gmail accounts and web research", run: onOpenConnections },
+        {
+          label: "AI models",
+          hint: warningCount > 0 ? `Download, start, check memory. ${warningCount} suggestion${warningCount === 1 ? "" : "s"} for your setup` : "Download models, start your AI engine, check memory",
+          run: onOpenEngines,
+        },
+      ],
+    },
+    {
+      label: "Look around",
+      items: [
+        { label: "Find anything", hint: `Any action, model or chat by name (${modKey}+K)`, run: onOpenDeck },
+        { label: "3D office", hint: `Watch the AI work, next to your chat (${modKey}+Shift+3)`, run: () => onLayoutChange("split") },
+      ],
+    },
+    {
+      label: "Compare and test models",
+      folded: true,
+      items: [
+        { label: "Which model writes best?", hint: "Compares your models on emails, summaries and papers", run: onOpenWriting },
+        { label: "Test my model", hint: `The same questions with and without Clockwork (${modKey}+Shift+L)`, run: onOpenLab },
+        { label: "My test questions", hint: `Check any model against your own questions (${modKey}+Shift+G)`, run: onOpenBench },
+        { label: "AI news", hint: `New models from official sources, uses the internet (${modKey}+Shift+I)`, run: onOpenIntel },
+      ],
+    },
   ];
 
   return (
@@ -142,7 +168,7 @@ export function Escapement({
           </span>
           <span className="num escapement__hide-narrow">loading · ~{formatSeconds(swap.estMs)}</span>
         </span>
-      ) : gpu ? (
+      ) : gpu && memoryTight ? (
         <button
           type="button"
           className="btn btn--quiet escapement__item"
@@ -158,7 +184,7 @@ export function Escapement({
             aria-valuemax={gpu.totalMb}
             aria-valuenow={gpu.usedMb}
             aria-valuetext={`${formatGb(gpu.usedMb)} of ${formatGb(gpu.totalMb)} GB`}
-            data-pressure={spillover || fraction > HIGH_PRESSURE ? "high" : "normal"}
+            data-pressure="high"
           >
             <span style={{ transform: `scaleX(${fraction})` }} />
           </span>
@@ -198,12 +224,6 @@ export function Escapement({
         </button>
       ) : null}
 
-      {warningCount > 0 ? (
-        <button type="button" className="btn btn--quiet" onClick={onOpenEngines} style={{ color: "var(--warn)" }} title="Suggestions for your AI setup" aria-label={`${warningCount} setup suggestion${warningCount === 1 ? "" : "s"}. Open models`}>
-          ⚠ <span className="num">{warningCount}</span>
-        </button>
-      ) : null}
-
       {!connected ? (
         <span className="escapement__item" role="status" style={{ color: "var(--danger)" }}>
           Reconnecting to the server…
@@ -211,34 +231,25 @@ export function Escapement({
       ) : null}
 
       <span className="escapement__spacer" />
-      <nav className="escapement__wide" aria-label="Main">
-        {destinations.map((d) => (
-          <button key={d.label} type="button" className="btn btn--quiet" onClick={d.run} title={d.hint}>
-            {d.label}
+      {layout !== "desk" ? (
+        <div className="mode-switch escapement__layout-switch" role="group" aria-label={`View (${modKey}+Shift+3)`}>
+          <button type="button" aria-pressed={false} onClick={() => onLayoutChange("desk")} title="Close the 3D office">
+            Chat only
           </button>
-        ))}
-        <HeaderMenu label="Models" title="Get models and find out which one works best for you" items={modelItems} />
+          <button type="button" aria-pressed={layout === "split"} onClick={() => onLayoutChange("split")} title="Chat and the 3D office side by side, where you can watch the AI work">
+            Both
+          </button>
+          <button type="button" aria-pressed={layout === "atelier"} onClick={() => onLayoutChange("atelier")} title={`3D office, full screen (${modKey}+Shift+3)`}>
+            3D
+          </button>
+        </div>
+      ) : null}
+      <nav className="escapement__nav" aria-label="Main">
+        <button type="button" className="btn btn--quiet" onClick={onOpenTasks} title="Tasks you've handed to the AI, and tasks on a schedule">
+          {liveTaskCount > 0 ? `Tasks (${liveTaskCount})` : "Tasks"}
+        </button>
+        <HeaderMenu label="Menu" title="Reports, editing, folders, connections and models" groups={groups} />
       </nav>
-      <div className="escapement__compact">
-        <HeaderMenu label="Menu" title="Everything Clockwork can do" items={[...destinations, ...modelItems]} />
-      </div>
-      <div className="mode-switch escapement__layout-switch" role="group" aria-label={`View (${modKey}+Shift+3)`}>
-        <button type="button" aria-pressed={layout === "desk"} onClick={() => onLayoutChange("desk")} title="Chat only">
-          Chat only
-        </button>
-        <button type="button" aria-pressed={layout === "split"} onClick={() => onLayoutChange("split")} title="Chat and the 3D office side by side, where you can watch the AI work">
-          Both
-        </button>
-        <button type="button" aria-pressed={layout === "atelier"} onClick={() => onLayoutChange("atelier")} title={`3D office, full screen (${modKey}+Shift+3)`}>
-          3D
-        </button>
-      </div>
-      <button type="button" className="btn btn--quiet" onClick={onOpenDeck} aria-keyshortcuts="Control+K" title={`Find any action, model or chat (${modKey}+K)`}>
-        Find
-        <span className="escapement__hide-mid">
-          <kbd>{modKey}</kbd> <kbd>K</kbd>
-        </span>
-      </button>
     </header>
   );
 }
