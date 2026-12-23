@@ -2,6 +2,7 @@ import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { DocumentOcrEvent, ExtractedDocument, ProviderStatus } from "@co/core";
+import type { App } from "../src/app.ts";
 import { cleanTranscription, ocrPrompt, pickVisionModel } from "../src/ocr.ts";
 import { extractPdfText, markUnmatchedNumbers } from "../src/pdf.ts";
 import { fsRead } from "../src/tools.ts";
@@ -55,20 +56,18 @@ async function postPdf(url: string, pathname: string, bytes: Buffer): Promise<Re
   return fetch(`${url}${pathname}`, { method: "POST", headers: { "content-type": "application/pdf" }, body: new Uint8Array(bytes) });
 }
 
+/** Waits for the engine scan itself: reading a PDF in each try can outlast the poll on a busy computer. */
+const engineScanned = (app: App) => expect.poll(() => app.engines.lastScan().some((e) => e.models.length > 0)).toBe(true);
+
 describe("OCR of scanned pages", () => {
   it("reads a scanned page with the vision model, streams progress, and serves the reading from cache afterwards", async () => {
     const calls: { prompt: string; image: string }[] = [];
     const { app } = await bootApp({ ollama: visionOllama(calls) });
 
     // The engine scan finishes shortly after start; until then no vision model is known.
-    let first!: ExtractedDocument;
-    await expect
-      .poll(async () => {
-        first = (await (await postPdf(app.url, "/api/documents/extract", MIXED)).json()) as ExtractedDocument;
-        return first.ocrModel;
-      })
-      .toBe("qwen3-vl:8b");
-    expect(first).toMatchObject({ scannedPages: [2], ocrPages: [] });
+    await engineScanned(app);
+    const first = (await (await postPdf(app.url, "/api/documents/extract", MIXED)).json()) as ExtractedDocument;
+    expect(first).toMatchObject({ ocrModel: "qwen3-vl:8b", scannedPages: [2], ocrPages: [] });
 
     const events = await readSse<DocumentOcrEvent>(await postPdf(app.url, "/api/documents/ocr", MIXED));
     expect(events.filter((e) => e.type === "progress")).toEqual([
@@ -105,7 +104,8 @@ describe("OCR of scanned pages", () => {
     const dir = tempDir("co-ocr-ws-");
     writeFileSync(path.join(dir, "scan.pdf"), MIXED);
     const wsId = await createWorkspace(app, dir, true);
-    await expect.poll(async () => ((await (await postPdf(app.url, "/api/documents/extract", MIXED)).json()) as ExtractedDocument).ocrModel).toBe("qwen3-vl:8b");
+    await engineScanned(app);
+    expect(((await (await postPdf(app.url, "/api/documents/extract", MIXED)).json()) as ExtractedDocument).ocrModel).toBe("qwen3-vl:8b");
 
     const index = async () => (await (await postJson(app, `/api/workspaces/${wsId}/index`)).json()) as { chunksIndexed: number; scannedPagesUnread: number };
     expect(await index()).toMatchObject({ chunksIndexed: 2, scannedPagesUnread: 0 });
@@ -153,7 +153,8 @@ describe("tables and dedicated OCR models", () => {
       }),
     });
     const extract = async () => (await (await postPdf(app.url, "/api/documents/extract", TABLE)).json()) as ExtractedDocument;
-    await expect.poll(async () => (await extract()).ocrModel).toBe("qwen3-vl:8b");
+    await engineScanned(app);
+    expect((await extract()).ocrModel).toBe("qwen3-vl:8b");
     expect((await extract()).tablePages).toEqual([2]);
     expect(calls).toEqual([]);
     const events = await readSse<DocumentOcrEvent>(await postPdf(app.url, "/api/documents/ocr?tables=1", TABLE));
