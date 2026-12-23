@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { activeOptions, suggestion, textToEdit, type OptionState, type SuggestState } from "../src/lib/composer-options.ts";
 
-const plain: OptionState = { mode: "chat", effort: "auto", groundInFolder: false, folderName: "Thesis", writingMode: "normal", webResearch: false };
+const plain: OptionState = { mode: "chat", effort: "auto", groundInFolder: false, folderName: "Thesis", writingMode: "normal", webResearch: false, skillName: null };
 const typing: SuggestState = { mode: "chat", draft: "", hasAttachment: false, folders: 1, groundInFolder: false, writingMode: "normal", gmailConnected: true };
 const kind = (draft: string, more: Partial<SuggestState> = {}) => suggestion({ ...typing, draft, ...more })?.kind ?? null;
 
@@ -14,6 +14,8 @@ describe("tags for what is switched on", () => {
   it("shows every chat option that differs from the default", () => {
     expect(activeOptions({ ...plain, effort: "deep", groundInFolder: true, writingMode: "academic_ieee" }).map((o) => o.label)).toEqual(["Deep thinking", "Using Thesis", "Academic, citations [1]"]);
     expect(activeOptions({ ...plain, groundInFolder: true, folderName: null })).toEqual([]);
+    expect(activeOptions({ ...plain, skillName: "House style" })).toEqual([{ id: "skill", label: "Skill: House style" }]);
+    expect(activeOptions({ ...plain, mode: "delegate", skillName: "House style" }).map((o) => o.id)).toEqual(["task"]);
   });
 
   it("names the folder a task works in, and leaves out the chat options", () => {

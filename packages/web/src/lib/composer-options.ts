@@ -4,7 +4,7 @@ import type { CognitiveEffort } from "@co/core";
  * The message box shows only text, Attach, Options and Send. What the user switched on under Options stays visible as a
  * tag, and when the wording asks for something chat can't do, one line offers the right place for it.
  */
-export type ActiveOption = "task" | "web-research" | "thinking" | "folder" | "academic";
+export type ActiveOption = "task" | "web-research" | "thinking" | "folder" | "academic" | "skill";
 
 export interface OptionState {
   readonly mode: "chat" | "delegate";
@@ -13,6 +13,8 @@ export interface OptionState {
   readonly folderName: string | null;
   readonly writingMode: string;
   readonly webResearch: boolean;
+  /** The skill switched on in this chat. */
+  readonly skillName: string | null;
 }
 
 const THINKING: Readonly<Record<Exclude<CognitiveEffort, "auto">, string>> = { instant: "Instant answers", balanced: "Balanced thinking", deep: "Deep thinking" };
@@ -26,6 +28,7 @@ export function activeOptions(s: OptionState): readonly { readonly id: ActiveOpt
     ...(s.effort !== "auto" ? [{ id: "thinking" as const, label: THINKING[s.effort] }] : []),
     ...(s.groundInFolder && s.folderName ? [{ id: "folder" as const, label: `Using ${s.folderName}` }] : []),
     ...(s.writingMode === "academic_ieee" ? [{ id: "academic" as const, label: "Academic, citations [1]" }] : []),
+    ...(s.skillName ? [{ id: "skill" as const, label: `Skill: ${s.skillName}` }] : []),
   ];
 }
 

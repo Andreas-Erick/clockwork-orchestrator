@@ -12,6 +12,7 @@ import type {
   ProviderId,
   ProviderStatus,
   ReviewRun,
+  Skill,
   TaskSummary,
   Workspace,
 } from "@co/core";
@@ -42,6 +43,9 @@ import { ReviewSheet } from "./ReviewSheet.tsx";
 import { ResearchSheet } from "./ResearchSheet.tsx";
 import { EditorSheet } from "./EditorSheet.tsx";
 import { RegulatorBenchSheet } from "./RegulatorBenchSheet.tsx";
+import { QuizSheet } from "./QuizSheet.tsx";
+import { SkillsSheet } from "./SkillsSheet.tsx";
+import { skillInChat, type SkillPick } from "../lib/skill-view.ts";
 import { WritingBenchSheet } from "./WritingBenchSheet.tsx";
 import { RunLedger } from "./RunLedger.tsx";
 import { TasksSheet } from "./TasksSheet.tsx";
@@ -70,7 +74,9 @@ type Overlay =
   | { kind: "intel" }
   | { kind: "schedules"; goal: string }
   | { kind: "research"; question: string }
-  | { kind: "editor"; text?: string };
+  | { kind: "editor"; text?: string }
+  | { kind: "skills" }
+  | { kind: "quiz" };
 
 interface Toast {
   readonly id: number;
@@ -159,6 +165,14 @@ export function Desk() {
       // badges are a hint in the model picker; the Regulator Bench shows the error
     }
   }, []);
+  const [skills, setSkills] = useState<Skill[] | null>(null);
+  const loadSkills = useCallback(async () => {
+    try {
+      setSkills((await api.skills()).skills);
+    } catch {
+      // opening Skills tries again
+    }
+  }, []);
   const lastRuns = useRef<readonly TaskSummary[]>([]);
   const loadRuns = useCallback(async (): Promise<readonly TaskSummary[]> => {
     try {
@@ -197,6 +211,7 @@ export function Desk() {
     void loadWorkspaces();
     void loadRuns();
     void loadCertificates();
+    void loadSkills();
     const stopDownloads = subscribeDownloads((list) => {
       setDownloads(list);
       for (const d of list) {
@@ -227,7 +242,7 @@ export function Desk() {
       stopDownloads();
       stopStatus?.();
     };
-  }, [rescan, loadConversations, loadWorkspaces, loadRuns, loadCertificates]);
+  }, [rescan, loadConversations, loadWorkspaces, loadRuns, loadCertificates, loadSkills]);
 
   useEffect(() => {
     const id = window.setInterval(() => void loadRuns(), RUNS_POLL_MS);
@@ -336,11 +351,22 @@ export function Desk() {
   }, [engines]);
 
   // ---------- thread ----------
+  const [skillPick, setSkillPick] = useState<SkillPick | null>(null);
   const onConversationCreated = useCallback((c: Conversation) => {
     setConversationId(c.id);
+    // A skill chosen before the first message belongs to the chat that message starts.
+    setSkillPick((p) => (p?.conversationId === null ? { ...p, conversationId: c.id } : p));
     setConversations((list) => [c, ...(list ?? [])]);
   }, []);
   const { state: thread, send, stop, reload, dismissError, removeDocument } = useThread(conversationId, onConversationCreated, loadConversations);
+
+  const skill = skillInChat(skills ?? [], skillPick, conversationId, thread.conversation?.id === conversationId ? thread.messages : []);
+  const skillId = skill?.id ?? null;
+  const chooseSkill = useCallback((id: string | null) => setSkillPick({ conversationId, skillId: id }), [conversationId]);
+  const openSkills = useCallback(() => {
+    void loadSkills();
+    setOverlay({ kind: "skills" });
+  }, [loadSkills]);
 
   const workspaceId = workspaces.some((w) => w.id === prefs.workspaceId) ? prefs.workspaceId : (workspaces[0]?.id ?? null);
   const activeWorkspace = useMemo(() => workspaces.find((w) => w.id === workspaceId) ?? null, [workspaces, workspaceId]);
@@ -377,12 +403,13 @@ export function Desk() {
         verifyCode: prefs.verifyCode,
         ...(prefs.writingMode === "academic_ieee" ? { writingMode: "academic_ieee" as const } : {}),
         ...(prefs.groundInWorkspace && workspaceId ? { workspaceId } : {}),
+        ...(skillId ? { skillId } : {}),
         ...(attachment ? { attachment } : {}),
       });
       if (document.hidden) desktop?.notify("Reply ready", content.slice(0, 80));
       return ok;
     },
-    [selection, send, prefs.effort, prefs.verifyCode, prefs.writingMode, prefs.groundInWorkspace, workspaceId, stage, queued, conversationId],
+    [selection, send, prefs.effort, prefs.verifyCode, prefs.writingMode, prefs.groundInWorkspace, workspaceId, skillId, stage, queued, conversationId],
   );
   const returnToBox = useCallback(
     (m: { content: string; attachment?: ChatAttachment }) => setComposerSeed({ text: m.content, nonce: Date.now(), returned: true, ...(m.attachment ? { attachment: m.attachment } : {}) }),
@@ -731,6 +758,8 @@ export function Desk() {
       },
       { id: "editor", group: "Actions", title: "Edit text with suggestions…", keywords: "edit proofread grammar rewrite improve suggestions track changes essay paper email", run: () => setOverlay({ kind: "editor" }) },
       { id: "research", group: "Actions", title: "Research report…", keywords: "research report sources citations papers literature review web search ieee", run: () => setOverlay({ kind: "research", question: "" }) },
+      { id: "quiz", group: "Actions", title: "Quiz me on a document…", keywords: "learn study remember questions flashcards exam repeat review", run: () => setOverlay({ kind: "quiz" }) },
+      { id: "skills", group: "Actions", title: "Skills…", keywords: "skill instructions import folder custom prompt write", run: openSkills },
       { id: "tasks", group: "Actions", title: "Your tasks…", keywords: "runs delegate list approve history", run: openTasks },
       { id: "review", group: "Actions", title: "Review email changes…", keywords: "drafts labels approve morning inbox set aside", ...(reviewCount ? { meta: `${reviewCount} waiting` } : {}), run: openReview },
       { id: "outcomes", group: "Actions", title: "What came of it: the last four weeks…", keywords: "results outcomes history statistics drafts kept finished failed", run: () => setOverlay({ kind: "outcomes" }) },
@@ -772,7 +801,7 @@ export function Desk() {
       list.push({ id: `conv-${c.id}`, group: "Chats", title: c.title, run: () => openConversation(c.id) });
     }
     return list;
-  }, [openCatalog, engines, startEngine, available, certificates, status?.resident, selection, mainModel, fastModel, mode, runs, prefs.effort, prefs.layout, prefs.theme, conversations, hidden, newConversation, selectModel, setPrefs, gmailConnected, tryInbox, openTasks, openConversation, openReview, reviewCount]);
+  }, [openCatalog, engines, startEngine, available, certificates, status?.resident, selection, mainModel, fastModel, mode, runs, prefs.effort, prefs.layout, prefs.theme, conversations, hidden, newConversation, selectModel, setPrefs, gmailConnected, tryInbox, openTasks, openSkills, openConversation, openReview, reviewCount]);
 
   const onToggleAtelierAutoFollow = useCallback((atelierAutoFollow: boolean) => setPrefs({ atelierAutoFollow }), [setPrefs]);
   const onAtelierFrameModeChange = useCallback((atelierFrameMode: AtelierFrameMode) => setPrefs({ atelierFrameMode }), [setPrefs]);
@@ -812,6 +841,8 @@ export function Desk() {
         onOpenWriting={() => setOverlay({ kind: "writing" })}
         onOpenResearch={() => setOverlay({ kind: "research", question: "" })}
         onOpenEditor={() => setOverlay({ kind: "editor" })}
+        onOpenQuiz={() => setOverlay({ kind: "quiz" })}
+        onOpenSkills={openSkills}
         onOpenWorkspaces={() => setOverlay({ kind: "workspaces" })}
         onOpenConnections={() => setOverlay({ kind: "connections", focus: null })}
         onOpenTasks={openTasks}
@@ -853,6 +884,11 @@ export function Desk() {
             onGroundInWorkspaceChange={(groundInWorkspace) => setPrefs({ groundInWorkspace })}
             writingMode={prefs.writingMode}
             onWritingModeChange={(writingMode) => setPrefs({ writingMode })}
+            skills={skills ?? []}
+            skill={skill}
+            onSkillChange={chooseSkill}
+            onOpenSkills={openSkills}
+            onQuiz={() => setOverlay({ kind: "quiz" })}
             webResearch={prefs.webResearch}
             onWebResearchChange={(webResearch) => setPrefs({ webResearch })}
             onSend={onSend}
@@ -1061,6 +1097,26 @@ export function Desk() {
 
       <EditorSheet open={overlay.kind === "editor"} initialText={overlay.kind === "editor" ? overlay.text : undefined} onGetModel={getModel} selection={selection ? { provider: selection.provider, model: selection.model } : null} onClose={close} />
 
+      <SkillsSheet
+        open={overlay.kind === "skills"}
+        skills={skills}
+        activeId={skillId}
+        onUse={(id) => {
+          chooseSkill(id);
+          if (id) (setMode("chat"), showChat(), close());
+        }}
+        onChanged={loadSkills}
+        onClose={close}
+      />
+
+      <QuizSheet
+        open={overlay.kind === "quiz"}
+        chatDocument={conversationId && thread.document ? { conversationId, name: thread.document.name } : null}
+        selection={selection && !selection.remote ? { provider: selection.provider, model: selection.model } : null}
+        onGetModel={getModel}
+        onClose={close}
+      />
+
       <ResearchSheet
         open={overlay.kind === "research"}
         initialQuestion={overlay.kind === "research" ? overlay.question : ""}
@@ -1105,6 +1161,7 @@ export function Desk() {
         onGetModels={openCatalog}
         open={overlay.kind === "writing"}
         models={installedRefs}
+        skills={skills ?? []}
         selection={selection ? { provider: selection.provider, model: selection.model } : null}
         onClose={close}
       />

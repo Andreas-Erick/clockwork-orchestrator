@@ -37,6 +37,7 @@ import { extractJson } from "./delegation.ts";
 import type { EnginesService } from "./engines.ts";
 import type { Logger } from "./log.ts";
 import type { EngineScheduler } from "./scheduler.ts";
+import type { SkillService } from "./skills.ts";
 import type { Store } from "./store.ts";
 import { SAMPLE_CASES, TASK_SYSTEM } from "./writing-samples.ts";
 
@@ -231,6 +232,7 @@ export function createWritingBench(deps: {
   /** For comparisons that go through the app's own chat. */
   chat: ChatService;
   store: Store;
+  skills?: Pick<SkillService, "get">;
   now?: () => Date; random?: (n: number) => number }): WritingBenchService {
   const { db, engines, scheduler, log } = deps;
   const now = deps.now ?? (() => new Date());
@@ -336,10 +338,13 @@ export function createWritingBench(deps: {
         model: v.candidate.model,
         ...(c.material.trim() ? { attachment: { name: "material.txt", content: c.material } } : {}),
         ...(c.task === "academic" ? { writingMode: "academic_ieee" as const } : {}),
+        ...(v.skillId ? { skillId: v.skillId } : {}),
       },
       { switches: v.switches, seed },
       signal,
     );
+    // An answer without the skill would be counted as one with it.
+    if (v.skillId && !message.receipt?.skill) throw new AppError("validation_failed", "The skill is too long for this model, so it wasn't used.");
     return message.content;
   }
 
@@ -476,6 +481,7 @@ export function createWritingBench(deps: {
 
     async compare(body, emit, signal) {
       if (body.a.label === body.b.label) throw new AppError("validation_failed", "Give the two versions different names.");
+      for (const v of [body.a, body.b]) if (v.skillId && !deps.skills?.get(v.skillId)) throw new AppError("not_found", `The skill for “${v.label}” was removed. Choose another one.`);
       const all = listCases();
       const cases = body.caseIds ? all.filter((c) => body.caseIds!.includes(c.id)) : all;
       if (cases.length === 0) throw new AppError("validation_failed", "There are no writing tests to run.");

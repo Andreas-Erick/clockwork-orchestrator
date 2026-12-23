@@ -32,6 +32,8 @@ interface Props {
   readonly onOpenWriting: () => void;
   readonly onOpenResearch: () => void;
   readonly onOpenEditor: () => void;
+  readonly onOpenQuiz: () => void;
+  readonly onOpenSkills: () => void;
   readonly onOpenWorkspaces: () => void;
   readonly onOpenConnections: () => void;
   readonly onOpenTasks: () => void;
@@ -63,6 +65,8 @@ export function Escapement({
   onOpenWriting,
   onOpenResearch,
   onOpenEditor,
+  onOpenQuiz,
+  onOpenSkills,
   onOpenWorkspaces,
   onOpenConnections,
   onOpenTasks,
@@ -117,6 +121,7 @@ export function Escapement({
       items: [
         { label: "Research report", hint: "A report with sources, from your folder and, if you choose, the web", run: onOpenResearch },
         { label: "Edit text", hint: "Suggested edits you accept or reject one by one", run: onOpenEditor },
+        { label: "Quiz me", hint: "Questions from a document, repeated until you remember it", run: onOpenQuiz },
       ],
     },
     {
@@ -124,6 +129,7 @@ export function Escapement({
       items: [
         { label: "Folders", hint: "Files the AI may read and, with your approval, change", run: onOpenWorkspaces },
         { label: "Connections", hint: "Gmail accounts and web research", run: onOpenConnections },
+        { label: "Skills", hint: "Instructions for how you want work done, switched on per chat", run: onOpenSkills },
         {
           label: "AI models",
           hint: warningCount > 0 ? `Download, start, check memory. ${warningCount} suggestion${warningCount === 1 ? "" : "s"} for your setup` : "Download models, start your AI engine, check memory",

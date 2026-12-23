@@ -479,6 +479,60 @@ export const MIGRATIONS: readonly { version: number; sql: string }[] = [
       CREATE INDEX schedule_runs_schedule ON schedule_runs(schedule_id, id DESC);
     `,
   },
+  {
+    // Skills the user imported or wrote (ADR-0032), text only.
+    version: 22,
+    sql: `
+      CREATE TABLE skills (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+        description TEXT NOT NULL,
+        body TEXT NOT NULL,
+        files_json TEXT NOT NULL,
+        source TEXT NOT NULL CHECK (source IN ('written', 'imported')),
+        license TEXT,
+        version TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+    `,
+  },
+  {
+    // Quizzes from documents (ADR-0033). Days are the user's local calendar days; a null due_on is finished.
+    version: 23,
+    sql: `
+      CREATE TABLE quiz_decks (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        until TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE quiz_items (
+        id TEXT PRIMARY KEY,
+        deck_id TEXT NOT NULL REFERENCES quiz_decks(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        question TEXT NOT NULL,
+        answer TEXT NOT NULL,
+        quote TEXT NOT NULL,
+        page INTEGER,
+        wrong_json TEXT NOT NULL,
+        stage INTEGER NOT NULL CHECK (stage >= 0),
+        due_on TEXT,
+        last_on TEXT
+      );
+      CREATE INDEX quiz_items_deck ON quiz_items(deck_id);
+      CREATE INDEX quiz_items_due ON quiz_items(due_on);
+      CREATE TABLE quiz_reviews (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        item_id TEXT NOT NULL REFERENCES quiz_items(id) ON DELETE CASCADE,
+        mark TEXT NOT NULL CHECK (mark IN ('knew', 'partly', 'missed')),
+        reviewed_on TEXT NOT NULL,
+        gap_days INTEGER
+      );
+      CREATE INDEX quiz_reviews_item ON quiz_reviews(item_id);
+      CREATE INDEX quiz_reviews_day ON quiz_reviews(reviewed_on);
+    `,
+  },
 ];
 
 export interface MessagePatch {

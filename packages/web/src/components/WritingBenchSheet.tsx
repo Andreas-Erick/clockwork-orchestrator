@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { WRITING_TASK_LABELS, type BlindPair, type PreferenceReveal, type ProviderId, type WritingAnswer, type WritingCase, type WritingSummary, type WritingTask } from "@co/core";
+import { WRITING_TASK_LABELS, type BlindPair, type PreferenceReveal, type ProviderId, type Skill, type WritingAnswer, type WritingCase, type WritingSummary, type WritingTask } from "@co/core";
 import { ApiError, api, streamWritingRun } from "../api/client.ts";
 import { useArmed, useModalDialog } from "../lib/hooks.ts";
 import { VersionCompare } from "./VersionCompare.tsx";
@@ -15,6 +15,7 @@ interface Props {
   readonly open: boolean;
   /** Installed chat models, as the model picker lists them. */
   readonly models: readonly ModelRef[];
+  readonly skills: readonly Skill[];
   readonly selection: ModelRef | null;
   readonly onClose: () => void;
   /** Opens the model downloads (a second model makes a fairer grader). */
@@ -26,7 +27,7 @@ const errorText = (err: unknown, fallback: string) => (err instanceof ApiError ?
 const TASKS = Object.keys(WRITING_TASK_LABELS) as WritingTask[];
 const hint = { margin: 0, color: "var(--ink-2)", fontSize: "var(--fs-small)" } as const;
 
-export function WritingBenchSheet({ open, models, selection, onClose, onGetModels }: Props) {
+export function WritingBenchSheet({ open, models, skills, selection, onClose, onGetModels }: Props) {
   const ref = useModalDialog(open, onClose);
   const [view, setView] = useState<View>("results");
   const [error, setError] = useState<string | null>(null);
@@ -88,7 +89,7 @@ export function WritingBenchSheet({ open, models, selection, onClose, onGetModel
 
             {view === "results" ? <Results summary={summary} loadFailed={loadFailed} onRetry={reload} onRun={() => setView("run")} /> : null}
             {view === "run" ? <RunPanel cases={cases} models={models} selection={selection} onError={setError} onFinished={reload} onGetModels={onGetModels} /> : null}
-            {view === "versions" ? <VersionCompare cases={cases} models={models} selection={selection} onError={setError} onFinished={reload} /> : null}
+            {view === "versions" ? <VersionCompare cases={cases} models={models} skills={skills} selection={selection} onError={setError} onFinished={reload} /> : null}
             {view === "compare" ? <ComparePanel onError={setError} onChose={reload} onGoRun={() => setView("run")} /> : null}
             {view === "cases" ? <CasesPanel cases={cases} onError={setError} onChanged={reload} /> : null}
             {/* Last, so it never moves the control that raised it; sticky keeps it in view. */}

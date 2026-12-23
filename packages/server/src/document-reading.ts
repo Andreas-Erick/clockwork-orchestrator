@@ -46,11 +46,11 @@ export function estimateDocumentTokens(text: string): number {
 }
 
 /** Whether the document is sent whole. Models under about 10B keep the split: their reliable context is too short. */
-export function readsWhole(content: string, numCtx: number, rulerSafeCtx: number): boolean {
+export function readsWhole(content: string, numCtx: number, rulerSafeCtx: number, /** Tokens of a skill that goes along. */ extraTokens = 0): boolean {
   const tokens = estimateDocumentTokens(content);
-  if (Math.ceil(content.length / 3.5) <= DNC_THRESHOLD_TOKENS && tokens <= numCtx * 0.6) return true;
+  if (Math.ceil(content.length / 3.5) <= DNC_THRESHOLD_TOKENS && tokens + extraTokens <= numCtx * 0.6) return true;
   const working = Math.min(numCtx, rulerSafeCtx);
-  return working >= WHOLE_MIN_CTX && tokens <= working - WHOLE_RESERVE_TOKENS;
+  return working >= WHOLE_MIN_CTX && tokens + extraTokens <= working - WHOLE_RESERVE_TOKENS;
 }
 
 const attr = (name: string) => neutralizeTags(name).replace(/["<>]/g, "'");
@@ -81,6 +81,7 @@ export async function readDocument(input: {
   allowWhole: boolean;
   numCtx: number;
   rulerSafeCtx: number;
+  extraTokens?: number;
   chat: ChatCall;
   model: string;
   keepAlive: string;
@@ -90,7 +91,7 @@ export async function readDocument(input: {
 }): Promise<DocumentReading> {
   const { doc, question } = input;
   const all = splitForDivideAndConquer(doc.content);
-  if (all.length === 1 || (input.allowWhole && readsWhole(doc.content, input.numCtx, input.rulerSafeCtx))) {
+  if (all.length === 1 || (input.allowWhole && readsWhole(doc.content, input.numCtx, input.rulerSafeCtx, input.extraTokens))) {
     return { mode: "whole", prefix: wholePrefix(doc), questionContext: "", tokens: estimateDocumentTokens(doc.content), shownPages: pagesInText(doc.content) };
   }
 

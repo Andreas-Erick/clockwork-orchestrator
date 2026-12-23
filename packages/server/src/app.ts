@@ -49,6 +49,10 @@ import { buildResearchRoutes } from "./research-routes.ts";
 import { createEditsService } from "./edits.ts";
 import { buildLessonRoutes } from "./lesson-routes.ts";
 import { createLessonService } from "./lessons.ts";
+import { buildQuizRoutes } from "./quiz-routes.ts";
+import { createQuizService } from "./quiz.ts";
+import { buildSkillRoutes } from "./skill-routes.ts";
+import { createSkillService } from "./skills.ts";
 import { createNotices } from "./notices.ts";
 import { buildReviewRoutes } from "./review-routes.ts";
 import { createTriageService } from "./triage.ts";
@@ -149,6 +153,7 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
   });
   const lessons = createLessonService(store.database);
   const triage = createTriageService(store.database);
+  const skills = createSkillService(store.database);
   const notices = createNotices({ tasks, send: host.onNotice ?? (() => undefined) });
   const delegation = createDelegationService({
     web,
@@ -188,6 +193,7 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
     tracer: telemetry,
     calibrateClaim: regulator.calibrateClaim,
     lessons,
+    skills,
     // Fail closed: an id that does not parse or no longer exists is treated as sensitive.
     isSensitiveWorkspace: (id) => {
       const parsed = WorkspaceId.safeParse(id);
@@ -205,7 +211,7 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
   const golden = createGoldenService({ db: store.database, engines, scheduler, profiles, regulator, log: log.child({ domain: "golden" }) });
   const horologist = createHorologist({ golden, engines, scheduler, profiles, log: log.child({ domain: "horologist" }) });
   const research = createResearchService({ engines, scheduler, rag, web, tasks, calibrateClaim: regulator.calibrateClaim, log: log.child({ domain: "research" }) });
-  const writing = createWritingBench({ db: store.database, engines, scheduler, chat, store, log: log.child({ domain: "writing" }) });
+  const writing = createWritingBench({ db: store.database, engines, scheduler, chat, store, skills, log: log.child({ domain: "writing" }) });
   const routes = [
     ...buildRoutes({ store, engines, chat, regulator, config, version: VERSION }),
     ...buildDelegationRoutes({ tasks, delegation, engines, rag, notesDir: host.notesDir ?? path.join(os.homedir(), "Documents", "Clockwork notes") }),
@@ -223,6 +229,8 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
     ...buildResearchRoutes({ research, tasks }),
     ...buildEditsRoutes(createEditsService({ engines, scheduler, lessons, log: log.child({ domain: "edits" }) })),
     ...buildLessonRoutes(lessons),
+    ...buildSkillRoutes(skills),
+    ...buildQuizRoutes(createQuizService({ db: store.database, store, engines, scheduler, log: log.child({ domain: "quiz" }), ...(host.scheduleClock ? { now: host.scheduleClock } : {}) })),
   ];
 
   let boundPort = config.port;

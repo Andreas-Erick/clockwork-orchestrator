@@ -244,6 +244,8 @@ export const IntelligenceReceipt = z.strictObject({
     .optional(),
   /** Earlier drafts the user rewrote were shown to the model as examples (ADR-0025). */
   learnedFromEdits: z.boolean().optional(),
+  /** The skill the user had switched on, and which version of its text (ADR-0032). */
+  skill: z.strictObject({ id: z.string().uuid(), name: z.string(), version: z.string() }).optional(),
   /** A follow-up was searched for as this standalone question. */
   searchedAs: z.string().optional(),
   /** Statements compared with the source passage each rests on (ADR-0022). "Supported" is a model's reading, not proof. */
@@ -486,6 +488,8 @@ export const SendMessageBody = z.strictObject({
   attachment: ChatAttachment.optional(),
   /** academic_ieee: cite only the given sources in IEEE style, checked after the reply (ADR-0012). */
   writingMode: z.enum(["academic_ieee"]).optional(),
+  /** A skill the user switched on for this message (ADR-0032). */
+  skillId: z.string().uuid().optional(),
 });
 export type SendMessageBody = z.infer<typeof SendMessageBody>;
 

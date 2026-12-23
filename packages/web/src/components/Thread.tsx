@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from "react";
-import type { ChatAttachment, CognitiveEffort, EngineStatus, IntelligenceReceipt, MailLookup, ReceiptTimings, StoredMessage, Workspace } from "@co/core";
+import type { ChatAttachment, CognitiveEffort, EngineStatus, IntelligenceReceipt, MailLookup, ReceiptTimings, Skill, StoredMessage, Workspace } from "@co/core";
 import { Markdown } from "../lib/markdown.tsx";
 import { formatSeconds, modKey } from "../lib/format.ts";
 import { formatDuration, promptTokensNote, timingSegments } from "../lib/receipt-timings.ts";
@@ -44,6 +44,12 @@ interface Props {
   readonly onGroundInWorkspaceChange: (on: boolean) => void;
   readonly writingMode: "normal" | "academic_ieee";
   readonly onWritingModeChange: (mode: "normal" | "academic_ieee") => void;
+  readonly skills: readonly Skill[];
+  /** The skill switched on in this chat. */
+  readonly skill: Skill | null;
+  readonly onSkillChange: (id: string | null) => void;
+  readonly onOpenSkills: () => void;
+  readonly onQuiz: () => void;
   readonly webResearch: boolean;
   readonly onWebResearchChange: (on: boolean) => void;
   readonly onLookUp: (question: string) => void;
@@ -148,6 +154,7 @@ function ReceiptBadges({ r }: { r: IntelligenceReceipt }) {
       {r.document ? <DocumentPill doc={r.document} /> : null}
       {r.claimCheck ? <ClaimPill check={r.claimCheck} /> : null}
       {r.learnedFromEdits ? <span className="pill pill--accent" title="Earlier drafts you changed were shown to the model as examples. See them under Connections.">Used your earlier edits</span> : null}
+      {r.skill ? <span className="pill pill--accent" title="These instructions were shown to the model. Read them under Menu, Skills.">Skill: {r.skill.name}</span> : null}
     </div>
   );
 }
@@ -290,6 +297,11 @@ function GlassBoxReceipt({ message }: { message: StoredMessage }) {
         ) : null}
         <details className="receipt__tech">
           <summary>Technical details</summary>
+          {r.skill ? (
+            <div>
+              <strong>Skill:</strong> {r.skill.name} · version <code>{r.skill.version}</code>
+            </div>
+          ) : null}
           {r.profile ? (
             <div title="The sampling settings (temperature and similar) from this model family's published guidance. A +u suffix means your saved adjustments were applied on top.">
               <strong>Sampling profile:</strong> <code>{r.profile}</code>
@@ -788,12 +800,14 @@ export function Thread(props: Props) {
     folderName: props.folderState?.name ?? null,
     writingMode: props.writingMode,
     webResearch: props.webResearch,
+    skillName: props.skill?.name ?? null,
   });
   const turnOff = (option: ActiveOption) => {
     if (option === "task") props.onModeChange("chat");
     else if (option === "web-research") props.onWebResearchChange(false);
     else if (option === "thinking") props.onEffortChange("auto");
     else if (option === "folder") props.onGroundInWorkspaceChange(false);
+    else if (option === "skill") props.onSkillChange(null);
     else props.onWritingModeChange("normal");
     inputRef.current?.focus();
   };
@@ -944,6 +958,9 @@ export function Thread(props: Props) {
               <span className="pill pill--accent" title="Every message here can use this document. Its text is saved on this computer with the conversation, and deleted with it.">
                 📄 <span className="pill__name">{thread.document.name}</span> · still attached
               </span>
+              <button type="button" className="btn btn--quiet" onClick={props.onQuiz} title="Questions about this document, repeated over the coming days so you remember it">
+                Quiz me
+              </button>
               <button type="button" className="btn btn--quiet" onClick={props.onRemoveDocument} disabled={streaming} aria-label={`Stop using ${thread.document.name}`} title="Stop using this document">
                 ✕
               </button>
@@ -1016,6 +1033,10 @@ export function Thread(props: Props) {
               onGroundInWorkspaceChange={props.onGroundInWorkspaceChange}
               writingMode={props.writingMode}
               onWritingModeChange={props.onWritingModeChange}
+              skills={props.skills}
+              skill={props.skill}
+              onSkillChange={props.onSkillChange}
+              onOpenSkills={props.onOpenSkills}
               webResearch={props.webResearch}
               onWebResearchChange={props.onWebResearchChange}
               workspaces={props.workspaces}

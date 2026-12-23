@@ -8,6 +8,17 @@ import {
   type SuggestEditsBody,
   LessonsReply,
   TriageReply,
+  Skill,
+  SkillPreview,
+  SkillsReply,
+  QuizEvent,
+  QuizItemsReply,
+  QuizOverview,
+  type ImportSkillBody,
+  type MakeQuizBody,
+  type QuizMark,
+  type SkillFolder,
+  type WriteSkillBody,
   type AddEditLessonBody,
   ResearchGathered,
   ResearchGaps,
@@ -251,6 +262,18 @@ export const api = {
   triage: () => request("/api/triage", TriageReply),
   removeTriage: (id: string) => request(`/api/triage/${id}`, Empty, { method: "DELETE" }),
   removeAllTriage: () => request("/api/triage", Empty, { method: "DELETE" }),
+  skills: () => request("/api/skills", SkillsReply),
+  previewSkill: (body: SkillFolder) => request("/api/skills/preview", SkillPreview, { method: "POST", body }),
+  importSkill: (body: ImportSkillBody) => request("/api/skills/import", z.object({ skill: Skill }), { method: "POST", body }),
+  writeSkill: (body: WriteSkillBody) => request("/api/skills", z.object({ skill: Skill }), { method: "POST", body }),
+  updateSkill: (id: string, body: WriteSkillBody) => request(`/api/skills/${id}`, z.object({ skill: Skill }), { method: "PUT", body }),
+  removeSkill: (id: string) => request(`/api/skills/${id}`, Empty, { method: "DELETE" }),
+  quizzes: () => request("/api/quizzes", QuizOverview),
+  /** The due questions of one quiz, or today's share of all of them. */
+  quizQuestions: (deckId?: string) => request(`/api/quizzes/due${deckId ? `?deck=${deckId}` : ""}`, QuizItemsReply),
+  markQuestion: (id: string, mark: QuizMark) => request(`/api/quizzes/items/${id}/review`, Empty, { method: "POST", body: { mark } }),
+  removeQuestion: (id: string) => request(`/api/quizzes/items/${id}`, Empty, { method: "DELETE" }),
+  removeQuiz: (id: string) => request(`/api/quizzes/${id}`, Empty, { method: "DELETE" }),
   lessons: () => request("/api/lessons", LessonsReply),
   addEditLesson: (body: AddEditLessonBody) => request("/api/lessons", Empty, { method: "POST", body }),
   removeLesson: (id: string) => request(`/api/lessons/${id}`, Empty, { method: "DELETE" }),
@@ -438,6 +461,11 @@ async function postSse<S extends z.ZodType>(
 /** Streams suggested edits for a text, part by part. */
 export function streamSuggestedEdits(body: SuggestEditsBody, onEvent: (event: SuggestEditsEvent) => void, signal: AbortSignal): Promise<void> {
   return postSse("/api/edits/suggest", body, SuggestEditsEvent, onEvent, signal, "The connection to the server dropped while suggesting edits.");
+}
+
+/** Makes a quiz from a document, question by question. */
+export function streamQuiz(body: MakeQuizBody, onEvent: (event: QuizEvent) => void, signal: AbortSignal): Promise<void> {
+  return postSse("/api/quizzes", body, QuizEvent, onEvent, signal, "The connection to the server dropped while making the quiz.");
 }
 
 /** Writes a research report from the approved sources, streaming it as it's written. */

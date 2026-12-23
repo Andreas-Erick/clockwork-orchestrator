@@ -110,6 +110,8 @@ export const BenchVersion = z.strictObject({
   label: z.string().trim().min(1).max(60),
   candidate: ModelPick,
   switches: z.strictObject({ directives: z.boolean(), claimCheck: z.boolean(), queryRewrite: z.boolean(), wholeDocument: z.boolean(), sourceThinking: z.boolean().default(true) }),
+  /** A skill this version answers with. Without one, a bench never uses a skill. */
+  skillId: z.string().uuid().optional(),
 });
 export type BenchVersion = z.infer<typeof BenchVersion>;
 

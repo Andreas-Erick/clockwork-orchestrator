@@ -40,6 +40,7 @@ import { relevancePrompt, rewriteFollowUp } from "./query-rewrite.ts";
 import { PAL_TOOLS, executePalCall, verifyFencedCodeBlocks } from "./pal.ts";
 import { isMailChatTool, mailAccess, mailChatToolSpecs, mailDirective, runMailLookup } from "./chat-mail.ts";
 import type { GmailService } from "./gmail.ts";
+import { skillPrompt, type SkillService } from "./skills.ts";
 import {
   buildActiveWindowHistory,
   formatLedgerPromptBlock,
@@ -70,6 +71,8 @@ const PERSIST_EVERY_MS = 1_000;
 const MAX_PAL_ROUNDS = 3;
 /** Searching mail, then reading a few emails, takes more rounds than a calculation. */
 const MAX_MAIL_ROUNDS = 6;
+/** A skill may take up to this share of the context; the conversation and the reply need the rest. */
+const SKILL_CONTEXT_SHARE = 0.35;
 
 const SYSTEM_PROMPT =
   "You are a helpful assistant running locally on the user's own computer. Be direct and concise. Use Markdown for code and lists.";
@@ -179,6 +182,8 @@ export function createChatService(deps: {
   now?: () => Date;
   /** Earlier drafts the user rewrote, shown as examples when an email is asked for. */
   lessons?: LessonService;
+  /** Skills the user can switch on for a message. */
+  skills?: Pick<SkillService, "get">;
   /** Turns a model's raw P(supported) into a calibrated one (regulator.ts). */
   calibrateClaim?: (provider: ProviderId, model: string, probability: number) => number;
 }): ChatService {
@@ -196,10 +201,18 @@ export function createChatService(deps: {
       // A model on Ollama's servers gets plain conversation only: never files, folders or email, also not from earlier turns.
       const remote = deps.engines.modelInfo(body.provider, body.model)?.remote ?? (body.provider === "ollama" && isCloudModelName(body.model));
       if (remote) {
-        const usedPrivateText = deps.store.listMessages(conversationId).some((m) => m.receipt?.document || m.receipt?.rag || m.receipt?.mailLookups?.length || m.receipt?.learnedFromEdits);
+        const usedPrivateText = deps.store.listMessages(conversationId).some((m) => m.receipt?.document || m.receipt?.rag || m.receipt?.mailLookups?.length || m.receipt?.learnedFromEdits || m.receipt?.skill);
+        if (body.skillId) throw new AppError("forbidden", `${remoteModelMessage(body.model)} Skills stay on this computer, so turn the skill off or choose a local model.`);
         if (body.attachment || body.workspaceId || usedPrivateText || deps.store.getDocument(conversationId)) {
           throw new AppError("forbidden", `${remoteModelMessage(body.model)} To use it anyway, start a new conversation without files or folders.`);
         }
+      }
+
+      const sensitive = body.workspaceId ? (deps.isSensitiveWorkspace?.(body.workspaceId) ?? true) : false;
+      const chosenSkill = body.skillId ? (deps.skills?.get(body.skillId) ?? null) : null;
+      if (body.skillId && !chosenSkill) throw new AppError("not_found", "That skill was removed. Choose another one under Options, or none.");
+      if (chosenSkill?.source === "imported" && sensitive) {
+        throw new AppError("forbidden", `“${chosenSkill.name}” was imported, and imported skills are off in sensitive folders. Turn off the skill or “Use my folder”.`);
       }
 
       const storedUserContent = body.attachment
@@ -242,7 +255,6 @@ export function createChatService(deps: {
 
       // Telemetry: one invoke_workflow span per turn (it also covers queue wait), inference + tool spans beneath it.
       const tracer = deps.tracer ?? noopTracer;
-      const sensitive = body.workspaceId ? (deps.isSensitiveWorkspace?.(body.workspaceId) ?? true) : false;
       const turnSpan = startWorkflowSpan(
         tracer,
         { name: "chat_turn", conversationId, model: body.model, sensitive },
@@ -325,6 +337,12 @@ export function createChatService(deps: {
             const thinkingActive = Boolean(effortDecision.thinkParam);
             const sanitized = sanitizePromptForThinkingModel(body.content, thinkingActive);
 
+            const skill = chosenSkill && chosenSkill.tokens <= numCtx * SKILL_CONTEXT_SHARE ? chosenSkill : null;
+            const skillTokens = skill?.tokens ?? 0;
+            if (chosenSkill && !skill) {
+              emit({ type: "notice", code: "skill_too_long", message: `“${chosenSkill.name}” is too long for this model's working memory, so this answer doesn't use it. Shorten the skill or choose a larger model.` });
+            }
+
             const read = (doc: ActiveDocument, question: string, followUp: boolean) =>
               readDocument({
                 doc,
@@ -334,6 +352,7 @@ export function createChatService(deps: {
                 allowWhole: switches.wholeDocument,
                 numCtx,
                 rulerSafeCtx,
+                extraTokens: skillTokens,
                 chat: async function* (request, callSignal) {
                   for await (const ev of traced("extract")(request, callSignal)) {
                     if (swapMs > 0) deps.engines.setSwap(null);
@@ -358,7 +377,7 @@ export function createChatService(deps: {
             const writingKind = body.writingMode ? null : detectWritingKind(body.content, activeDoc !== null);
 
             // 2. The attached document (ADR-0021). One that fits is sent whole ahead of the conversation and stays cached.
-            const sentWhole = activeDoc !== null && switches.wholeDocument && readsWhole(activeDoc.content, numCtx, rulerSafeCtx);
+            const sentWhole = activeDoc !== null && switches.wholeDocument && readsWhole(activeDoc.content, numCtx, rulerSafeCtx, skillTokens);
             const wholeReading = activeDoc && sentWhole ? await read(activeDoc, sanitized.text, false) : null;
             // Small side questions (rewriting, relevance, claims). They see only their own passage: with the whole document in
             // front, models doubted statements the passage plainly supports. The same context size keeps the model loaded.
@@ -434,6 +453,7 @@ export function createChatService(deps: {
             const toolsActive = chatTools.length > 0;
             const maxToolRounds = mailActive ? MAX_MAIL_ROUNDS : MAX_PAL_ROUNDS;
             const turnParts: string[] = [];
+            if (skill) turnParts.push(skillPrompt(skill, { calculate: palActive, mail: mailActive }));
             if (academic) turnParts.push(academicDirective(academic.sources));
             // A writing request without a chosen style gets guidance for its kind (ADR-0020); a style brings its own.
             if (writingKind && switches.directives) turnParts.push(writingDirective(writingKind));
@@ -448,8 +468,9 @@ export function createChatService(deps: {
             }
             // In academic mode the passages carry their exact citation labels instead of [file:L] spans.
             const contextBlock = academic ? academic.passagesBlock : (ragResult?.contextBlock ?? "");
-            const reserved = (reading?.tokens ?? 0) + estimateTokens(contextBlock);
             const wholePrefix = reading?.prefix ?? [];
+            // After a whole document the skill goes with the question instead of the system text, which counts it already.
+            const reserved = (reading?.tokens ?? 0) + estimateTokens(contextBlock) + (wholePrefix.length ? skillTokens : 0);
             const windowHistory = buildActiveWindowHistory(
               priorStored,
               (wholePrefix.length ? baseSystem : [...baseSystem, ...turnParts]).join(" "),
@@ -457,6 +478,7 @@ export function createChatService(deps: {
               rulerSafeCtx,
               conversation.ledger,
               reserved,
+              wholePrefix.length ? 0 : skillTokens,
             );
             if (windowHistory.evicted.length > 0 && windowHistory.nextLedger) {
               deps.store.updateConversationLedger(conversationId, windowHistory.nextLedger);
@@ -932,6 +954,7 @@ export function createChatService(deps: {
                 ...(codeVerification ? { codeVerification } : {}),
                 ...(citationCheck ? { citationCheck } : {}),
                 ...(lessons ? { learnedFromEdits: true } : {}),
+                ...(skill ? { skill: { id: skill.id, name: skill.name, version: skill.version } } : {}),
                 ...(writingCheck ? { writingCheck } : {}),
                 ...(claimCheck ? { claimCheck } : {}),
                 ...(ragResult

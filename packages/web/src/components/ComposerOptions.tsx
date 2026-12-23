@@ -1,5 +1,5 @@
 import { useId, useRef } from "react";
-import type { CognitiveEffort, Workspace } from "@co/core";
+import type { CognitiveEffort, Skill, Workspace } from "@co/core";
 import { modKey } from "../lib/format.ts";
 
 const EFFORT_OPTIONS: readonly { id: CognitiveEffort; label: string; hint: string }[] = [
@@ -18,6 +18,10 @@ interface Props {
   readonly onGroundInWorkspaceChange: (on: boolean) => void;
   readonly writingMode: "normal" | "academic_ieee";
   readonly onWritingModeChange: (mode: "normal" | "academic_ieee") => void;
+  readonly skills: readonly Skill[];
+  readonly skill: Skill | null;
+  readonly onSkillChange: (id: string | null) => void;
+  readonly onOpenSkills: () => void;
   readonly webResearch: boolean;
   readonly onWebResearchChange: (on: boolean) => void;
   readonly workspaces: readonly Workspace[];
@@ -35,6 +39,9 @@ export function ComposerOptions(props: Props) {
   const buttonRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const task = props.mode === "delegate";
+
+  /** Imported skills are off with a sensitive folder; the server refuses them too. */
+  const sensitive = props.groundInWorkspace && (props.workspaces.find((w) => w.id === props.workspaceId)?.sensitive ?? false);
 
   /** Above the button, kept inside the window. */
   const place = () => {
@@ -161,6 +168,29 @@ export function ComposerOptions(props: Props) {
                 <option value="normal">Normal style</option>
                 <option value="academic_ieee">Academic, numbered citations [1]</option>
               </select>
+            </div>
+            <div className="composer-options__row">
+              <span>Skill</span>
+              {props.skills.length > 0 ? (
+                <select
+                  aria-label="Skill"
+                  className="composer__style"
+                  title="Your own or imported instructions for how to do this kind of work. Stays on in this chat until you turn it off."
+                  value={props.skill?.id ?? ""}
+                  onChange={(e) => props.onSkillChange(e.target.value || null)}
+                >
+                  <option value="">None</option>
+                  {props.skills.map((s) => (
+                    <option key={s.id} value={s.id} title={s.description} disabled={sensitive && s.source === "imported"}>
+                      {s.name}
+                      {sensitive && s.source === "imported" ? " (off in sensitive folders)" : ""}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
+              <button type="button" className="btn btn--quiet" onClick={leave(props.onOpenSkills)}>
+                {props.skills.length > 0 ? "Manage skills…" : "Add a skill…"}
+              </button>
             </div>
           </>
         )}

@@ -51,6 +51,29 @@ code point at the research summarised in
   messages and attached file names (SQLite FTS5, on this PC). A result
   shows the passage and opens the chat at that message.
 
+## Skills
+
+- **Your own instructions, per chat.** Write them, or import a folder
+  with a `SKILL.md`. The import shows everything the AI will read, and
+  a new version shows what changed before it replaces the old one.
+- **Text only.** Scripts are never copied or run, and tools a skill
+  asks for are not granted.
+- **Limits.** Above 5,000 tokens a skill is refused, never cut.
+  Imported skills are off in sensitive folders, and all skills are off
+  with cloud models.
+- **Does it help?** "Compare app versions" in the Writing Bench can use a
+  skill on one side only (see
+  [ADR-0032](adr/0032-skills-are-chosen-text.md)).
+
+## Quiz me
+
+- **Questions from a document.** The model writes them, and code drops
+  any whose quote is not in the text. Each answer comes with the
+  quote and its page.
+- **You mark yourself**, and the app plans the repeats: 1, 3, 7, 14,
+  30, 60 and 120 days, or until a day you choose. At most 20 repeats a
+  day (see [ADR-0033](adr/0033-quizzes-the-app-schedules.md)).
+
 ## Memory and workspace RAG
 
 - **Bounded history.** Older turns are folded into an inspectable

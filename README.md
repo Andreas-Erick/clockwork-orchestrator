@@ -102,6 +102,12 @@ a model on the phone itself.
 - **Research reports**: a question becomes sub-questions and searches
   you approve, with one extra round for what is still open, then a cited
   report written from the passages that answer each part.
+- **Skills**: switch on your own instructions for a chat, or import a
+  folder with a `SKILL.md`. You read the full text first, scripts are
+  never run, and "Compare app versions" shows whether a skill helps
+- **Quiz me**: questions from a PDF or text file, each tied to a
+  sentence that code found in the document. What you miss comes back
+  the next day, what you know comes back after longer gaps
 - **Gmail** (optional): delegated runs can search and read your mail,
   and, after you approve each one, add labels, archive and save reply
   drafts. Nothing is ever sent or deleted. Drafts you rewrite become

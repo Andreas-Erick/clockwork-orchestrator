@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import type { BenchVersion, ProviderId, WritingCase, WritingComparison } from "@co/core";
+import type { BenchVersion, ProviderId, Skill, WritingCase, WritingComparison } from "@co/core";
 import { ApiError, streamWritingCompare } from "../api/client.ts";
 import { outcomeLine } from "../lib/lab-view.ts";
 import { comparisonVerdict } from "../lib/writing-view.ts";
 
 type ModelRef = { readonly provider: ProviderId; readonly model: string };
-type Side = { readonly name: string; readonly model: string; readonly switches: BenchVersion["switches"] };
+type Side = { readonly name: string; readonly model: string; readonly switches: BenchVersion["switches"]; readonly skillId?: string };
 
 const hint = { margin: 0, color: "var(--ink-2)", fontSize: "var(--fs-small)" } as const;
 const keyOf = (m: ModelRef) => `${m.provider}|${m.model}`;
@@ -23,12 +23,14 @@ const TONE = { ok: "pill pill--ok", danger: "pill pill--warn", muted: "pill" } a
 export function VersionCompare({
   cases,
   models,
+  skills,
   selection,
   onError,
   onFinished,
 }: {
   readonly cases: readonly WritingCase[];
   readonly models: readonly ModelRef[];
+  readonly skills: readonly Skill[];
   readonly selection: ModelRef | null;
   readonly onError: (m: string | null) => void;
   readonly onFinished: () => void;
@@ -48,7 +50,7 @@ export function VersionCompare({
 
   const versionOf = (s: Side): BenchVersion | null => {
     const candidate = byKey.get(s.model);
-    return candidate && s.name.trim() ? { label: s.name.trim(), candidate: { provider: candidate.provider, model: candidate.model }, switches: s.switches } : null;
+    return candidate && s.name.trim() ? { label: s.name.trim(), candidate: { provider: candidate.provider, model: candidate.model }, switches: s.switches, ...(s.skillId ? { skillId: s.skillId } : {}) } : null;
   };
   const a = versionOf(sides.a);
   const b = versionOf(sides.b);
@@ -106,6 +108,19 @@ export function VersionCompare({
                 ))}
               </select>
             </label>
+            {skills.length ? (
+              <label className="field" title="Choose a skill on one side only to see what it changes.">
+                <span>Skill</span>
+                <select value={sides[side].skillId ?? ""} onChange={(e) => set(side, { skillId: e.target.value })}>
+                  <option value="">None</option>
+                  {skills.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
             {SWITCHES.map((s) => (
               <label key={s.id} className="toggle" title={s.hint}>
                 <input type="checkbox" checked={sides[side].switches[s.id]} onChange={(e) => set(side, { switches: { ...sides[side].switches, [s.id]: e.target.checked } })} />
