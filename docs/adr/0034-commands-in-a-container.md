@@ -39,7 +39,7 @@ ran on the PC.
   on the PC. The container is removed after the command, and also when
   the command is cancelled or reaches the time limit.
 - Internet is allowed per command, with a checkbox on the approval card.
-  Check commands never get it, since they have no card.
+  Check commands normally have no card, so they run without it.
 - The approval card says "in a container" or "on this PC".
 - Images are downloaded only from a button that the user clicks in
   Project folders. Running a command never downloads one.

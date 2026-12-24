@@ -184,6 +184,7 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
     parallelSlots: (ref) => parallelSlotsFor(ref, env, engines),
     gmail,
     ocr,
+    containers,
   });
   const scheduleStore = openScheduleStore(store.database, host.scheduleClock);
   const schedules = createScheduleService({

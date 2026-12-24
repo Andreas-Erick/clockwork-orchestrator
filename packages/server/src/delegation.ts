@@ -13,11 +13,13 @@ import {
   isOutsideContentTool,
   transitionSubtask,
   transitionTask,
+  containerProblemText,
   withRoleInstructions,
   changedSinceRead,
   emailsOf,
   labelChangeKey,
   type ChatMessage,
+  type ContainerEnvironment,
   type ChatRequest,
   type DecideToolCallBody,
   type McpToolInfo,
@@ -40,6 +42,7 @@ import {
   dateContext,
   gmailDayRanges,
 } from "@co/core";
+import type { ContainerService } from "./containers.ts";
 import type { EnginesService } from "./engines.ts";
 import type { GmailService } from "./gmail.ts";
 import { GmailDraftInput } from "./gmail-tools.ts";
@@ -61,7 +64,12 @@ import {
   TOOLS,
   isToolName,
   offeredTools,
-  runCommand,
+  containerPlannerLine,
+  formatCommandResult,
+  runWorkspaceCommand,
+  shell,
+  type CommandContainer,
+  type CommandResult,
   scoutWorkspace,
   toolCatalog,
   toolSpec,
@@ -145,6 +153,8 @@ export function reportJsonSchema(): Record<string, unknown> {
   return s;
 }
 
+const WINDOWS_COMMAND_ADVICE = '; use ["cmd","/c","npm","test"] style for .cmd tools';
+
 export const PLANNER_ROLE_LINES: readonly string[] = [
   "You plan work for a small local AI model that carries out ONE simple step at a time with tools.",
   "Split the user's task into the fewest single-action steps that finish it (at most 8). Each step must be one concrete action, not a list of actions.",
@@ -153,7 +163,7 @@ export const PLANNER_ROLE_LINES: readonly string[] = [
   '- {"kind":"file_exists","path":"relative/path"} when the step creates a file',
   '- {"kind":"file_contains","path":"relative/path","needle":"expected text"} when the step adds or edits specific text',
   '- {"kind":"json_valid","path":"relative/path.json"} when the step writes a JSON file',
-  '- {"kind":"command","argv":["program","arg"]} when a test or build command proves it (it must exit with code 0; use ["cmd","/c","npm","test"] style for .cmd tools)',
+  '- {"kind":"command","argv":["program","arg"]} when a test or build command proves it (it must exit with code 0' + WINDOWS_COMMAND_ADVICE + ")",
   '- {"kind":"none"} for reading or analysis steps',
   "Optionally give dependsOn: the numbers of earlier steps a step needs, e.g. [1]. Leave it out when a step needs every earlier step. Reading steps that don't depend on each other may run at the same time.",
   "Write your reasoning first, then the steps.",
@@ -167,10 +177,12 @@ export function buildPlannerSystem(opts: {
   mcpCatalog?: string;
   instincts?: readonly string[];
   override?: ProfileOverride | null;
+  /** The folder's commands run in a container with this environment (ADR-0034). */
+  container?: ContainerEnvironment | null;
 }): string {
   const instinctBlock = opts.instincts?.length ? `\nWorkspace instincts (learned rules you MUST honor):\n${opts.instincts.map((i) => `- ${i}`).join("\n")}` : "";
   const system = [
-    ...PLANNER_ROLE_LINES,
+    ...(opts.container ? [...PLANNER_ROLE_LINES.map((l) => l.replace(WINDOWS_COMMAND_ADVICE, "")), containerPlannerLine(opts.container)] : PLANNER_ROLE_LINES),
     `Workspace folder: ${opts.workspacePath}${opts.readOnly ? " (READ-ONLY: plan only reading and analysis)" : ""}`,
     `Tools:\n${opts.toolCatalog}${opts.mcpCatalog ?? ""}${instinctBlock}`,
   ].join("\n");
@@ -355,6 +367,8 @@ export function createDelegationService(deps: {
   triage?: TriageService;
   /** The folder index, for folder_search. */
   rag?: RagService;
+  /** Runs the commands of folders that use a container. Without it, those commands are refused. */
+  containers?: ContainerService;
 }): DelegationService {
   const { tasks, engines, scheduler } = deps;
   /** Sensitive folders are never indexed, and an index made before a folder was marked sensitive isn't used either. */
@@ -481,10 +495,11 @@ export function createDelegationService(deps: {
     const system = buildPlannerSystem({
       workspacePath: ws.path,
       readOnly: ws.readOnly,
-      toolCatalog: toolCatalog(ws.readOnly, ws.sensitive, gmailConnected, task.webResearch, folderIndexed(ws)),
+      toolCatalog: toolCatalog(ws.readOnly, ws.sensitive, gmailConnected, task.webResearch, folderIndexed(ws), ws.container),
       mcpCatalog,
       instincts: instincts.map((i) => i.rule),
       override: deps.profiles?.getOverride(planner.model) ?? null,
+      container: ws.container,
     });
     const user = buildPlannerUser(task.goal, scoutMap, priorContext, dateContext(new Date()));
     task = setStage(task, "Planning · drafting steps");
@@ -692,6 +707,18 @@ export function createDelegationService(deps: {
     }
   }
 
+  function commandContainer(environment: ContainerEnvironment, folder: string, signal: AbortSignal): CommandContainer {
+    const service = () => {
+      if (!deps.containers) throw new AppError("engine_error", "This folder's commands run in a container, and containers aren't available here.");
+      return deps.containers;
+    };
+    return {
+      environment,
+      problem: async () => service().problem(environment),
+      run: async (argv, { internet }) => service().run({ env: environment, folder, argv, internet, signal }),
+    };
+  }
+
   /** What a tool call may use, for this run and folder. */
   function toolContext(task: Task, ws: Workspace, signal: AbortSignal): ToolContext {
     return {
@@ -703,6 +730,7 @@ export function createDelegationService(deps: {
       ...(deps.ocr ? { ocrCache: deps.ocr.cached } : {}),
       sawEmails: task.reviewLater && !ws.sensitive ? (account, emails) => tasks.recordRunEmails(task.id, account, emails) : undefined,
       web: task.webResearch ? deps.web : undefined,
+      container: ws.container ? commandContainer(ws.container, ws.path, signal) : undefined,
       folderSearch: folderIndexed(ws)
         ? async (question, searchSignal) => {
             const hit = await deps.rag!.retrieve(ws.id, question, searchSignal);
@@ -825,6 +853,26 @@ export function createDelegationService(deps: {
     }
   }
 
+  /** Shows a tool call on its approval card and waits for the answer. */
+  async function askUser(task: Task, sub: Subtask, ws: Workspace, id: ToolCallId, signal: AbortSignal): Promise<{ decision: DecideToolCallBody; sub: Subtask; task: Task }> {
+    sub = setSubtaskState(sub, "blocked_on_approval");
+    task = setTaskState(task, "awaiting_tool_approval", { stage: `Step ${sub.index + 1} · waiting for your approval` });
+    deps.onApprovalsChanged();
+    deps.onNeedsUser?.(task.id);
+    let decision: DecideToolCallBody;
+    try {
+      decision = await waitForDecision(id, sub.id, signal);
+    } catch (err) {
+      closeAbandonedGate(id, ws);
+      throw err;
+    } finally {
+      deps.onApprovalsChanged();
+    }
+    sub = setSubtaskState(sub, "running");
+    task = setTaskState(task, "running", { stage: `Step ${sub.index + 1} · working` });
+    return { decision, sub, task };
+  }
+
   async function executeToolInner(task: Task, sub: Subtask, ws: Workspace, call: ToolCall, signal: AbortSignal): Promise<{ text: string; sub: Subtask; task: Task }> {
     const mcpLookup = taskMcpTools.get(task.id);
     if (sub.tools.includes(call.name) && mcpLookup?.has(call.name)) {
@@ -879,22 +927,10 @@ export function createDelegationService(deps: {
     });
 
     if (gated) {
-      sub = setSubtaskState(sub, "blocked_on_approval");
-      task = setTaskState(task, "awaiting_tool_approval", { stage: `Step ${sub.index + 1} · waiting for your approval` });
-      deps.onApprovalsChanged();
-      deps.onNeedsUser?.(task.id);
-      let decision: DecideToolCallBody;
-      try {
-        decision = await waitForDecision(record.id, sub.id, signal);
-      } catch (err) {
-        closeAbandonedGate(record.id, ws);
-        throw err;
-      } finally {
-        deps.onApprovalsChanged();
-      }
+      const answer = await askUser(task, sub, ws, record.id, signal);
+      const { decision } = answer;
+      ({ sub, task } = answer);
       const decidedAt = new Date().toISOString();
-      sub = setSubtaskState(sub, "running");
-      task = setTaskState(task, "running", { stage: `Step ${sub.index + 1} · working` });
 
       if (decision.decision === "deny") {
         if (decision.saveInstinct) {
@@ -973,7 +1009,58 @@ export function createDelegationService(deps: {
     }
   }
 
-  async function verify(sub: Subtask, ws: Workspace, signal: AbortSignal): Promise<string | null> {
+  /**
+   * A check command normally runs without a card. When its container can't start, it gets one, so it waits for the user
+   * instead of failing the step or running on the PC. Approving is refused until Docker is ready (see `decide`).
+   */
+  async function runCheckCommand(task: Task, sub: Subtask, ws: Workspace, argv: readonly string[], signal: AbortSignal): Promise<CommandResult> {
+    const ctx = toolContext(task, ws, signal);
+    if (!ctx.container || (await ctx.container.problem()) === null) return runWorkspaceCommand(argv, ctx, { internet: false });
+
+    let args: { argv: string[]; internet?: boolean | undefined } = { argv: [...argv] };
+    const record = tasks.insertToolCall({
+      taskId: task.id,
+      subtaskId: sub.id,
+      name: shell.name,
+      args,
+      mutating: true,
+      status: "pending_approval",
+      preview: await shell.preview(args, ctx),
+    });
+    const { decision } = await askUser(task, sub, ws, record.id, signal);
+    const decidedAt = new Date().toISOString();
+    if (decision.decision !== "approve" && decision.saveInstinct) {
+      tasks.addInstinct({ workspaceId: ws.id, rule: decision.saveInstinct, source: decision.decision === "deny" ? "denial" : "gate_edit" });
+    }
+    if (decision.decision === "deny") {
+      tasks.updateToolCall(record.id, { status: "denied", denyReason: decision.reason ?? null, decidedAt });
+      emit(task.id);
+      throw new StepFailure("You chose not to run the check command.", false);
+    }
+    try {
+      if (decision.decision === "edit") {
+        const edited = shell.input.safeParse(decision.args);
+        if (!edited.success) throw new StepFailure("The edited check command wasn't valid.", false);
+        args = edited.data;
+      }
+      tasks.updateToolCall(record.id, {
+        status: "running",
+        decidedAt,
+        ...(decision.decision === "edit" ? { args, preview: await shell.preview(args, ctx), editedByUser: true } : {}),
+      });
+      emit(task.id);
+      const result = await runWorkspaceCommand(args.argv, ctx, { internet: args.internet ?? false });
+      tasks.updateToolCall(record.id, { status: "done", output: formatCommandResult(result) });
+      return result;
+    } catch (err) {
+      tasks.updateToolCall(record.id, { status: "failed", output: err instanceof Error ? err.message : String(err), decidedAt });
+      throw err;
+    } finally {
+      emit(task.id);
+    }
+  }
+
+  async function verify(task: Task, sub: Subtask, ws: Workspace, signal: AbortSignal): Promise<string | null> {
     const check = sub.check;
     if (check.kind === "none") return null;
     if (check.kind === "file_exists") {
@@ -1001,7 +1088,7 @@ export function createDelegationService(deps: {
         return `${check.path} is not valid JSON: ${err instanceof Error ? err.message : String(err)}`;
       }
     }
-    const result = await runCommand(check.argv, ws.path, signal);
+    const result = await runCheckCommand(task, sub, ws, check.argv, signal);
     return result.exitCode === 0
       ? null
       : `Check command \`${check.argv.join(" ")}\` failed (${result.killedBy ? `killed by ${result.killedBy}` : `exit code ${result.exitCode}`}):\n${truncate(result.output, 2_000)}`;
@@ -1018,9 +1105,10 @@ export function createDelegationService(deps: {
 
   function resolveSubtaskToolSpecs(taskId: TaskId, toolNames: readonly string[]): ToolSpec[] {
     const mcpLookup = taskMcpTools.get(taskId);
+    const container = tasks.getWorkspace(tasks.getTask(taskId)!.workspaceId)?.container ?? null;
     const out: ToolSpec[] = [];
     for (const name of toolNames) {
-      if (isToolName(name)) out.push(toolSpec(name));
+      if (isToolName(name)) out.push(toolSpec(name, container));
       else if (mcpLookup?.has(name)) out.push(mcpToolToSpec(mcpLookup.get(name)!));
     }
     return out;
@@ -1184,7 +1272,7 @@ export function createDelegationService(deps: {
 
       // Deterministic check, never self-review ([MI] p.2, p.15).
       task = setTaskState(task, "verifying", { stage: `Checking step ${step}` });
-      const failure = await verify(sub, ws, signal);
+      const failure = await verify(task, sub, ws, signal);
       task = setTaskState(task, "running", { stage: null });
       if (sub.check.kind !== "none" && confidence !== null) {
         deps.regulator?.record({ provider: ref.provider, model: ref.model, confidence, passed: failure === null, source: "task" });
@@ -1494,6 +1582,18 @@ export function createDelegationService(deps: {
       const record = tasks.getToolCall(id);
       if (!record) throw new AppError("not_found", "That approval request doesn't exist.");
       if (record.status === "set_aside") return decideSetAside(record, decision);
+      const place = record.preview.kind === "command" ? record.preview.container : undefined;
+      if (record.status === "pending_approval" && place && decision.decision !== "deny") {
+        const problem = deps.containers ? await deps.containers.problem(place.environment) : "not_installed";
+        // Answered or cancelled while Docker was being asked: the lookup below refuses it.
+        if (approvals.has(id) && record.preview.kind === "command" && problem !== place.problem) {
+          tasks.updateToolCall(id, { preview: { ...record.preview, container: { ...place, problem } } });
+          emit(record.taskId);
+        }
+        if (problem && approvals.has(id)) {
+          throw new AppError("conflict", containerProblemText(problem));
+        }
+      }
       const resolve = approvals.get(id);
       if (record.status !== "pending_approval" || !resolve) throw new AppError("conflict", "This request was already decided.");
       resolve(decision);

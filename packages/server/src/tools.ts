@@ -3,7 +3,7 @@ import { mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promi
 import path from "node:path";
 import { Worker } from "node:worker_threads";
 import { z } from "zod";
-import { AppError, type ToolPreview, type ToolSpec } from "@co/core";
+import { AppError, type ContainerEnvironment, type ContainerProblem, type ToolPreview, type ToolSpec } from "@co/core";
 import { lineDiff } from "./diff.ts";
 import type { GmailMailboxes, GmailSummary } from "./gmail.ts";
 import { GMAIL_TOOL_NAMES, gmailDraft, gmailLabel, gmailRead, gmailSearch } from "./gmail-tools.ts";
@@ -143,10 +143,19 @@ export interface ToolContext {
   readonly sawEmails?: ((account: string, emails: readonly GmailSummary[]) => void) | undefined;
   /** OCR readings already made for a PDF (by SHA-256), so scanned pages read once show up here too. */
   readonly ocrCache?: (sha256: string) => ReadonlyMap<number, string>;
+  /** Present when the folder's commands run in a container; they must then never run on the PC (ADR-0034). */
+  readonly container?: CommandContainer | undefined;
   /** Present only when the task was started with web research (ADR-0014). */
   readonly web?: WebClient | undefined;
   /** Searches the folder's index by meaning and keywords. Absent when the folder isn't indexed, or is sensitive. */
   readonly folderSearch?: ((question: string, signal: AbortSignal) => Promise<FolderSearchHit | null>) | undefined;
+}
+
+export interface CommandContainer {
+  readonly environment: ContainerEnvironment;
+  /** Why a command can't start right now, or null. */
+  problem(): Promise<ContainerProblem | null>;
+  run(argv: readonly string[], opts: { readonly internet: boolean }): Promise<CommandResult>;
 }
 
 export interface FolderSearchHit {
@@ -434,16 +443,35 @@ export const fsEdit = define({
   },
 });
 
+const CONTAINER_PROGRAMS: Readonly<Record<ContainerEnvironment, string>> = {
+  node: "Node 24 with npm and npx",
+  python: "Python 3 with pip (use python -m)",
+};
+const containerNote = (env: ContainerEnvironment) => `on Linux in a container that has ${CONTAINER_PROGRAMS[env]}`;
+
+/** The planner's advice on commands for a container folder; the rest of its prompt is the same. */
+export const containerPlannerLine = (env: ContainerEnvironment): string =>
+  `Commands and check commands run ${containerNote(env)}. They see only this folder and have no internet unless the user allows it.`;
+
+const containerShellDescription = (env: ContainerEnvironment): string =>
+  `Run one program with arguments in the workspace root, without a shell (argv[0] is the program). It runs ${containerNote(env)} and sees only this folder. Set internet to true only when the command must download something. Times out after 120 s. The user approves every command.`;
+
 export const shell = define({
   name: "shell",
   description:
     'Run one program with arguments in the workspace root, without a shell (argv[0] is the program). For npm/npx and other .cmd tools use ["cmd", "/c", "npm", ...]. Times out after 120 s. The user approves every command.',
-  input: z.strictObject({ argv: z.array(z.string().max(2000)).min(1).max(50) }),
+  input: z.strictObject({ argv: z.array(z.string().max(2000)).min(1).max(50), internet: z.boolean().optional().describe("Allow internet for this command") }),
   mutating: true,
   ingestsUntrusted: false,
   egress: true,
-  preview: async (args, ctx) => ({ kind: "command", argv: args.argv, cwd: ctx.rootReal, timeoutMs: SHELL_TIMEOUT_MS }),
-  run: async (args, ctx) => formatCommandResult(await runCommand(args.argv, ctx.rootReal, ctx.signal)),
+  preview: async (args, ctx) => ({
+    kind: "command",
+    argv: args.argv,
+    cwd: ctx.rootReal,
+    timeoutMs: SHELL_TIMEOUT_MS,
+    ...(ctx.container ? { container: { environment: ctx.container.environment, internet: args.internet ?? false, problem: await ctx.container.problem() } } : {}),
+  }),
+  run: async (args, ctx) => formatCommandResult(await runWorkspaceCommand(args.argv, ctx, { internet: args.internet ?? false })),
 });
 
 export interface CommandResult {
@@ -455,6 +483,11 @@ export interface CommandResult {
 export function formatCommandResult(r: CommandResult): string {
   const status = r.killedBy ? `killed by ${r.killedBy} (timeout ${SHELL_TIMEOUT_MS / 1000} s)` : `exit code ${r.exitCode}`;
   return `${status}\n${r.output}`;
+}
+
+/** The one way a task's command runs: in the folder's container when it has one, otherwise on the PC. */
+export function runWorkspaceCommand(argv: readonly string[], ctx: ToolContext, opts: { readonly internet: boolean }): Promise<CommandResult> {
+  return ctx.container ? ctx.container.run(argv, opts) : runCommand(argv, ctx.rootReal, ctx.signal);
 }
 
 export function runCommand(argv: readonly string[], cwd: string, signal: AbortSignal): Promise<CommandResult> {
@@ -568,12 +601,17 @@ export function isToolName(name: string): name is ToolName {
   return Object.hasOwn(TOOLS, name);
 }
 
-export function toolSpec(name: ToolName): ToolSpec {
+export function toolSpec(name: ToolName, container: ContainerEnvironment | null = null): ToolSpec {
   const t = TOOLS[name];
   const schema = z.toJSONSchema(t.input) as Record<string, unknown>;
   delete schema["$schema"];
-  return { name: t.name, description: t.description, parameters: schema };
+  // On the PC there is nothing to switch, so the model isn't offered it.
+  if (name === "shell" && !container) delete (schema["properties"] as Record<string, unknown>)["internet"];
+  return { name: t.name, description: describeTool(name, container), parameters: schema };
 }
+
+const describeTool = (name: ToolName, container: ContainerEnvironment | null): string =>
+  name === "shell" && container ? containerShellDescription(container) : TOOLS[name].description;
 
 /** Tools a run may be offered: the Gmail ones only while a mailbox is connected, the web ones only for web-research tasks. */
 export function offeredTools(readOnly: boolean, gmailConnected = false, webResearch = false, folderIndexed = false): ToolName[] {
@@ -582,7 +620,14 @@ export function offeredTools(readOnly: boolean, gmailConnected = false, webResea
   );
 }
 
-export function toolCatalog(readOnly: boolean, sensitive = false, gmailConnected = false, webResearch = false, folderIndexed = false): string {
+export function toolCatalog(
+  readOnly: boolean,
+  sensitive = false,
+  gmailConnected = false,
+  webResearch = false,
+  folderIndexed = false,
+  container: ContainerEnvironment | null = null,
+): string {
   return offeredTools(readOnly, gmailConnected, webResearch, folderIndexed)
     .map((n) => {
       const note = TOOLS[n].mutating
@@ -592,7 +637,7 @@ export function toolCatalog(readOnly: boolean, sensitive = false, gmailConnected
           : sensitive
             ? " (sensitive workspace; needs user approval)"
             : "";
-      return `- ${n}${note}: ${TOOLS[n].description}`;
+      return `- ${n}${note}: ${describeTool(n, container)}`;
     })
     .join("\n");
 }

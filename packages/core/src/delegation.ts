@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ContainerEnvironment } from "./containers.ts";
+import { ContainerEnvironment, ContainerProblem } from "./containers.ts";
 import { ProviderId } from "./schemas.ts";
 import { UsualLabels } from "./triage.ts";
 import { SUBTASK_TRANSITIONS, TASK_TRANSITIONS, type SubtaskState, type TaskState } from "./lifecycle.ts";
@@ -252,7 +252,14 @@ export const ToolPreview = z.discriminatedUnion("kind", [
     isNew: z.boolean(),
     proposedContent: z.string().optional(),
   }),
-  z.strictObject({ kind: z.literal("command"), argv: z.array(z.string()), cwd: z.string(), timeoutMs: z.number().int() }),
+  z.strictObject({
+    kind: z.literal("command"),
+    argv: z.array(z.string()),
+    cwd: z.string(),
+    timeoutMs: z.number().int(),
+    /** Set when it runs in a container instead of on the PC (ADR-0034). `problem`: why it can't start yet. */
+    container: z.strictObject({ environment: ContainerEnvironment, internet: z.boolean(), problem: ContainerProblem.nullable() }).optional(),
+  }),
   z.strictObject({ kind: z.literal("mcp"), server: z.string(), tool: z.string(), argsJson: z.string() }),
   z.strictObject({
     kind: z.literal("email_draft"),
