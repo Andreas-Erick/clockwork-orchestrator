@@ -75,13 +75,20 @@ export function chunkForEdits(text: string, max = EDIT_CHUNK_CHARS): { start: nu
 
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+/** Matches a word however its accents are stored: "é" can be one character, or an e followed by an accent. */
+const eitherForm = (word: string) =>
+  Array.from(word.normalize("NFC"), (c) => {
+    const apart = c.normalize("NFD");
+    return apart === c ? escapeRegex(c) : `(?:${c}|${apart})`;
+  }).join("");
+
 /** Finds `find` in `text` from `from`: exactly, or with any run of whitespace matching any other. */
 function locate(text: string, find: string, from: number): { start: number; end: number } | null {
   const exact = text.indexOf(find, from);
   if (exact >= 0) return { start: exact, end: exact + find.length };
   const words = find.trim().split(/\s+/).filter(Boolean);
   if (words.length === 0) return null;
-  const re = new RegExp(words.map(escapeRegex).join("\\s+"), "g");
+  const re = new RegExp(words.map(eitherForm).join("\\s+"), "g");
   re.lastIndex = from;
   const m = re.exec(text);
   return m ? { start: m.index, end: m.index + m[0].length } : null;
@@ -100,7 +107,7 @@ export function locateEdits(chunk: string, offset: number, proposals: ProposedEd
     const at = locate(chunk, p.find, cursor) ?? locate(chunk, p.find, 0);
     const original = at ? chunk.slice(at.start, at.end) : "";
     const overlaps = at !== null && kept.some((k) => at.start + offset < k.end && k.start < at.end + offset);
-    if (!at || overlaps || original === p.replace) {
+    if (!at || overlaps || original.normalize("NFC") === p.replace.normalize("NFC")) {
       dropped++;
       continue;
     }
@@ -125,9 +132,11 @@ export function splitEdit(e: SuggestedEdit): SuggestedEdit[] {
   const a = tokens(e.original);
   const b = tokens(e.replace);
   if (a.length > MAX_SPLIT_TOKENS || b.length > MAX_SPLIT_TOKENS || a.length + b.length <= 2) return [e];
+  // Compared in one form, so words whose accents are only stored differently count as unchanged.
+  const [x, y] = [a, b].map((side) => side.map((t) => t.normalize("NFC"))) as [string[], string[]];
   // lcs[i][j]: length of the longest common subsequence of a[i..] and b[j..].
   const lcs = Array.from({ length: a.length + 1 }, () => new Uint16Array(b.length + 1));
-  for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--) lcs[i]![j] = a[i] === b[j] ? lcs[i + 1]![j + 1]! + 1 : Math.max(lcs[i + 1]![j]!, lcs[i]![j + 1]!);
+  for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--) lcs[i]![j] = x[i] === y[j] ? lcs[i + 1]![j + 1]! + 1 : Math.max(lcs[i + 1]![j]!, lcs[i]![j + 1]!);
   // Walk the table into hunks: [aStart, aEnd, bStart, bEnd] in tokens.
   const hunks: [number, number, number, number][] = [];
   let i = 0;
@@ -135,7 +144,7 @@ export function splitEdit(e: SuggestedEdit): SuggestedEdit[] {
   let open: [number, number, number, number] | null = null;
   let lastEnd: [number, number] | null = null;
   while (i < a.length || j < b.length) {
-    if (i < a.length && j < b.length && a[i] === b[j]) {
+    if (i < a.length && j < b.length && x[i] === y[j]) {
       if (open) (hunks.push(open), (lastEnd = [open[1], open[3]]), (open = null));
       i++;
       j++;

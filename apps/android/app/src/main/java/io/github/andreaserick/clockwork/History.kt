@@ -3,11 +3,11 @@ package io.github.andreaserick.clockwork
 data class Turn(val fromUser: Boolean, val text: String)
 
 /**
- * A careful guess, on the high side: about three characters per token in Latin text, and one token for each character
- * of scripts such as Chinese or Japanese.
+ * A careful guess, on the high side: about three characters per token in Latin text, and one token for each digit and
+ * for each character of scripts from Hindi and Thai to Chinese and Japanese.
  */
 fun estimateTokens(text: String): Int {
-    val dense = text.count { it.code >= 0x2E80 }
+    val dense = text.count { it.isDigit() || it.code >= 0x0900 }
     return dense + (text.length - dense + 2) / 3 + 4
 }
 

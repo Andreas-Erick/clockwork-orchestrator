@@ -85,8 +85,14 @@ export function skillText(body: string, files: readonly SkillFile[]): string {
   return [body.trim(), ...files.map((f) => `# File: ${f.path}\n\n${f.text.trim()}`)].join("\n\n");
 }
 
+/** Scripts from Hindi and Thai to Chinese and Japanese take about one token per character. */
+const DENSE_FROM = 0x0900;
+
 export function skillTokens(body: string, files: readonly SkillFile[]): number {
-  return Math.ceil(skillText(body, files).length / CHARS_PER_TOKEN);
+  const text = skillText(body, files);
+  let dense = 0;
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) >= DENSE_FROM) dense++;
+  return Math.ceil(dense + (text.length - dense) / CHARS_PER_TOKEN);
 }
 
 export type SkillSize = "ok" | "long" | "too_long";

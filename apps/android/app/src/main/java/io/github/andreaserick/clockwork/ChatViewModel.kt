@@ -97,12 +97,20 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         draft = Draft(chatId ?: -1)
         val openId = chatId
         answering = viewModelScope.launch {
-            val id = openId ?: io { app.store.createChat(titleFor(prompt)) }
-            io { app.store.addMessage(id, fromUser = true, text = prompt) }
-            if (chatId == openId) chatId = id
-            chats = io { app.store.chats() }
-            refresh(id)
-            answer(id, model)
+            try {
+                // Stop can come before the answer starts. The question is saved and shown all the same, with "Try again".
+                val id = withContext(NonCancellable) {
+                    val saved = openId ?: io { app.store.createChat(titleFor(prompt)) }
+                    io { app.store.addMessage(saved, fromUser = true, text = prompt) }
+                    if (chatId == openId) chatId = saved
+                    chats = io { app.store.chats() }
+                    refresh(saved)
+                    saved
+                }
+                answer(id, model)
+            } finally {
+                draft = null
+            }
         }
         return true
     }

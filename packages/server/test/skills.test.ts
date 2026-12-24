@@ -90,6 +90,23 @@ describe("keeping skills", () => {
     expect(JSON.stringify(await errorOf(res))).toContain("Shorten the instructions");
   });
 
+  it("counts scripts without spaces by the character, as models do", async () => {
+    const { app } = await boot();
+    const body = "请按照以下步骤撰写报告。".repeat(1_400);
+    expect((await postJson(app, "/api/skills", { name: "Report", description: "d", body })).status).toBe(422);
+  });
+
+  it("takes a folder with many reference files that could each fit", async () => {
+    const { app } = await boot();
+    const names = Array.from({ length: 90 }, (_, i) => `ref-${i}.md`);
+    const text = md("name: plain-words\ndescription: d", names.join("\n"));
+    const source = folder(text, { files: [{ path: "SKILL.md", text }, ...names.map((path) => ({ path, text: "word ".repeat(3_000) }))] });
+    const res = await postJson(app, "/api/skills/preview", source);
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as SkillPreview).links).toHaveLength(90);
+    expect((await importSkill(app, { source, include: ["ref-0.md"] })).status).toBe(201);
+  });
+
   it("refuses paths that leave the folder", async () => {
     const { app } = await boot();
     for (const path of ["../SKILL.md", "/etc/x", "a\\b.md", "C:/x.md", "a//b.md"]) {

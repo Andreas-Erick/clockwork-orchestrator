@@ -128,7 +128,7 @@ export function QuizSheet({ open, chatDocument, selection, onGetModel, onClose }
           else if (ev.type === "error") setError(ev.message);
           else {
             deckId = ev.deckId;
-            if (ev.made < ev.wanted) setNote(`Made ${ev.made} of ${ev.wanted} questions. The others couldn't be matched to the document, so they were left out.`);
+            if (ev.made < ev.wanted) setNote(`Made ${ev.made} of ${ev.wanted} questions. ${ev.engineStopped ? "The model stopped answering before the rest were written." : "The others couldn't be matched to the document, so they were left out."}`);
           }
         },
         stop.signal,
@@ -389,7 +389,7 @@ export function QuizSheet({ open, chatDocument, selection, onGetModel, onClose }
                           </span>
                           <span style={row}>
                             {d.due > 0 ? (
-                              <button type="button" className="btn" aria-label={`Answer ${d.title}`} onClick={() => void start(d.id)}>
+                              <button type="button" className="btn" aria-label={`Answer ${d.title}`} disabled={busy !== null} onClick={() => void start(d.id)}>
                                 Answer
                               </button>
                             ) : null}

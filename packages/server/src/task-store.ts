@@ -250,6 +250,8 @@ export interface TaskStore extends McpMarkRecorder {
   createTask(input: { goal: string; workspaceId: WorkspaceId; provider: Task["provider"]; model: string; roles?: ModelRoles | undefined; webResearch?: boolean; reviewLater?: boolean }): Task;
   getTask(id: TaskId): Task | undefined;
   listTasks(limit: number): TaskSummary[];
+  /** Whether a plan for this folder waits for the user's approval. */
+  hasWaitingPlan(id: WorkspaceId): boolean;
   updateTask(id: TaskId, patch: TaskPatch): Task;
   replaceSubtasks(taskId: TaskId, planned: readonly PlannedSubtask[]): Subtask[];
   listSubtasks(taskId: TaskId): Subtask[];
@@ -431,6 +433,7 @@ export function openTaskStore(db: DatabaseSync, now: () => Date = () => new Date
       const r = one("SELECT * FROM tasks WHERE id = ?", id);
       return r ? rowToTask(r) : undefined;
     },
+    hasWaitingPlan: (id) => one("SELECT 1 AS n FROM tasks WHERE workspace_id = ? AND state = 'awaiting_plan_approval' LIMIT 1", id) !== undefined,
     listTasks: (limit) =>
       all(
         "SELECT id, goal, state, updated_at, (SELECT COUNT(*) FROM tool_calls c WHERE c.task_id = tasks.id AND c.status = 'set_aside') AS to_review FROM tasks ORDER BY updated_at DESC LIMIT ?",

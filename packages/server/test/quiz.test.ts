@@ -18,6 +18,15 @@ describe("checking a question against its passage", () => {
     expect(findQuote(passage.text, "Recall rose")).toBeNull();
     expect(findQuote(passage.text, "")).toBeNull();
   });
+  it("matches accents and joined letters however the document stores them", () => {
+    const text = "Le café fermé où l’élève étudiait était déjà éclairé.";
+    expect(findQuote(text.normalize("NFD"), text)).toBe(text.normalize("NFD"));
+    expect(findQuote(text, text.normalize("NFD"))).toBe(text);
+    expect(findQuote("The ﬁrst ofﬁce opened in the harbour.", "The first office opened in the harbour.")).toBe("The ﬁrst ofﬁce opened in the harbour.");
+    const korean = "서울의 첫 번째 도서관은 강가에 문을 열었습니다.";
+    expect(findQuote(korean.normalize("NFD"), korean)).toBe(korean.normalize("NFD"));
+    expect(findQuote("The dose was 10² units for each patient.", "The dose was 102 units for each patient.")).toBeNull();
+  });
   it("keeps the page and drops wrong answers that repeat or are right", () => {
     expect(checkQuestion(good, passage, new Set())).toMatchObject({ page: 4, wrong: ["To 9%", "To 5.2%"] });
     expect(checkQuestion({ ...good, wrong: ["To 9%"] }, passage, new Set())?.wrong).toEqual([]);
@@ -53,7 +62,7 @@ describe("choosing passages", () => {
 });
 
 /** Answers each passage with a question about its own first sentence. */
-async function boot(over: (n: number) => object | string = () => ({})) {
+async function boot(over: (n: number) => object | string | null = () => ({})) {
   const clock = { now: new Date(2026, 0, 10, 9) };
   let calls = 0;
   const { app } = await bootApp({
@@ -63,6 +72,7 @@ async function boot(over: (n: number) => object | string = () => ({})) {
         const text = (JSON.parse(raw) as { messages: { content: string }[] }).messages.at(-1)!.content;
         const topic = /Topic (\w+) means/.exec(text)?.[1] ?? "none";
         const custom = over(calls++);
+        if (custom === null) return void res.writeHead(500).end(JSON.stringify({ error: "the model runner stopped" }));
         const reply = typeof custom === "string" ? custom : JSON.stringify({ question: `What does ${topic} mean?`, answer: `Meaning of ${topic}`, quote: `Topic ${topic} means the number ${topic} thing`, wrong: ["One", "Two", "Three"], ...custom });
         res.end(ndjson([{ message: { content: reply } }, { done: true, eval_count: 9 }]));
       },
@@ -110,6 +120,15 @@ describe("a quiz", () => {
     const never = await boot(() => ({ quote: "This sentence is nowhere in there." }));
     expect((await never.make()).at(-1)).toMatchObject({ type: "error", code: "engine_error" });
     expect(never.calls()).toBe(6);
+    expect((await overview(never.app)).decks).toEqual([]);
+  });
+
+  it("keeps the questions it has when the model stops answering", async () => {
+    const { app, make } = await boot((n) => (n === 2 ? null : {}));
+    expect((await make()).at(-1)).toMatchObject({ type: "done", made: 2, wanted: 3, engineStopped: true });
+    expect(await due(app)).toHaveLength(2);
+    const never = await boot(() => null);
+    expect((await never.make()).at(-1)).toMatchObject({ type: "error", message: expect.stringContaining("runner stopped") });
     expect((await overview(never.app)).decks).toEqual([]);
   });
 

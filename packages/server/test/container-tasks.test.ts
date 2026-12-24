@@ -20,6 +20,7 @@ const COMMAND = [process.execPath, "-e", "require('fs').writeFileSync('marker.tx
 interface Setup {
   app: App;
   id: string;
+  ws: string;
   folder: string;
   docker: FakeDocker;
   seen: ChatBody[];
@@ -27,7 +28,7 @@ interface Setup {
 }
 
 /** A task whose only step runs COMMAND, or has it as its check, in a folder that uses containers unless told otherwise. */
-async function setup(opts: { as: "step" | "check"; container?: "node" | null; docker?: Partial<FakeDockerState>; args?: Record<string, unknown> }): Promise<Setup> {
+async function setup(opts: { as: "step" | "check"; container?: "node" | null; docker?: Partial<FakeDockerState>; args?: Record<string, unknown>; approve?: boolean }): Promise<Setup> {
   const seen: ChatBody[] = [];
   const subtask =
     opts.as === "step"
@@ -53,8 +54,8 @@ async function setup(opts: { as: "step" | "check"; container?: "node" | null; do
   if (container) await fetch(`${app.url}/api/workspaces/${ws}`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify({ container }) });
   const id = await startTask(app, ws);
   await waitForTaskState(app, id, "awaiting_plan_approval");
-  expect((await postJson(app, `/api/tasks/${id}/approve`)).status).toBe(204);
-  return { app, id, folder, docker, seen, ranOnPc: () => existsSync(path.join(folder, "marker.txt")) };
+  if (opts.approve !== false) expect((await postJson(app, `/api/tasks/${id}/approve`)).status).toBe(204);
+  return { app, id, ws, folder, docker, seen, ranOnPc: () => existsSync(path.join(folder, "marker.txt")) };
 }
 
 async function card(s: Setup): Promise<ToolCallRecord> {
@@ -201,6 +202,22 @@ describe("a folder without a container", () => {
     expect(system).not.toContain("Linux");
     expect(toolSpec("shell").description).toContain('["cmd", "/c", "npm", ...]');
     expect(Object.keys(toolSpec("shell").parameters["properties"] as object)).toEqual(["argv"]);
+  });
+});
+
+describe("changing where commands run", () => {
+  it.each([
+    { from: "node" as const, to: null },
+    { from: null, to: "node" as const },
+  ])("waits until a plan written for the old place is run or cancelled ($from to $to)", async ({ from, to }) => {
+    const s = await setup({ as: "check", container: from, approve: false });
+    const change = () => fetch(`${s.app.url}/api/workspaces/${s.ws}`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify({ container: to }) });
+    const refused = await change();
+    expect(refused.status).toBe(409);
+    expect(await refused.text()).toContain("A plan for this folder is waiting");
+    expect((await taskView(s.app, s.id)).container ?? null).toBe(from);
+    expect((await postJson(s.app, `/api/tasks/${s.id}/cancel`)).status).toBe(204);
+    expect((await change()).status).toBe(200);
   });
 });
 

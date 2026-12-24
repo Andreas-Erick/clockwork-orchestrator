@@ -60,15 +60,22 @@ const PROPOSAL_SCHEMA = (() => {
   return s;
 })();
 
+/** A letter with the marks that belong to it, or a Korean syllable spelled out in its parts. */
+const LETTER = String.raw`[\u1100-\u115F][\u1160-\u11A7][\u11A8-\u11FF]?|\p{L}\p{M}*`;
+const KEPT = new RegExp(String.raw`(${LETTER})|[\p{M}\p{N}]|(?<=\d)[.,](?=\d)`, "gu");
+/** The last letter or digit of a quote, up to the punctuation that closes the sentence. */
+const QUOTE_END = new RegExp(String.raw`^(?:${LETTER}|\p{N})[.!?…)"'”’%]*`, "u");
+
 /**
  * Letters and digits only, with each one's place in the original, so line breaks, hyphens and quote marks from a PDF
- * don't hide a match. A decimal point stays: 1.5 is not 15.
+ * don't hide a match. A decimal point stays: 1.5 is not 15. Letters are compared in one form, because some files store
+ * "é" as an e and an accent, or "fi" as one joined letter.
  */
 function squash(text: string): { readonly key: string; readonly at: readonly number[] } {
   let key = "";
   const at: number[] = [];
-  for (const m of text.matchAll(/[\p{L}\p{M}\p{N}]|(?<=\d)[.,](?=\d)/gu)) {
-    const c = m[0].toLowerCase();
+  for (const m of text.matchAll(KEPT)) {
+    const c = (m[1] ? m[1].normalize("NFKC") : m[0]).toLowerCase();
     key += c;
     for (let i = 0; i < c.length; i++) at.push(m.index);
   }
@@ -84,8 +91,7 @@ export function findQuote(passage: string, quote: string): string | null {
   const start = key.indexOf(wanted);
   if (start < 0) return null;
   const end = at[start + wanted.length - 1]!;
-  // Up to the punctuation that closes the sentence.
-  const tail = /^[\p{L}\p{N}][.!?…)"'”’%]*/u.exec(passage.slice(end))?.[0].length ?? 1;
+  const tail = QUOTE_END.exec(passage.slice(end))?.[0].length ?? 1;
   return passage.slice(at[start]!, end + tail).replace(/\s+/g, " ").trim();
 }
 
@@ -208,6 +214,7 @@ export function createQuizService(deps: { db: DatabaseSync; store: Pick<Store, "
       const asked = new Set<string>();
       const made: CheckedQuestion[] = [];
       let unreadable = 0;
+      let engineStopped = false;
       // Twice as many tries as questions: some passages hold nothing to ask, and some proposals fail the check.
       for (const passage of passages.slice(0, wanted * 2)) {
         if (made.length >= wanted) break;
@@ -216,7 +223,7 @@ export function createQuizService(deps: { db: DatabaseSync; store: Pick<Store, "
           { role: "system", content: QUIZ_SYSTEM },
           { role: "user", content: `${UNTRUSTED_CONTEXT_NOTE}<source_passage>\n${neutralizeTags(passage.text)}\n</source_passage>\n\nWrite the question.` },
         ];
-        const raw = await deps.scheduler.enqueue(
+        const reply = deps.scheduler.enqueue(
           body.provider,
           body.model,
           async () => {
@@ -242,6 +249,16 @@ export function createQuizService(deps: { db: DatabaseSync; store: Pick<Store, "
           },
           { signal },
         );
+        let raw: string;
+        try {
+          raw = await reply;
+        } catch (err) {
+          // Questions already checked are worth keeping when the model fails on a later one.
+          if (signal.aborted || made.length === 0) throw err;
+          deps.log.warn("quiz_engine_stopped", { made: made.length, wanted, err });
+          engineStopped = true;
+          break;
+        }
         let proposal: Proposal;
         try {
           proposal = Proposal.parse(extractJson(raw));
@@ -264,7 +281,7 @@ export function createQuizService(deps: { db: DatabaseSync; store: Pick<Store, "
         stmt.insertDeck.run(deckId, doc.name.slice(0, 200), body.until ?? null, now().toISOString());
         for (const [i, q] of made.entries()) stmt.insertItem.run(randomUUID(), deckId, i, q.question, q.answer, q.quote, q.page, JSON.stringify(q.wrong), start);
       });
-      emit({ type: "done", deckId, made: made.length, wanted });
+      emit({ type: "done", deckId, made: made.length, wanted, ...(engineStopped ? { engineStopped } : {}) });
     },
 
     overview: () => ({

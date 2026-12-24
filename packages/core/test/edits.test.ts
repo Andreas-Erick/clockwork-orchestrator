@@ -1,6 +1,21 @@
 import { describe, expect, it } from "vitest";
 import { applyEdits, chunkForEdits, locateEdits } from "../src/edits.ts";
 
+describe("text whose accents are stored as separate characters", () => {
+  const typed = "Nous avons étudiés le café hier.";
+  const fix = { find: typed, replace: "Nous avons étudié le café hier.", reason: "accord" };
+  it("gets the same edits as text that stores them together, and nothing else changes", () => {
+    const text = typed.normalize("NFD");
+    const { edits, dropped } = locateEdits(text, 0, [fix], "p0");
+    expect(dropped).toBe(0);
+    expect(edits.map((e) => e.original)).toEqual(["étudiés".normalize("NFD")]);
+    expect(applyEdits(text, edits).normalize("NFC")).toBe(fix.replace);
+  });
+  it("offers no edit that only stores the accents differently", () => {
+    expect(locateEdits(typed.normalize("NFD"), 0, [{ ...fix, replace: typed }], "p0")).toEqual({ edits: [], dropped: 1 });
+  });
+});
+
 const TEXT = "Their going to the store. The store are open late.\n\nIt was very very good.";
 
 describe("suggested edits", () => {

@@ -70,6 +70,12 @@ class HistoryTest {
     }
 
     @Test
+    fun `digits and scripts such as Thai count one token per character`() {
+        assertFalse(fitsAlone("1234567890 ".repeat(1_400), 8192))
+        assertTrue(estimateTokens("สวัสดี".repeat(100)) >= 600)
+    }
+
+    @Test
     fun `titles are cut between words and never inside an emoji`() {
         assertEquals("Plan a trip", titleFor("  Plan a trip\nto Oslo"))
         assertEquals("What should I cook tonight with leeks, potatoes…", titleFor("What should I cook tonight with leeks, potatoes and half a cabbage?"))

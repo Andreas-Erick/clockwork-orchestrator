@@ -45,7 +45,7 @@ import { EditorSheet } from "./EditorSheet.tsx";
 import { RegulatorBenchSheet } from "./RegulatorBenchSheet.tsx";
 import { QuizSheet } from "./QuizSheet.tsx";
 import { SkillsSheet } from "./SkillsSheet.tsx";
-import { skillInChat, type SkillPick } from "../lib/skill-view.ts";
+import { picksForNewChat, skillInChat, type SkillPicks } from "../lib/skill-view.ts";
 import { WritingBenchSheet } from "./WritingBenchSheet.tsx";
 import { RunLedger } from "./RunLedger.tsx";
 import { TasksSheet } from "./TasksSheet.tsx";
@@ -351,18 +351,17 @@ export function Desk() {
   }, [engines]);
 
   // ---------- thread ----------
-  const [skillPick, setSkillPick] = useState<SkillPick | null>(null);
+  const [skillPicks, setSkillPicks] = useState<SkillPicks>(new Map());
   const onConversationCreated = useCallback((c: Conversation) => {
     setConversationId(c.id);
-    // A skill chosen before the first message belongs to the chat that message starts.
-    setSkillPick((p) => (p?.conversationId === null ? { ...p, conversationId: c.id } : p));
+    setSkillPicks((picks) => picksForNewChat(picks, c.id));
     setConversations((list) => [c, ...(list ?? [])]);
   }, []);
   const { state: thread, send, stop, reload, dismissError, removeDocument } = useThread(conversationId, onConversationCreated, loadConversations);
 
-  const skill = skillInChat(skills ?? [], skillPick, conversationId, thread.conversation?.id === conversationId ? thread.messages : []);
+  const skill = skillInChat(skills ?? [], skillPicks, conversationId, thread.conversation?.id === conversationId ? thread.messages : []);
   const skillId = skill?.id ?? null;
-  const chooseSkill = useCallback((id: string | null) => setSkillPick({ conversationId, skillId: id }), [conversationId]);
+  const chooseSkill = useCallback((id: string | null) => setSkillPicks((picks) => new Map(picks).set(conversationId, id)), [conversationId]);
   const openSkills = useCallback(() => {
     void loadSkills();
     setOverlay({ kind: "skills" });

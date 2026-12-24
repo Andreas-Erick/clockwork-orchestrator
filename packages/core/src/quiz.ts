@@ -66,7 +66,8 @@ export const QuizReviewBody = z.strictObject({ mark: QuizMark });
 
 export const QuizEvent = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("progress"), made: z.number().int(), wanted: z.number().int() }),
-  z.strictObject({ type: z.literal("done"), deckId: z.string().uuid(), made: z.number().int(), wanted: z.number().int() }),
+  /** engineStopped: the model failed partway, and the questions made before that were kept. */
+  z.strictObject({ type: z.literal("done"), deckId: z.string().uuid(), made: z.number().int(), wanted: z.number().int(), engineStopped: z.literal(true).optional() }),
   z.strictObject({ type: z.literal("error"), code: z.string(), message: z.string() }),
 ]);
 export type QuizEvent = z.infer<typeof QuizEvent>;
