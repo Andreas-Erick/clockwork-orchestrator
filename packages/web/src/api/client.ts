@@ -52,6 +52,8 @@ import {
   ExtractedDocument,
   GmailConnectStarted,
   GmailStatus,
+  ContainerStatus,
+  type ContainerEnvironment,
   EngineStatus,
   ErrorEnvelope,
   IntelRadarReport,
@@ -172,6 +174,10 @@ export const api = {
   workspaces: () => request("/api/workspaces", z.object({ workspaces: z.array(Workspace) })),
   addWorkspace: (path: string, readOnly: boolean, sensitive = false) =>
     request("/api/workspaces", z.object({ workspace: Workspace }), { method: "POST", body: { path, readOnly, sensitive } }),
+  setWorkspaceContainer: (id: string, container: ContainerEnvironment | null) =>
+    request(`/api/workspaces/${id}`, z.object({ workspace: Workspace }), { method: "PATCH", body: { container } }),
+  containers: () => request("/api/containers", ContainerStatus),
+  downloadContainerImage: (env: ContainerEnvironment) => request(`/api/containers/images/${env}`, ContainerStatus, { method: "POST" }),
   removeWorkspace: (id: string) => request(`/api/workspaces/${id}`, Empty, { method: "DELETE" }),
   indexWorkspace: (id: string) =>
     request(

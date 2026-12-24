@@ -221,6 +221,8 @@ dialog.drawer[open] { animation: slide-in var(--t-space) var(--ease-out); }
 .engine__addr { font: 12px var(--font-mono); color: var(--ink-2); min-inline-size: 0; flex: 1 1 220px; overflow-wrap: anywhere; }
 .engine__row > .btn { flex: none; }
 .engine__state { font-size: var(--fs-meta); color: var(--ink-2); margin-inline-start: auto; }
+.container-setting { flex: 1 0 100%; display: grid; gap: var(--s-2); }
+.container-setting__state { margin-inline-start: 0; flex: 1 1 200px; min-inline-size: 0; overflow-wrap: anywhere; }
 .models { inline-size: 100%; border-collapse: collapse; font-size: var(--fs-small); }
 .models th { text-align: start; font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--ink-2); padding: var(--s-2); border-block-end: 1px solid var(--hairline); }
 .models td { padding: var(--s-2); border-block-end: 1px solid var(--hairline); }

@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import type { McpServerConfig, Workspace, WorkspaceInstinct } from "@co/core";
+import type { ContainerStatus, McpServerConfig, Workspace, WorkspaceInstinct } from "@co/core";
 import { ApiError, api } from "../api/client.ts";
 import { desktop } from "../desktop-bridge.ts";
 import { useArmed, useModalDialog } from "../lib/hooks.ts";
+import { ContainerSetting } from "./ContainerSetting.tsx";
 import { TwoStepLabel } from "./TwoStepLabel.tsx";
 
 /** What the add-server form will save, shown exactly (every argument) before the user confirms. */
@@ -89,6 +90,26 @@ export function WorkspacesSheet({ open, workspaces, preparingId, onUseNotesFolde
       .then((r) => setInstincts(r.instincts))
       .catch(() => undefined);
   }, [open, activeWsId]);
+
+  // Docker is asked only when a folder uses it, and followed only while an image downloads.
+  const [containers, setContainers] = useState<ContainerStatus | null>(null);
+  const usesContainers = workspaces.some((w) => w.container !== null);
+  const downloading = containers !== null && Object.values(containers.images).includes("downloading");
+  useEffect(() => {
+    if (!open || !usesContainers) return;
+    let current = true;
+    const check = () =>
+      void api
+        .containers()
+        .then((s) => current && setContainers(s))
+        .catch(() => undefined);
+    check();
+    const timer = downloading ? window.setInterval(check, 2_000) : undefined;
+    return () => {
+      current = false;
+      window.clearInterval(timer);
+    };
+  }, [open, usesContainers, downloading]);
 
   const add = async (e?: FormEvent, picked?: string) => {
     e?.preventDefault();
@@ -321,6 +342,7 @@ export function WorkspacesSheet({ open, workspaces, preparingId, onUseNotesFolde
                   >
                     {removeArmedId === w.id ? "Confirm remove" : "Remove"}
                   </button>
+                  {w.readOnly ? null : <ContainerSetting workspace={w} status={containers} onStatus={setContainers} onChanged={onChanged} onError={setError} />}
                 </li>
               ))}
             </ul>

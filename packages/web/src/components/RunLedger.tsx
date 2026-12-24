@@ -5,6 +5,7 @@ import {
   SUBTASK_TOKEN_BUDGET,
   assertNever,
   assessPlanRisk,
+  containerProblemText,
   describeLabelChange,
   searchesWithoutAskingBlocker,
   isTerminalTask,
@@ -22,6 +23,7 @@ import { useArmed, useNow } from "../lib/hooks.ts";
 import { modKey } from "../lib/format.ts";
 import { usualTitle } from "../lib/triage-view.ts";
 import { draftEditProblem, labelEditProblem, recipientsOf, splitList, webEditProblem } from "../lib/gate-edit.ts";
+import { commandEditArgs, commandPlace } from "../lib/container-view.ts";
 import { gateShortcut } from "../lib/gate-keys.ts";
 import { outsideSummary } from "../lib/outside-view.ts";
 import { STEP_VIEW, confidenceLabel, dependencyNote, rolesSummary } from "../lib/gear-train.ts";
@@ -297,6 +299,8 @@ export function ApprovalGate({
   const [rememberRule, setRememberRule] = useState(false);
   const [rememberLabels, setRememberLabels] = useState(false);
   const p = call.preview;
+  const container = p.kind === "command" ? p.container : undefined;
+  const [internet, setInternet] = useState(container?.internet ?? false);
   const initialEditText =
     p.kind === "write"
       ? (p.proposedContent ?? String(call.args["content"] ?? ""))
@@ -338,7 +342,11 @@ export function ApprovalGate({
     onSettled?.();
   };
 
-  const approve = () => void decide({ decision: "approve", ...(p.kind === "email_labels" && p.usual && rememberLabels ? { rememberLabels: true } : {}) });
+  // Ticking or clearing the internet box changes what was proposed, so it is sent as an edit of the same command.
+  const approve = () =>
+    p.kind === "command" && container && internet !== container.internet
+      ? void decide({ decision: "edit", args: commandEditArgs(p.argv, internet, container) })
+      : void decide({ decision: "approve", ...(p.kind === "email_labels" && p.usual && rememberLabels ? { rememberLabels: true } : {}) });
 
   const submitEdit = () => {
     try {
@@ -351,7 +359,7 @@ export function ApprovalGate({
           onError(COMMAND_PARSE_ERROR);
           return;
         }
-        nextArgs = { argv: parsedArgv };
+        nextArgs = commandEditArgs(parsedArgv, internet, container);
       } else if (p.kind === "email_draft") {
         const to = recipientsOf(toText);
         const cc = recipientsOf(ccText);
@@ -493,8 +501,19 @@ export function ApprovalGate({
             <pre className="gate__diff">{p.argv.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(" ")}</pre>
           )}
           <p className="gate__path">
-            in <code>{p.cwd}</code> · stops after <span className="num">{p.timeoutMs / 1000}</span> s · no secrets in its environment
+            <strong>{commandPlace(container, internet)}</strong> · in <code>{p.cwd}</code> · stops after <span className="num">{p.timeoutMs / 1000}</span> s · no secrets in its environment
           </p>
+          {container ? (
+            <label className="toggle toggle--block">
+              <input type="checkbox" checked={internet} onChange={(e) => setInternet(e.target.checked)} />
+              Allow internet for this command
+            </label>
+          ) : null}
+          {container?.problem ? (
+            <p className="gate__path" role="note">
+              <span className="pill pill--warn">Waiting for Docker</span> {containerProblemText(container.problem)} Then choose Approve.
+            </p>
+          ) : null}
         </>
       ) : p.kind === "mcp" ? (
         mode === "edit" ? (
