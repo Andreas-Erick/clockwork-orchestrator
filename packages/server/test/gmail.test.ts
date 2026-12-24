@@ -647,6 +647,28 @@ describe("Gmail security regressions (2026-12-12 audit)", () => {
     expect(restarted.status().accounts).toEqual([]);
   });
 
+  it("a cancel while the sign-in is being saved leaves nothing on disk", async () => {
+    const g = await fakeGoogle();
+    const dataDir = tempDir("co-gmail-");
+    let gate: Promise<void> | null = null;
+    let sealing = false;
+    const secrets = { ...testSecretStore, seal: async (plain: string) => { if (gate) { sealing = true; await gate; } return testSecretStore.seal(plain); } };
+    const gmail = await createGmailService({ dataDir, log: silent, endpoints: endpointsFor(g), secrets });
+    onCleanup(() => gmail.dispose());
+    const { authUrl } = await gmail.beginConnect(CLIENT);
+    let release!: () => void;
+    gate = new Promise<void>((r) => (release = r));
+    const page = finishSignIn(g, authUrl);
+    await expect.poll(() => sealing).toBe(true);
+    gmail.cancelSignIn();
+    gate = null;
+    release();
+    await (await page).text();
+    const restarted = await createGmailService({ dataDir, log: silent, endpoints: endpointsFor(g), secrets: testSecretStore });
+    onCleanup(() => restarted.dispose());
+    expect(restarted.status().accounts).toEqual([]);
+  });
+
   it("SEC-08: two overlapping connects leave exactly one live callback listener", async () => {
     const g = await fakeGoogle();
     const gmail = await createGmailService({ dataDir: tempDir("co-gmail-"), log: silent, endpoints: endpointsFor(g), secrets: testSecretStore });
@@ -714,5 +736,13 @@ describe("learning from an edited draft (ADR-0025)", () => {
     const { app, run } = await draftTask(true);
     await run();
     expect(await getJson(app, "/api/lessons")).toEqual({ lessons: [], months: [] });
+  });
+
+  it("doesn't use earlier drafts in a sensitive folder", async () => {
+    const { app, run, workers } = await draftTask(false);
+    await run();
+    app.store.database.prepare("UPDATE workspaces SET sensitive = 1").run();
+    await run();
+    expect(workers[1]).not.toContain("The user rewrote these earlier drafts");
   });
 });

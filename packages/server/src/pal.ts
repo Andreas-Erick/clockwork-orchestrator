@@ -203,7 +203,7 @@ type SandboxJob =
   | { kind: "sql"; query: string; tables: { name: string; columns: string[]; rows: (string | number | null)[][] }[] };
 
 /** Same binary as the server (node.exe, or Electron run as Node), with the permission model on and no grants. */
-function sandboxCommand(): { file: string; args: string[]; env: NodeJS.ProcessEnv } {
+export function sandboxCommand(): { file: string; args: string[]; env: NodeJS.ProcessEnv } {
   const env: NodeJS.ProcessEnv = {};
   if (process.env["SystemRoot"]) env["SystemRoot"] = process.env["SystemRoot"];
   if (process.versions["electron"]) env["ELECTRON_RUN_AS_NODE"] = "1";

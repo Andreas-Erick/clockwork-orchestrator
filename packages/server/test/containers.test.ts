@@ -240,3 +240,39 @@ describe("the container endpoints", () => {
     expect((await postJson(app, "/api/containers/images/ruby")).status).toBe(404);
   });
 });
+
+describe("closing and cancelling", () => {
+  const run = (service: ContainerService, over: Partial<Parameters<ContainerService["run"]>[0]> = {}) =>
+    service.run({ env: "node", folder: tempDir("co-ws-"), argv: ["npm", "test"], internet: false, signal: live(), ...over });
+  it("doesn't start a command that was cancelled before it began", async () => {
+    const { service, docker } = setup();
+    await expect(run(service, { signal: AbortSignal.abort() })).rejects.toMatchObject({ code: "aborted" });
+    expect(docker.runs()).toEqual([]);
+  });
+
+  it("ends a running command by itself when the app closes", async () => {
+    const { service, docker } = setup({ run: { output: "", exitCode: 0, hang: true } });
+    const outcome = expect(run(service)).rejects.toMatchObject({ code: "aborted" });
+    await vi.waitFor(() => expect(docker.runs()).toHaveLength(1), { timeout: 5_000 });
+    await service.dispose();
+    expect(docker.calls()).toContainEqual(["rm", "-f", valueOf(docker.runs()[0]!, "--name")]);
+    await outcome;
+  });
+
+  it("stops a download when the app closes", async () => {
+    const { service } = setup({ images: [], holdPull: true });
+    service.download("node");
+    await service.dispose();
+    await vi.waitFor(async () => expect((await service.status()).images.node).not.toBe("downloading"), { timeout: 5_000 });
+  });
+
+  it("forgets the reason once a second try succeeds", async () => {
+    const { service, docker } = setup({ images: [], pullFails: true });
+    service.download("node");
+    await vi.waitFor(async () => expect((await service.status()).downloadError).not.toBeNull(), { timeout: 5_000 });
+    docker.set({ pullFails: false });
+    service.download("node");
+    await vi.waitFor(async () => expect((await service.status()).images.node).toBe("ready"), { timeout: 5_000 });
+    expect((await service.status()).downloadError).toBeNull();
+  });
+});

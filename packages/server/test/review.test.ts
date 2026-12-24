@@ -154,6 +154,22 @@ describe("a scheduled run's label changes and drafts (ADR-0030)", () => {
     expect(await review(app)).toEqual([]);
   });
 
+  it("keeps no list of the emails a run saw in a sensitive folder, nor what it proposed when the app closes", async () => {
+    const { app, dataDir, run } = await morning({ sensitive: true });
+    const id = await run();
+    for (const name of ["gmail_search", "gmail_label"]) {
+      await expect.poll(async () => (await taskView(app, id)).toolCalls.find((c) => c.status === "pending_approval")?.name).toBe(name);
+      const gate = (await taskView(app, id)).toolCalls.find((c) => c.status === "pending_approval")!;
+      expect(gate.name).toBe(name);
+      if (name === "gmail_search") await decide(app, gate.id, { decision: "approve" });
+    }
+    await app.close();
+    const db = new DatabaseSync(path.join(dataDir, "clockwork.db"));
+    expect(db.prepare("SELECT COUNT(*) AS n FROM run_emails").get()).toEqual({ n: 0 });
+    expect(db.prepare("SELECT status FROM tool_calls WHERE name = 'gmail_label'").all()).toEqual([{ status: "denied" }]);
+    db.close();
+  });
+
   it("won't remove a folder whose proposals are undecided", async () => {
     const { app, run, workspaceId } = await morning();
     await waitForTaskState(app, await run(), "done");

@@ -64,5 +64,10 @@ describe("folder_search", () => {
     const sensitive = ((await created.json()) as { workspace: { id: string } }).workspace.id;
     await waitForTaskState(app, await startTask(app, sensitive, "Anything"), "awaiting_plan_approval");
     expect(planners[1]).not.toContain("folder_search");
+
+    // marked sensitive after it was indexed
+    app.store.database.prepare("UPDATE workspaces SET sensitive = 1 WHERE id = ?").run(ws);
+    await waitForTaskState(app, await startTask(app, ws, "Again"), "awaiting_plan_approval");
+    expect(planners[2]).not.toContain("folder_search");
   });
 });

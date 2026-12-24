@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -309,5 +309,47 @@ describe("plan approval is single-shot", () => {
     expect((await decide(app, call.id, { decision: "approve" })).status).toBe(204);
     await waitForTaskState(app, id, "done");
     expect(readFileSync(path.join(ws, "hello.txt"), "utf8")).toBe("hi\n");
+  });
+});
+
+describe("revert", () => {
+  const writes = (paths: string[]) => (b: ChatBody) => {
+    const n = b.messages.filter((m) => m.role === "tool").length;
+    return n < paths.length ? toolCall("fs_write", { path: paths[n], content: `version ${n}\n` }) : text("Done.");
+  };
+
+  it("is refused while the run is still working", async () => {
+    const { app, ws, id } = await setup({ plans: [plan(step(["fs_write"]))], worker: writes(["a.txt", "b.txt"]) });
+    await approvePlan(app, id);
+    const first = await pendingCall(app, id);
+    await decide(app, first.id, { decision: "approve" });
+    await expect.poll(async () => (await pendingCall(app, id)).id).not.toBe(first.id);
+    expect((await postJson(app, `/api/tasks/${id}/revert`)).status).toBe(409);
+    expect(readFileSync(path.join(ws, "a.txt"), "utf8")).toBe("version 0\n");
+  });
+
+  it("restores the file the user pointed the change at, not the one the model named", async () => {
+    const { app, ws, id } = await setup({ plans: [plan(step(["fs_write"]))], worker: writes(["model.txt"]) });
+    writeFileSync(path.join(ws, "user.txt"), "mine\n");
+    await approvePlan(app, id);
+    await decide(app, (await pendingCall(app, id)).id, { decision: "edit", args: { path: "user.txt", content: "changed\n" } });
+    await waitForTaskState(app, id, "done");
+    expect(readFileSync(path.join(ws, "user.txt"), "utf8")).toBe("changed\n");
+    expect((await postJson(app, `/api/tasks/${id}/revert`)).status).toBe(200);
+    expect(readFileSync(path.join(ws, "user.txt"), "utf8")).toBe("mine\n");
+  });
+
+  it("can be tried again after a file couldn't be restored", async () => {
+    const { app, ws, id } = await setup({ plans: [plan(step(["fs_write"]))], worker: writes(["a.txt"]) });
+    writeFileSync(path.join(ws, "a.txt"), "mine\n");
+    await approvePlan(app, id);
+    await decide(app, (await pendingCall(app, id)).id, { decision: "approve" });
+    await waitForTaskState(app, id, "done");
+    rmSync(path.join(ws, "a.txt"));
+    mkdirSync(path.join(ws, "a.txt")); // a folder in the way: the rename fails
+    expect((await postJson(app, `/api/tasks/${id}/revert`)).status).toBe(409);
+    rmSync(path.join(ws, "a.txt"), { recursive: true });
+    expect((await postJson(app, `/api/tasks/${id}/revert`)).status).toBe(200);
+    expect(readFileSync(path.join(ws, "a.txt"), "utf8")).toBe("mine\n");
   });
 });

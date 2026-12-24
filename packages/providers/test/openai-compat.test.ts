@@ -110,3 +110,26 @@ describe("images for vision models", () => {
     ]);
   });
 });
+
+describe("replies and vectors", () => {
+  it("says when a reply was cut at the token limit", async () => {
+    const srv = await startFakeServer((_req, _body, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(sse({ choices: [{ delta: { content: "half" }, finish_reason: "length" }] }));
+      res.end(sse("[DONE]"));
+    });
+    close = srv.close;
+    const events: ChatEvent[] = [];
+    for await (const ev of providerFactories.llamacpp({ baseUrl: srv.url }).chat({ model: "m", messages: [{ role: "user", content: "x" }] }, new AbortController().signal)) events.push(ev);
+    expect(events.at(-1)).toEqual({ type: "done", reason: "length" });
+  });
+
+  it("gives each text its own vector when the server answers out of order", async () => {
+    const srv = await startFakeServer((_req, _body, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ data: [{ index: 1, embedding: [2] }, { index: 0, embedding: [1] }] }));
+    });
+    close = srv.close;
+    await expect(providerFactories.llamacpp({ baseUrl: srv.url }).embed!("m", ["a", "b"], new AbortController().signal)).resolves.toEqual([[1], [2]]);
+  });
+});

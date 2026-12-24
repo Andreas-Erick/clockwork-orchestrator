@@ -4,7 +4,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
-import { SANDBOX_NET_LOCKDOWN, runPalJs, runPalSql, verifyFencedCodeBlocks } from "../src/pal.ts";
+import { sandboxCommand, SANDBOX_NET_LOCKDOWN, runPalJs, runPalSql, verifyFencedCodeBlocks } from "../src/pal.ts";
 
 describe("air-gapped PAL JavaScript sandbox", () => {
   const signal = new AbortController().signal;
@@ -182,5 +182,38 @@ describe("compute_sql input shapes", () => {
     const res = await runPalSql({ query: "SELECT a_b, a_b_2 FROM rows", jsonRows: [{ "a b": 1, a_b: 2 }] });
     expect(res.ok, res.output).toBe(true);
     expect(JSON.parse(res.output)).toEqual([{ a_b: 1, a_b_2: 2 }]);
+  });
+});
+
+describe("the sandbox process itself", () => {
+  it("gives code that escaped the inner context no files, programs, network or environment", async () => {
+    const probe = `;{
+      const tried = [];
+      const attempt = (name, fn) => { try { fn(); tried.push(name + ":open"); } catch { tried.push(name + ":blocked"); } };
+      attempt("read", () => require("node:fs").readFileSync(process.execPath));
+      attempt("program", () => require("node:child_process").spawnSync(process.execPath, ["-v"]));
+      attempt("net", () => require("node:net").connect(9, "127.0.0.1"));
+      process.stdout.write(tried.join(",") + ",env:" + Object.keys(process.env).includes("CO_PAL_PROBE"));
+      process.exit(0);
+    }`;
+    process.env["CO_PAL_PROBE"] = "1";
+    try {
+      const { file, args, env } = sandboxCommand();
+      const child = spawn(file, [...args.slice(0, -1), args.at(-1)! + probe], { env, windowsHide: true });
+      let out = "";
+      child.stdout.on("data", (d: Buffer) => (out += d.toString()));
+      await new Promise((r) => child.on("close", r));
+      expect(out).toBe("read:blocked,program:blocked,net:blocked,env:false");
+    } finally {
+      delete process.env["CO_PAL_PROBE"];
+    }
+  });
+
+  it("stops at once when the run is cancelled", async () => {
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 100);
+    const started = Date.now();
+    expect(await runPalJs("while (true) {}", ac.signal, 5_000)).toMatchObject({ ok: false, output: "Execution cancelled" });
+    expect(Date.now() - started).toBeLessThan(3_000);
   });
 });

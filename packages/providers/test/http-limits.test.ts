@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { MAX_LINE_BYTES, readLines } from "../src/http.ts";
+import { startFakeServer } from "./fake-server.ts";
+import { MAX_LINE_BYTES, fetchWithTimeout, readLines } from "../src/http.ts";
 import { readTextCapped } from "../src/index.ts";
 
 function streamOf(chunks: number, chunkBytes: number): ReadableStream<Uint8Array> {
@@ -52,4 +53,18 @@ describe("stalled engine streams", () => {
     for await (const line of readLines(steady, new AbortController().signal, 80)) got.push(line);
     expect(got).toEqual(["line 1", "line 2", "line 3", "line 4", "line 5", "line 6"]); // 120 ms total, never 80 ms idle
   });
+});
+
+it("a stream may go on for longer than the wait for its first byte", async () => {
+  const srv = await startFakeServer((_req, _body, res) => {
+    res.writeHead(200);
+    res.write("a");
+    setTimeout(() => res.end("b"), 400);
+  });
+  try {
+    const res = await fetchWithTimeout(srv.url, {}, { timeoutMs: 200, signal: new AbortController().signal, scope: "headers" });
+    expect(await res.text()).toBe("ab");
+  } finally {
+    await srv.close();
+  }
 });

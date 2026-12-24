@@ -76,7 +76,10 @@ export async function bootApp(opts: { ollama?: FakeRoute; env?: Record<string, s
     ...opts.env,
   };
   const host: HostDeps = { gpu: async () => null, listenProbe: async () => [], launchers: {}, spawner: () => undefined, secretStore: testSecretStore, docker: { command: path.join(dataDir, "no-docker-here"), prefix: [] }, notesDir: path.join(dataDir, "Clockwork notes"), ...opts.host };
-  const app = await startApp(loadConfig(env, process.cwd()), createLogger({ level: "error", domain: "test", write: () => undefined }), env, host);
+  const started = await startApp(loadConfig(env, process.cwd()), createLogger({ level: "error", domain: "test", write: () => undefined }), env, host);
+  // Closing once is enough, whether the test or the cleanup does it.
+  let closing: Promise<void> | undefined;
+  const app: App = { ...started, close: () => (closing ??= started.close()) };
   onCleanup(() => app.close());
   return { app, dataDir };
 }

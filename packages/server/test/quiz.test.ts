@@ -180,3 +180,35 @@ describe("a quiz", () => {
     expect(rows.n).toBe(0);
   });
 });
+
+describe("quiz", () => {
+  it("counts an answer exactly seven days later as after a week", async () => {
+    const { app, clock, make } = await boot();
+    await make();
+    for (const day of [10, 11, 14, 21]) {
+      clock.now = new Date(2026, 0, day, 9);
+      for (const i of await due(app)) await mark(app, i);
+    }
+    expect((await overview(app)).afterAWeek).toEqual({ knew: 3, total: 3 });
+  });
+
+  it("doesn't let first answers use up the day's repeats", async () => {
+    const { app, clock, make } = await boot();
+    for (let i = 0; i < 8; i++) await make();
+    for (const d of (await overview(app)).decks) for (const i of await due(app, d.id)) await mark(app, i);
+    clock.now = new Date(2026, 0, 11, 9);
+    await make();
+    const fresh = (await overview(app)).decks[0]!;
+    for (const i of await due(app, fresh.id)) await mark(app, i);
+    expect(await overview(app)).toMatchObject({ today: 20, later: 4 });
+  });
+
+  it("saves nothing when the user stops it", async () => {
+    const stop = new AbortController();
+    const { app } = await boot((n) => (n === 1 ? (stop.abort(), {}) : {}));
+    const res = postJson(app, "/api/quizzes", { document: { name: "notes.pdf", content: DOC }, provider: "ollama", model: "m", questions: 3 }, { signal: stop.signal });
+    await expect(res.then((r) => r.text())).rejects.toThrow();
+    await new Promise((r) => setTimeout(r, 200));
+    expect((await overview(app)).decks).toEqual([]);
+  });
+});

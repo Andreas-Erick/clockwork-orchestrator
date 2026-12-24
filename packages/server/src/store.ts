@@ -686,6 +686,7 @@ export function openStore(file: string, now: () => Date = () => new Date()): Sto
     db.exec("COMMIT");
   } catch (err) {
     db.exec("ROLLBACK");
+    db.close();
     throw err;
   }
 

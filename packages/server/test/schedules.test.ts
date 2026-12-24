@@ -104,3 +104,18 @@ describe("scheduled tasks", () => {
     expect((await create({ workspaceId: "00000000-0000-4000-8000-000000000000" })).status).toBe(404);
   });
 });
+
+it("a changed time or turning a schedule back on never runs it for a time already past", async () => {
+  const { app, create, tasks } = await setup();
+  const { schedule } = (await (await create()).json()) as { schedule: Schedule };
+  const patch = (body: unknown) => fetch(`${app.url}/api/schedules/${schedule.id}`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify(body) });
+  at(10, 0);
+  await patch({ time: "09:00" });
+  app.schedules.tick();
+  expect(await tasks()).toHaveLength(0);
+  await patch({ enabled: false });
+  clock = new Date(2026, 11, 15, 9, 30);
+  await patch({ enabled: true });
+  app.schedules.tick();
+  expect(await tasks()).toHaveLength(0);
+});

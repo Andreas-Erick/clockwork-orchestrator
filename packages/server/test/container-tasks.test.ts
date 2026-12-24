@@ -245,3 +245,25 @@ describe("what the models are told about a container folder", () => {
     expect(toolSpec("shell", "python").description).toContain("Python 3");
   });
 });
+
+describe("the whole app", () => {
+  it("has removed a running container by the time it has closed", async () => {
+    const s = await setup({ as: "step", docker: { run: { output: "", exitCode: 0, hang: true } } });
+    await decide(s, (await card(s)).id, { decision: "approve" });
+    await vi.waitFor(() => expect(s.docker.runs()).toHaveLength(1), { timeout: 5_000 });
+    await s.app.close();
+    expect(s.docker.calls().some((c) => c[0] === "rm" && c[1] === "-f")).toBe(true);
+  });
+
+  it("marks its containers as its own, apart from another copy of the app", async () => {
+    const labels = [];
+    for (let i = 0; i < 2; i++) {
+      const s = await setup({ as: "step" });
+      await decide(s, (await card(s)).id, { decision: "approve" });
+      await waitForTaskState(s.app, s.id, "done");
+      const args = s.docker.runs()[0]!;
+      labels.push(args[args.indexOf("--label") + 1]);
+    }
+    expect(labels[0]).not.toBe(labels[1]);
+  });
+});

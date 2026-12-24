@@ -33,3 +33,25 @@ describe("task store crash recovery", () => {
     store.close();
   });
 });
+
+describe("mail left open", () => {
+  it("goes to the review unless the folder is sensitive or Gmail may already have it", () => {
+    const store = openStore(":memory:");
+    const tasks = openTaskStore(store.database);
+    const open = (sensitive: boolean, status: "pending_approval" | "running", decidedAt: string | null) => {
+      const ws = tasks.createWorkspace({ name: "w", path: `C:\\${sensitive}-${status}-${decidedAt}`, readOnly: false, sensitive });
+      const t = tasks.createTask({ goal: "g", workspaceId: ws.id, provider: "ollama", model: "m" });
+      const [sub] = tasks.replaceSubtasks(t.id, [{ goal: "g", tools: [], check: { kind: "none" } }]);
+      const call = tasks.insertToolCall({ taskId: t.id, subtaskId: sub!.id, name: "gmail_draft", args: {}, mutating: true, status, preview: { kind: "none" } });
+      if (decidedAt) tasks.updateToolCall(call.id, { decidedAt });
+      return () => tasks.getToolCall(call.id)?.status;
+    };
+    const waiting = open(false, "pending_approval", null);
+    const fromReview = open(false, "running", null);
+    const sending = open(false, "running", "2026-12-24T08:00:00.000Z");
+    const sensitive = open(true, "pending_approval", null);
+    tasks.recoverInterrupted();
+    expect([waiting(), fromReview(), sending(), sensitive()]).toEqual(["set_aside", "set_aside", "denied", "denied"]);
+    store.close();
+  });
+});

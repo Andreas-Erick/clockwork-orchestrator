@@ -8,7 +8,7 @@ import { bootApp, createWorkspace, fakeOllama, ndjson, onCleanup, postJson, task
 import { makePdf } from "./make-pdf.ts";
 
 describe("address guard", () => {
-  it.each(["127.0.0.1", "10.1.2.3", "172.20.0.1", "192.168.1.10", "169.254.169.254", "100.64.0.1", "0.0.0.0", "224.0.0.1", "::1", "fd00::1", "fe80::1", "::ffff:10.0.0.1", "::ffff:127.0.0.1"])("blocks %s", (a) =>
+  it.each(["127.0.0.1", "10.1.2.3", "172.20.0.1", "192.168.1.10", "169.254.169.254", "100.64.0.1", "0.0.0.0", "224.0.0.1", "::1", "fd00::1", "fe80::1", "172.31.255.255", "100.127.0.1", "febf::1", "64:ff9b::a00:1", "::ffff:10.0.0.1", "::ffff:127.0.0.1"])("blocks %s", (a) =>
     expect(isBlockedAddress(a)).toBe(true),
   );
   it.each(["93.184.216.34", "8.8.8.8", "172.32.0.1", "2606:4700::1111"])("allows public %s", (a) => expect(isBlockedAddress(a)).toBe(false));

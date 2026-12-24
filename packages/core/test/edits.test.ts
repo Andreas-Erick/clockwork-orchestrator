@@ -98,3 +98,9 @@ describe("splitting a long suggested edit", () => {
     expect(locateEdits("very very good", 0, [{ find: "very very", replace: "very", reason: "r" }], "p0").edits).toHaveLength(1);
   });
 });
+
+it("places an edit the model lists after a later one", () => {
+  const { edits, dropped } = locateEdits(TEXT, 0, [{ find: "very very", replace: "very", reason: "r" }, { find: "Their going", replace: "They're going", reason: "r" }], "p0");
+  expect(dropped).toBe(0);
+  expect(applyEdits(TEXT, edits)).toBe("They're going to the store. The store are open late.\n\nIt was very good.");
+});

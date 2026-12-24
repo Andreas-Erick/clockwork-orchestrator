@@ -83,3 +83,16 @@ describe("store", () => {
     expect(s.getConversation(c.id)?.title).toBe(evil);
   });
 });
+
+describe("upgrade", () => {
+  it("that fails leaves the file as it was", () => {
+    const file = tempFile();
+    const raw = new DatabaseSync(file);
+    raw.exec("CREATE TABLE skills (x INTEGER)"); // a later version creates this table, so it fails there
+    raw.close();
+    expect(() => openStore(file)).toThrow(/Migration \d+ failed/);
+    const after = new DatabaseSync(file);
+    expect(after.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()).toEqual([{ name: "skills" }]);
+    after.close();
+  });
+});

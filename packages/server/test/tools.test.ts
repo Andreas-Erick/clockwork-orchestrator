@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -136,4 +136,17 @@ describe("fs_edit targets", () => {
       });
       expect(readFileSync(path.join(dir, "w.ts"), "utf8")).toBe(content);
     }));
+});
+
+it("fs_search and the repo scout don't follow a link out of the folder", async () => {
+  const outside = realpathSync.native(mkdtempSync(path.join(tmpdir(), "co-outside-")));
+  writeFileSync(path.join(outside, "private.txt"), "export const x = 'outside';\n");
+  symlinkSync(outside, path.join(ws, "linked"), "junction");
+  try {
+    expect(await fsSearch.run(fsSearch.input.parse({ query: "export const x" }), ctx)).not.toContain("private.txt");
+    expect(await scoutWorkspace(ws, ctx.signal)).not.toContain("private.txt");
+  } finally {
+    rmSync(path.join(ws, "linked"));
+    rmSync(outside, { recursive: true, force: true });
+  }
 });
