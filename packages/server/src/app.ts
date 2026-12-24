@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -8,6 +9,8 @@ import { createBenchService } from "./bench.ts";
 import { buildBenchRoutes } from "./bench-routes.ts";
 import { createChatService } from "./chat.ts";
 import type { ServerConfig } from "./config.ts";
+import { buildContainerRoutes } from "./container-routes.ts";
+import { createContainerService, type DockerProgram } from "./containers.ts";
 import { buildDelegationRoutes } from "./delegation-routes.ts";
 import { buildDocumentRoutes } from "./document-routes.ts";
 import { createOcrService } from "./ocr.ts";
@@ -94,6 +97,8 @@ export interface HostDeps {
   readonly notesDir?: string;
   /** Tests only: the clock scheduled tasks read, and no background timer (tests call schedules.tick()). */
   readonly scheduleClock?: () => Date;
+  /** How Docker is started. Tests use a stand-in, so they never reach the real one. */
+  readonly docker?: DockerProgram;
   /** Shows a desktop notification. Absent when no desktop shell runs this server. */
   readonly onNotice?: (notice: Notice) => void;
 }
@@ -155,6 +160,12 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
   const triage = createTriageService(store.database);
   const skills = createSkillService(store.database);
   const notices = createNotices({ tasks, send: host.onNotice ?? (() => undefined) });
+  const containers = createContainerService({
+    ...(host.docker ? { docker: host.docker } : {}),
+    // Marks this installation's containers, so another copy's are never touched.
+    owner: createHash("sha256").update(config.dataDir).digest("hex").slice(0, 16),
+    log: log.child({ domain: "containers" }),
+  });
   const delegation = createDelegationService({
     web,
     rag,
@@ -229,6 +240,7 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
     ...buildResearchRoutes({ research, tasks }),
     ...buildEditsRoutes(createEditsService({ engines, scheduler, lessons, log: log.child({ domain: "edits" }) })),
     ...buildLessonRoutes(lessons),
+    ...buildContainerRoutes(containers),
     ...buildSkillRoutes(skills),
     ...buildQuizRoutes(createQuizService({ db: store.database, store, engines, scheduler, log: log.child({ domain: "quiz" }), ...(host.scheduleClock ? { now: host.scheduleClock } : {}) })),
   ];
@@ -257,6 +269,7 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
     async close() {
       schedules.dispose();
       delegation.dispose();
+      containers.dispose();
       gmail.dispose();
       downloads.dispose();
       engines.dispose();

@@ -4,7 +4,11 @@ import { describe, expect, it, vi } from "vitest";
 import { containerArgs, createContainerService, type ContainerService } from "../src/containers.ts";
 import { createLogger } from "../src/log.ts";
 import { fakeDocker, type FakeDockerState } from "./fake-docker.ts";
-import { onCleanup, tempDir } from "./harness.ts";
+import type { ContainerStatus, Workspace } from "@co/core";
+import type { App } from "../src/app.ts";
+import { openStore } from "../src/store.ts";
+import { openTaskStore } from "../src/task-store.ts";
+import { JSON_HEADERS, bootApp, createWorkspace, fakeOllama, getJson, onCleanup, postJson, startTask, tempDir } from "./harness.ts";
 
 const log = createLogger({ level: "error", domain: "test", write: () => undefined });
 const live = () => new AbortController().signal;
@@ -152,5 +156,67 @@ describe("running a command", () => {
     await run(service);
     expect(docker.calls().filter((c) => c[0] === "rm")).toEqual([["rm", "-f", "old1"]]);
     expect(valueOf(docker.runs()[0]!, "--label")).toBe("clockwork.owner=me");
+  });
+});
+
+describe("the folder setting", () => {
+  const patch = (app: App, id: string, body: unknown) =>
+    fetch(`${app.url}/api/workspaces/${id}`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify(body) });
+  const folder = async (app: App, id: string) => (await getJson<{ workspaces: Workspace[] }>(app, "/api/workspaces")).workspaces.find((w) => w.id === id)!;
+
+  it("is off for a new folder, and can be turned on and off", async () => {
+    const { app } = await bootApp();
+    const id = await createWorkspace(app, tempDir("co-ws-"));
+    expect((await folder(app, id)).container).toBeNull();
+    const on = await patch(app, id, { container: "python" });
+    expect(on.status).toBe(200);
+    expect(((await on.json()) as { workspace: Workspace }).workspace.container).toBe("python");
+    expect((await folder(app, id)).container).toBe("python");
+    await patch(app, id, { container: null });
+    expect((await folder(app, id)).container).toBeNull();
+  });
+
+  it("is kept when the app is opened again", () => {
+    const file = path.join(tempDir("co-db-"), "clockwork.db");
+    const first = openStore(file);
+    const ws = openTaskStore(first.database).createWorkspace({ name: "w", path: "C:\\w", readOnly: false });
+    openTaskStore(first.database).setWorkspaceContainer(ws.id, "node");
+    first.close();
+    const second = openStore(file);
+    onCleanup(() => second.close());
+    expect(openTaskStore(second.database).getWorkspace(ws.id)!.container).toBe("node");
+  });
+
+  it("refuses an unknown environment and an unknown folder", async () => {
+    const { app } = await bootApp();
+    const id = await createWorkspace(app, tempDir("co-ws-"));
+    expect((await patch(app, id, { container: "ruby" })).status).toBe(422);
+    expect((await patch(app, "00000000-0000-4000-8000-000000000000", { container: "node" })).status).toBe(404);
+  });
+
+  it("can't change while a task is working in the folder", async () => {
+    let asked = false;
+    const { app } = await bootApp({ ollama: fakeOllama({ chat: () => void (asked = true) }) });
+    const id = await createWorkspace(app, tempDir("co-ws-"));
+    await startTask(app, id);
+    await vi.waitFor(() => expect(asked).toBe(true), { timeout: 5_000 });
+    expect((await patch(app, id, { container: "node" })).status).toBe(409);
+    expect((await folder(app, id)).container).toBeNull();
+  });
+});
+
+describe("the container endpoints", () => {
+  it("say when Docker isn't installed", async () => {
+    const { app } = await bootApp();
+    expect(await getJson<ContainerStatus>(app, "/api/containers")).toEqual({ problem: "not_installed", images: { node: "missing", python: "missing" }, downloadError: null });
+  });
+
+  it("download an image when asked", async () => {
+    const docker = fakeDocker(tempDir("co-docker-"), { images: [] });
+    const { app } = await bootApp({ host: { docker: docker.program } });
+    expect(docker.calls().some((c) => c[0] === "pull")).toBe(false);
+    expect((await postJson(app, "/api/containers/images/node")).status).toBe(202);
+    await vi.waitFor(async () => expect((await getJson<ContainerStatus>(app, "/api/containers")).images.node).toBe("ready"), { timeout: 5_000 });
+    expect((await postJson(app, "/api/containers/images/ruby")).status).toBe(404);
   });
 });

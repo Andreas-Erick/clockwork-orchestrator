@@ -22,6 +22,7 @@ import {
   type TaskSummary,
   type TaskView,
   type ToolCallId,
+  type ContainerEnvironment,
   type WorkspaceId,
 } from "@co/core";
 import { McpToolDigest, diffMcpMark, type McpMarkRecorder } from "./mcp-mark.ts";
@@ -54,6 +55,7 @@ const rowToWorkspace = (r: Row): Workspace =>
     path: r["path"],
     readOnly: r["read_only"] === 1,
     sensitive: r["sensitive"] === 1,
+    container: r["container"] ?? null,
     createdAt: r["created_at"],
     ...(typeof r["indexed_chunks"] === "number" ? { indexedChunks: r["indexed_chunks"] } : {}),
     ...(r["indexed_at"] !== undefined ? { indexedAt: (r["indexed_at"] as string | null) ?? null } : {}),
@@ -230,6 +232,7 @@ export interface TaskStore extends McpMarkRecorder {
   listWorkspaces(): Workspace[];
   getWorkspace(id: WorkspaceId): Workspace | undefined;
   createWorkspace(input: { name: string; path: string; readOnly: boolean; sensitive?: boolean }): Workspace;
+  setWorkspaceContainer(id: WorkspaceId, container: ContainerEnvironment | null): Workspace | undefined;
   deleteWorkspace(id: WorkspaceId): boolean;
   listInstincts(workspaceId: WorkspaceId): WorkspaceInstinct[];
   addInstinct(input: { workspaceId: WorkspaceId; rule: string; source: WorkspaceInstinct["source"] }): WorkspaceInstinct;
@@ -303,6 +306,10 @@ export function openTaskStore(db: DatabaseSync, now: () => Date = () => new Date
         ts(),
       );
       return rowToWorkspace(one("SELECT * FROM workspaces WHERE id = ?", id)!);
+    },
+    setWorkspaceContainer(id, container) {
+      db.prepare("UPDATE workspaces SET container = ? WHERE id = ?").run(container, id);
+      return store.getWorkspace(id);
     },
     deleteWorkspace: (id) => Number(db.prepare("DELETE FROM workspaces WHERE id = ?").run(id).changes) > 0,
 

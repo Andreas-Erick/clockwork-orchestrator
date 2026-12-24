@@ -22,7 +22,7 @@ export const testSecretStore: SecretStore = {
 
 /**
  * Shared integration harness: a real app over HTTP, a scripted fake Ollama, and no host dependencies
- * (no nvidia-smi, no netstat, no real engine launch, no real ~/.ollama) unless a test injects them.
+ * (no nvidia-smi, no netstat, no real engine launch, no real ~/.ollama, no Docker) unless a test injects them.
  */
 
 const cleanups: (() => Promise<void> | void)[] = [];
@@ -75,7 +75,7 @@ export async function bootApp(opts: { ollama?: FakeRoute; env?: Record<string, s
     OLLAMA_MODELS: dataDir,
     ...opts.env,
   };
-  const host: HostDeps = { gpu: async () => null, listenProbe: async () => [], launchers: {}, spawner: () => undefined, secretStore: testSecretStore, notesDir: path.join(dataDir, "Clockwork notes"), ...opts.host };
+  const host: HostDeps = { gpu: async () => null, listenProbe: async () => [], launchers: {}, spawner: () => undefined, secretStore: testSecretStore, docker: { command: path.join(dataDir, "no-docker-here"), prefix: [] }, notesDir: path.join(dataDir, "Clockwork notes"), ...opts.host };
   const app = await startApp(loadConfig(env, process.cwd()), createLogger({ level: "error", domain: "test", write: () => undefined }), env, host);
   onCleanup(() => app.close());
   return { app, dataDir };

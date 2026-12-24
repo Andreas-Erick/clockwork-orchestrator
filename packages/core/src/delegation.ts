@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ContainerEnvironment } from "./containers.ts";
 import { ProviderId } from "./schemas.ts";
 import { UsualLabels } from "./triage.ts";
 import { SUBTASK_TRANSITIONS, TASK_TRANSITIONS, type SubtaskState, type TaskState } from "./lifecycle.ts";
@@ -104,6 +105,8 @@ export const Workspace = z.strictObject({
   readOnly: z.boolean(),
   /** Every tool call, reads included, waits at the Approval Gate, and the folder is never indexed for RAG. */
   sensitive: z.boolean().default(false),
+  /** Commands run in a container with this environment instead of on the PC (ADR-0034). Null = on the PC. */
+  container: ContainerEnvironment.nullable().default(null),
   createdAt: z.string(),
   indexedChunks: z.number().int().nonnegative().optional(),
   indexedAt: z.string().nullable().optional(),
@@ -419,6 +422,8 @@ export const CreateWorkspaceBody = z.strictObject({
   readOnly: z.boolean().optional(),
   sensitive: z.boolean().optional(),
 });
+
+export const UpdateWorkspaceBody = z.strictObject({ container: ContainerEnvironment.nullable() });
 
 export const CreateInstinctBody = z.strictObject({
   rule: z.string().trim().min(3).max(400),

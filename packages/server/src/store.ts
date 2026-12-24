@@ -533,6 +533,11 @@ export const MIGRATIONS: readonly { version: number; sql: string }[] = [
       CREATE INDEX quiz_reviews_day ON quiz_reviews(reviewed_on);
     `,
   },
+  {
+    // Folders whose commands run in a container (ADR-0034).
+    version: 24,
+    sql: "ALTER TABLE workspaces ADD COLUMN container TEXT CHECK (container IN ('node', 'python'));",
+  },
 ];
 
 export interface MessagePatch {

@@ -9,6 +9,7 @@ import {
   CreateMcpServerBody,
   CreateTaskBody,
   CreateWorkspaceBody,
+  UpdateWorkspaceBody,
   DecideToolCallBody,
   EditPlanBody,
   ListQuery,
@@ -82,6 +83,16 @@ export function buildDelegationRoutes(deps: {
         const existing = tasks.listWorkspaces().find((w) => w.path.toLowerCase() === real.toLowerCase());
         if (existing) return sendJson(res, 200, { workspace: existing });
         sendJson(res, 201, { workspace: tasks.createWorkspace({ name: "Clockwork notes", path: real, readOnly: false, sensitive: false }) });
+      },
+    },
+    {
+      method: "PATCH",
+      pattern: new RegExp(`^/api/workspaces/${ID}$`),
+      handler: async ({ req, res, params }) => {
+        const ws = requireWorkspace(params[0]);
+        const body = await readJsonBody(req, UpdateWorkspaceBody);
+        if (delegation.isActive(ws.id)) throw new AppError("conflict", "A task is still working in this folder. Change this when it has finished, or cancel it first.");
+        sendJson(res, 200, { workspace: tasks.setWorkspaceContainer(ws.id, body.container) });
       },
     },
     {
