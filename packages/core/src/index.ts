@@ -26,3 +26,4 @@ export * from "./review.ts";
 export * from "./outcomes.ts";
 export * from "./skills.ts";
 export * from "./quiz.ts";
+export * from "./containers.ts";
