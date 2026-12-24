@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { EngineScheduler } from "../src/scheduler.ts";
 
 function deferred() {
@@ -6,6 +6,8 @@ function deferred() {
   const promise = new Promise<void>((r) => (resolve = r));
   return { promise, resolve };
 }
+
+afterEach(() => vi.useRealTimers());
 
 describe("EngineScheduler", () => {
   it("runs one job per backend at a time, in FIFO order, and reports queue positions", async () => {
@@ -48,7 +50,8 @@ describe("EngineScheduler", () => {
     expect(s.snapshot().depth).toBe(0);
   });
 
-  it("tells each job how long it waited for its backend: ~0 when free, at least the blocker's run time when queued", async () => {
+  it("tells each job how long it waited for its backend: none when free, the blocker's run time when queued", async () => {
+    vi.useFakeTimers({ toFake: ["performance"] });
     const s = new EngineScheduler(1);
     const gate = deferred();
     let firstWait = -1;
@@ -57,15 +60,10 @@ describe("EngineScheduler", () => {
     const first = s.enqueue("ollama", "m", async ({ queueMs }) => { firstWait = queueMs; await gate.promise; }, { signal: new AbortController().signal });
     const second = s.enqueue("ollama", "m", async ({ queueMs }) => { secondWait = queueMs; }, { signal: new AbortController().signal });
     await s.enqueue("lmstudio", "m", async ({ queueMs }) => { otherWait = queueMs; }, { signal: new AbortController().signal });
-    const heldFor = 60;
-    await new Promise((r) => setTimeout(r, heldFor));
+    vi.advanceTimersByTime(60);
     gate.resolve();
     await Promise.all([first, second]);
-    expect(firstWait).toBeGreaterThanOrEqual(0);
-    expect(firstWait).toBeLessThan(heldFor / 2);
-    expect(otherWait).toBeLessThan(heldFor / 2);
-    // Timers may fire a millisecond early on Windows; the wait must still cover the blocker's hold.
-    expect(secondWait).toBeGreaterThanOrEqual(heldFor - 5);
+    expect([firstWait, otherWait, secondWait]).toEqual([0, 0, 60]);
   });
 
   it("with 2 slots, overlaps two same-model jobs, queues a third, and makes a different model wait for the engine to drain", async () => {
@@ -109,17 +107,17 @@ describe("EngineScheduler", () => {
   });
 
   it("still measures queue wait when slots are shared: the overflow job waits for a running one", async () => {
+    vi.useFakeTimers({ toFake: ["performance"] });
     const s = new EngineScheduler(1);
     s.setConcurrency("ollama", 2);
     const gate = deferred();
     const waits: number[] = [];
     const run = () => s.enqueue("ollama", "m", async ({ queueMs }) => { waits.push(queueMs); await gate.promise; }, { signal: new AbortController().signal });
     const jobs = [run(), run(), run()];
-    await new Promise((r) => setTimeout(r, 50));
+    await Promise.resolve();
+    vi.advanceTimersByTime(50);
     gate.resolve();
     await Promise.all(jobs);
-    expect(waits).toHaveLength(3);
-    expect(Math.max(waits[0] ?? 99, waits[1] ?? 99)).toBeLessThan(25);
-    expect(waits[2]).toBeGreaterThanOrEqual(45);
+    expect(waits).toEqual([0, 0, 50]);
   });
 });

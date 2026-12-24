@@ -5,6 +5,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { assertWorkspaceRootAllowed, isInsideAppData, isSecretFile, protectAppDataDir, resolveInside } from "../src/path-guard.ts";
 import { fsSearch } from "../src/tools.ts";
 import { lineDiff } from "../src/diff.ts";
+import { bootApp, getJson, postJson } from "./harness.ts";
 
 const base = realpathSync.native(mkdtempSync(path.join(tmpdir(), "co-guard-")));
 const root = path.join(base, "ws");
@@ -147,7 +148,6 @@ describe("Clockwork's own data folder inside a workspace", () => {
 
 describe("one-click notes folder", () => {
   it("makes the Clockwork notes folder once and reuses it", async () => {
-    const { bootApp, postJson, getJson } = await import("./harness.ts");
     const { app, dataDir } = await bootApp();
     const first = await postJson(app, "/api/workspaces/notes-folder");
     expect(first.status).toBe(201);

@@ -32,7 +32,8 @@ ran on the PC.
 
 - Each folder has "Run commands in a container", off by default, with an
   environment: Node 24 or Python 3. It can be changed later, but not
-  while a task is working in the folder.
+  while a task is working in the folder or a plan for it waits for approval, because the plan's commands were written
+  for where they run now.
 - Containers get the folder at `/work`, no environment variables from
   the PC, no added privileges, limits on memory and processes, and no
   internet. `.git` is read-only, because a changed hook would later run

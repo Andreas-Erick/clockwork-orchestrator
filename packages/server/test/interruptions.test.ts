@@ -115,13 +115,18 @@ describe("a step's working time", () => {
   });
 
   it("keeps an approval open past the step's time limit, and still runs what is approved", async () => {
-    const t = await service([WRITE], (req) => (answered(req) ? reply("Done.") : toolCall("fs_write", { path: "n.txt", content: "hi" })), { stepTimeoutMs: 400 });
-    const call = await t.pending();
-    await sleep(700);
-    expect(t.state().state).toBe("awaiting_tool_approval");
-    await t.delegation.decide(call.id, { decision: "approve" });
-    await vi.waitUntil(() => t.ended.length > 0, 5_000);
-    expect(t.ended).toEqual(["done"]);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const t = await service([WRITE], (req) => (answered(req) ? reply("Done.") : toolCall("fs_write", { path: "n.txt", content: "hi" })), { stepTimeoutMs: 60_000 });
+      const call = await t.pending();
+      vi.advanceTimersByTime(3_600_000);
+      expect(t.state().state).toBe("awaiting_tool_approval");
+      await t.delegation.decide(call.id, { decision: "approve" });
+      await vi.waitUntil(() => t.ended.length > 0, 5_000);
+      expect(t.ended).toEqual(["done"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("fails a step that works too long, says so, and tells the user it ended", async () => {

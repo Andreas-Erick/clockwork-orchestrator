@@ -10,6 +10,7 @@ import {
   parseConstraints,
   writingRepairPrompt,
 } from "../src/writing-checks.ts";
+import { bootApp, fakeOllama, ndjson, postJson, readSse } from "./harness.ts";
 
 const PAPER = [
   "[page 1]\nChunked Reading Improves Recall. Across 3 benchmarks, recall rose from 61% to 74%. We used 1,200 questions.",
@@ -121,7 +122,6 @@ describe("writing checks in chat", () => {
 
   /** A chat app whose model gives these replies in turn (the last one repeats). */
   async function chat(replies: readonly string[], message: Record<string, unknown>) {
-    const { bootApp, fakeOllama, ndjson, postJson, readSse } = await import("./harness.ts");
     const seen: Body[] = [];
     const { app } = await bootApp({
       ollama: fakeOllama({

@@ -1,5 +1,9 @@
+import { writeFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { academicDirective, checkIeeeCitations, citationErrors, citationRepairPrompt, numberSources, pagesInText, parseCitation, type AcademicSource } from "../src/academic.ts";
+import { bootApp, createWorkspace, fakeOllama, ndjson, postJson, readSse, tempDir } from "./harness.ts";
+import { makePdf } from "./make-pdf.ts";
 
 const header = (path: string, context: string) => `File: ${path} | Lines: 1-4 | Scope: top-level | Context: ${context}`;
 const PASSAGES = [
@@ -94,10 +98,6 @@ describe("checking an academic reply", () => {
 
 describe("academic mode in chat", () => {
   it("numbers the folder's sources, catches an invented source and page, and keeps the repaired reply", async () => {
-    const { writeFileSync } = await import("node:fs");
-    const path = (await import("node:path")).default;
-    const { makePdf } = await import("./make-pdf.ts");
-    const { bootApp, createWorkspace, fakeOllama, ndjson, postJson, readSse, tempDir } = await import("./harness.ts");
     type Body = { messages: { role: string; content: string }[] };
     const seen: Body[] = [];
     const replies = [
