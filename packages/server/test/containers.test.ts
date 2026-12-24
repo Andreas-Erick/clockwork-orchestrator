@@ -21,7 +21,7 @@ function setup(state: Partial<FakeDockerState> = {}) {
 }
 
 const args = (over: Partial<Parameters<typeof containerArgs>[0]> = {}) =>
-  containerArgs({ name: "co-1", owner: "me", env: "node", folder: "C:\\work", argv: ["npm", "test"], internet: false, hasGit: false, user: null, ...over });
+  containerArgs({ limitSeconds: 130, name: "co-1", owner: "me", env: "node", folder: "C:\\work", argv: ["npm", "test"], internet: false, hasGit: false, user: null, ...over });
 /** The value that follows an option. */
 const valueOf = (list: string[], option: string) => list[list.indexOf(option) + 1];
 const valuesOf = (list: string[], option: string) => list.flatMap((a, i) => (a === option ? [list[i + 1]!] : []));
@@ -36,7 +36,7 @@ describe("containerArgs", () => {
     expect(valueOf(a, "--memory")).toBe("4g");
     expect(valueOf(a, "--pids-limit")).toBe("512");
     expect(valueOf(a, "--workdir")).toBe("/work");
-    expect(a.slice(-3)).toEqual(["node:24-bookworm-slim", "npm", "test"]);
+    expect(a.slice(-6)).toEqual(["node:24-bookworm-slim", "timeout", "--kill-after=5", "130", "npm", "test"]);
     expect(args({ env: "python" })).toContain("python:3-slim-bookworm");
   });
 
@@ -115,7 +115,8 @@ describe("running a command", () => {
   it("returns the output and the exit code, also when the command fails", async () => {
     const { service, docker } = setup({ run: { output: "2 tests failed", exitCode: 3 } });
     expect(await run(service)).toEqual({ exitCode: 3, killedBy: null, output: "2 tests failed" });
-    expect(docker.runs()[0]!.slice(-3)).toEqual(["node:24-bookworm-slim", "npm", "test"]);
+    // The container ends by itself a little after the app's own limit, in case the app is gone by then.
+    expect(docker.runs()[0]!.slice(-6)).toEqual(["node:24-bookworm-slim", "timeout", "--kill-after=5", "130", "npm", "test"]);
   });
 
   it("protects .git when the folder has one", async () => {
@@ -139,6 +140,25 @@ describe("running a command", () => {
     await vi.waitFor(() => expect(docker.runs()).toHaveLength(1), { timeout: 5_000 });
     ac.abort();
     await outcome;
+    expect(docker.calls()).toContainEqual(["rm", "-f", valueOf(docker.runs()[0]!, "--name")]);
+  });
+
+  it("has removed the container when the app has closed", async () => {
+    const { service, docker } = setup({ run: { output: "", exitCode: 0, hang: true } });
+    const ac = new AbortController();
+    const outcome = expect(run(service, { signal: ac.signal })).rejects.toMatchObject({ code: "aborted" });
+    await vi.waitFor(() => expect(docker.runs()).toHaveLength(1), { timeout: 5_000 });
+    ac.abort();
+    await service.dispose();
+    expect(docker.calls()).toContainEqual(["rm", "-f", valueOf(docker.runs()[0]!, "--name")]);
+    await outcome;
+  });
+
+  // Only Linux and macOS can show this: on Windows, ending a program can't be ignored.
+  it("stops a command that ignores the request to end", async () => {
+    const { service, docker } = setup({ run: { output: "", exitCode: 0, hang: true, ignoreSigterm: true } });
+    const result = await run(service, { timeoutMs: 1_500 });
+    expect(result.killedBy).not.toBeNull();
     expect(docker.calls()).toContainEqual(["rm", "-f", valueOf(docker.runs()[0]!, "--name")]);
   });
 

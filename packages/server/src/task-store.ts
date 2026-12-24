@@ -537,6 +537,7 @@ export function openTaskStore(db: DatabaseSync, now: () => Date = () => new Date
       if (!task) return undefined;
       const canRevert = store.listSnapshots(taskId).length > 0;
       const instincts = store.selectRelevantInstincts(task.workspaceId, task.goal, 4).map((i) => i.rule);
+      const container = store.getWorkspace(task.workspaceId)?.container;
       return {
         task,
         subtasks: store.listSubtasks(taskId),
@@ -547,6 +548,7 @@ export function openTaskStore(db: DatabaseSync, now: () => Date = () => new Date
         ).map(rowToToolCall),
         ...(canRevert ? { canRevert: true } : {}),
         ...(instincts.length > 0 ? { instinctsApplied: instincts } : {}),
+        ...(container ? { container } : {}),
       };
     },
     recoverInterrupted() {

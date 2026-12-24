@@ -15,8 +15,10 @@ export interface FakeDockerState {
   pullFails: boolean;
   /** A download that doesn't finish until a test sets this to false. */
   holdPull: boolean;
-  /** What `docker run` does. */
-  run: { output: string; exitCode: number; hang?: boolean };
+  /** `docker info` doesn't answer until a test sets this to false. */
+  holdInfo: boolean;
+  /** What `docker run` does. On Linux the real one passes SIGTERM on and waits, so a command can ignore it. */
+  run: { output: string; exitCode: number; hang?: boolean; ignoreSigterm?: boolean };
   /** Containers left by an earlier run, by owner label. */
   leftovers: { id: string; owner: string }[];
 }
@@ -28,6 +30,7 @@ const READY: FakeDockerState = {
   images: ["node:24-bookworm-slim", "python:3-slim-bookworm"],
   pullFails: false,
   holdPull: false,
+  holdInfo: false,
   run: { output: "ran in the container", exitCode: 0 },
   leftovers: [],
 };
@@ -72,22 +75,22 @@ function main(dir: string, args: string[]): void {
   const [verb] = args;
   if (verb === "context") return void process.stdout.write(state.host + "\n");
   if (!state.running) fail("failed to connect to the docker API", verb === "run" ? 125 : 1);
-  if (verb === "info") return void process.stdout.write(state.osType + "\n");
+  /** Goes on once the test has set `hold` to false. */
+  const whenReleased = (hold: "holdPull" | "holdInfo", then: (now: FakeDockerState) => void): void => {
+    let now: FakeDockerState | null = null;
+    try {
+      now = JSON.parse(readFileSync(stateFile, "utf8")) as FakeDockerState;
+    } catch {
+      // The test is writing the file at this moment.
+    }
+    if (now && !now[hold]) return then(now);
+    setTimeout(() => whenReleased(hold, then), 25);
+  };
+  if (verb === "info") return whenReleased("holdInfo", (now) => void process.stdout.write(now.osType + "\n"));
   if (verb === "image") return state.images.includes(args.at(-1)!) ? void process.stdout.write("sha256:1\n") : fail("No such image");
   if (verb === "pull") {
     if (state.pullFails) fail("no space left on device");
-    const finish = () => {
-      let now: FakeDockerState;
-      try {
-        now = JSON.parse(readFileSync(stateFile, "utf8")) as FakeDockerState;
-      } catch {
-        // The test is writing the file at this moment.
-        return void setTimeout(finish, 25);
-      }
-      if (now.holdPull) return void setTimeout(finish, 25);
-      writeFileSync(stateFile, JSON.stringify({ ...now, images: [...now.images, args.at(-1)!] }));
-    };
-    return finish();
+    return whenReleased("holdPull", (now) => writeFileSync(stateFile, JSON.stringify({ ...now, images: [...now.images, args.at(-1)!] })));
   }
   if (verb === "ps") {
     const label = args.find((a) => a.startsWith("label=clockwork.owner="));
@@ -96,6 +99,7 @@ function main(dir: string, args: string[]): void {
   }
   if (verb === "rm") return;
   if (verb === "run") {
+    if (state.run.ignoreSigterm) process.on("SIGTERM", () => undefined);
     process.stdout.write(state.run.output);
     if (state.run.hang) return void setInterval(() => undefined, 1_000);
     process.exitCode = state.run.exitCode;

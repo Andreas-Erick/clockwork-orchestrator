@@ -269,8 +269,8 @@ export async function startApp(config: ServerConfig, log: Logger, env: Readonly<
     schedules,
     async close() {
       schedules.dispose();
-      delegation.dispose();
-      containers.dispose();
+      // Both start stopping at once: a run can be waiting for its container, and both need the database until they end.
+      await Promise.all([delegation.dispose(), containers.dispose()]);
       gmail.dispose();
       downloads.dispose();
       engines.dispose();

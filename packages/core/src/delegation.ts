@@ -374,6 +374,8 @@ export const TaskView = z.strictObject({
   canRevert: z.boolean().optional(),
   revertedFiles: z.array(z.string()).optional(),
   instinctsApplied: z.array(z.string()).optional(),
+  /** The container the folder's commands run in; absent when they run on the PC. */
+  container: ContainerEnvironment.optional(),
 });
 export type TaskView = z.infer<typeof TaskView>;
 

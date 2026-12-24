@@ -56,6 +56,10 @@ ran on the PC.
 - A command can still damage files in its own folder, and Revert only
   covers changes made by the file tools. Code it writes there can still
   run on the PC later if the user runs it.
+- If the app is ended by force during a command, the container ends by
+  itself about 10 s after the time limit.
+- Only an existing `.git` at the top of the folder is protected. A
+  command can still create one, or change a repository deeper inside.
 - A container is a strong barrier but shares a Linux kernel with other
   containers. It isn't a guarantee against a kernel exploit.
 - Packages installed on Windows with native parts don't work on Linux.

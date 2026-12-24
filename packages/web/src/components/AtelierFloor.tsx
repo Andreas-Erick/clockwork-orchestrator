@@ -2008,6 +2008,7 @@ export default function AtelierFloor({
           {pendingGateCall ? (
             <div className="atelier__gate-embed">
               <ApprovalGate
+                key={pendingGateCall.id}
                 call={pendingGateCall}
                 onError={setGateError}
                 outside={activeTask ? outsideContentBefore(activeTask.toolCalls, pendingGateCall.id) : null}

@@ -23,7 +23,7 @@ import { useArmed, useNow } from "../lib/hooks.ts";
 import { modKey } from "../lib/format.ts";
 import { usualTitle } from "../lib/triage-view.ts";
 import { draftEditProblem, labelEditProblem, recipientsOf, splitList, webEditProblem } from "../lib/gate-edit.ts";
-import { commandEditArgs, commandPlace } from "../lib/container-view.ts";
+import { commandEditArgs, commandPlace, planCommandsNote } from "../lib/container-view.ts";
 import { gateShortcut } from "../lib/gate-keys.ts";
 import { outsideSummary } from "../lib/outside-view.ts";
 import { STEP_VIEW, confidenceLabel, dependencyNote, rolesSummary } from "../lib/gear-train.ts";
@@ -109,6 +109,7 @@ export function PlanReview({ view, onError }: { view: TaskView; onError: (m: str
   }, [view.task.plan, dirty]);
   if (!plan) return null;
   const risk = assessPlanRisk(plan);
+  const commandsNote = planCommandsNote(plan, view.container);
   const usesSearch = plan.subtasks.some((s) => s.tools.includes("web_search"));
   const searchBlocker = view.task.webResearch && usesSearch ? searchesWithoutAskingBlocker(plan, { webResearch: true, sensitive: false }) : "n/a";
 
@@ -168,6 +169,7 @@ export function PlanReview({ view, onError }: { view: TaskView; onError: (m: str
           </span>
         </div>
       ) : null}
+      {commandsNote ? <p className="gate__path">{commandsNote}</p> : null}
       <ol className="plan__steps">
         {plan.subtasks.map((s, i) => (
           <li key={i} className="plan__step">

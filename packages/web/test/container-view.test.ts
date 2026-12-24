@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { ContainerStatus } from "@co/core";
-import { commandEditArgs, commandPlace, containerStateText } from "../src/lib/container-view.ts";
+import type { AcceptanceCheck, ContainerStatus } from "@co/core";
+import { commandEditArgs, commandPlace, containerStateText, planCommandsNote } from "../src/lib/container-view.ts";
 
 const at = (environment: "node" | "python", internet: boolean) => ({ environment, internet, problem: null });
 const status = (over: Partial<ContainerStatus> = {}): ContainerStatus => ({ problem: null, images: { node: "ready", python: "missing" }, downloadError: null, ...over });
@@ -10,6 +10,17 @@ describe("where a command runs", () => {
     expect(commandPlace(undefined, false)).toBe("on this PC");
     expect(commandPlace(at("node", false), false)).toBe("in a container (Node), no internet");
     expect(commandPlace(at("python", false), true)).toBe("in a container (Python), with internet");
+  });
+});
+
+describe("the plan review's note", () => {
+  const plan = (tools: string[], check: AcceptanceCheck) => ({ reasoning: "", subtasks: [{ goal: "g", tools, check }] });
+  it("says where the plan's commands and checks run, when it has any", () => {
+    const note = "Commands and check commands run in a container (Node), with no internet unless you allow it on a card.";
+    expect(planCommandsNote(plan(["shell"], { kind: "none" }), "node")).toBe(note);
+    expect(planCommandsNote(plan(["fs_read"], { kind: "command", argv: ["npm", "test"] }), "node")).toBe(note);
+    expect(planCommandsNote(plan(["fs_read"], { kind: "none" }), "node")).toBeNull();
+    expect(planCommandsNote(plan(["shell"], { kind: "none" }), undefined)).toBeNull();
   });
 });
 

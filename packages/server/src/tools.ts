@@ -98,7 +98,7 @@ function regexWorkerMatcher(pattern: string, flags: string): LineMatcher {
   };
 }
 
-const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".next", "coverage", ".turbo", ".vite-temp"]);
+const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".next", "coverage", ".turbo", ".vite-temp", ".container-python"]);
 
 /** Env passed to commands: enough to run tools on Windows, no secrets (research 4.5). */
 const ENV_ALLOW = [

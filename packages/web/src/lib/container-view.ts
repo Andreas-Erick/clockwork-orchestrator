@@ -1,4 +1,4 @@
-import { containerProblemText, type ContainerEnvironment, type ContainerProblem, type ContainerStatus } from "@co/core";
+import { containerProblemText, type ContainerEnvironment, type ContainerProblem, type ContainerStatus, type Plan } from "@co/core";
 
 /** Wording for folders that run their commands in a container (ADR-0034). */
 
@@ -16,6 +16,12 @@ export const commandPlace = (container: CommandContainerView | undefined, intern
 /** The arguments an approval card sends when the user changed the command or its internet choice. */
 export const commandEditArgs = (argv: readonly string[], internet: boolean, container: CommandContainerView | undefined): Record<string, unknown> =>
   container ? { argv: [...argv], internet } : { argv: [...argv] };
+
+/** Check commands normally run without a card, so the plan says where they run. */
+export const planCommandsNote = (plan: Plan, container: ContainerEnvironment | undefined): string | null =>
+  container && plan.subtasks.some((s) => s.tools.includes("shell") || s.check.kind === "command")
+    ? `Commands and check commands run in a container (${ENVIRONMENT_NAME[container]}), with no internet unless you allow it on a card.`
+    : null;
 
 export function containerStateText(status: ContainerStatus | null, env: ContainerEnvironment): string {
   if (!status) return "Checking Docker…";

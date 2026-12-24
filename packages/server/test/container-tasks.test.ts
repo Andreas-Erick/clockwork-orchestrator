@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { containerProblemText, type ToolCallRecord } from "@co/core";
 import type { App } from "../src/app.ts";
 import { PLANNER_ROLE_LINES, buildPlannerSystem } from "../src/delegation.ts";
@@ -113,6 +113,16 @@ describe("a command in a container folder", () => {
     expect(s.ranOnPc()).toBe(false);
   });
 
+  it("can be cancelled while the app is still asking Docker", async () => {
+    const s = await setup({ as: "step", docker: { holdInfo: true } });
+    await vi.waitFor(() => expect(s.docker.calls().some((c) => c[0] === "info")).toBe(true), { timeout: 5_000 });
+    expect((await postJson(s.app, `/api/tasks/${s.id}/cancel`)).status).toBe(204);
+    s.docker.set({ holdInfo: false });
+    const v = await waitForTaskState(s.app, s.id, "cancelled");
+    expect(v.toolCalls.filter((c) => c.status === "pending_approval")).toEqual([]);
+    expect(s.docker.runs()).toEqual([]);
+  });
+
   it("can be denied while Docker is off", async () => {
     const s = await setup({ as: "step", docker: { running: false } });
     expect((await decide(s, (await card(s)).id, { decision: "deny" })).status).toBe(204);
@@ -152,6 +162,19 @@ describe("a check command in a container folder", () => {
     expect(s.ranOnPc()).toBe(false);
   });
 
+  it("keeps the command the user corrected when the step is tried again", async () => {
+    const s = await setup({ as: "check", docker: { running: false } });
+    const call = await card(s);
+    s.docker.set({ running: true, run: { output: "still failing", exitCode: 1 } });
+    await decide(s, call.id, { decision: "edit", args: { argv: ["npm", "run", "corrected"], internet: true } });
+    const failed = await waitForTaskState(s.app, s.id, "failed");
+    expect(failed.task.error).toContain("npm run corrected");
+    expect(s.docker.runs().map((r) => [r.slice(-3), r.includes("--network")])).toEqual([
+      [["npm", "run", "corrected"], false],
+      [["npm", "run", "corrected"], false],
+    ]);
+  });
+
   it("reports a failing check from the container", async () => {
     const s = await setup({ as: "check", docker: { run: { output: "1 test failed", exitCode: 1 } } });
     expect((await waitForTaskState(s.app, s.id, "failed")).task.error).toContain("1 test failed");
@@ -178,6 +201,15 @@ describe("a folder without a container", () => {
     expect(system).not.toContain("Linux");
     expect(toolSpec("shell").description).toContain('["cmd", "/c", "npm", ...]');
     expect(Object.keys(toolSpec("shell").parameters["properties"] as object)).toEqual(["argv"]);
+  });
+});
+
+describe("what the plan review can say", () => {
+  it("knows the folder's container, and nothing for a folder without one", async () => {
+    const s = await setup({ as: "step" });
+    expect((await taskView(s.app, s.id)).container).toBe("node");
+    const pc = await setup({ as: "step", container: null });
+    expect(await taskView(pc.app, pc.id)).not.toHaveProperty("container");
   });
 });
 

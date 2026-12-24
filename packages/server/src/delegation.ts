@@ -123,7 +123,8 @@ export interface DelegationService {
   cancel(taskId: TaskId): void;
   subscribe(taskId: TaskId, listener: (view: TaskView) => void): () => void;
   isActive(workspaceId: Workspace["id"]): boolean;
-  dispose(): void;
+  /** Stops every run. Resolves once they have wound down, so the database can be closed. */
+  dispose(): Promise<void>;
 }
 
 /** Whether a waiting proposal already covers this one, so tomorrow's run doesn't stack a second copy on it. */
@@ -549,6 +550,8 @@ export function createDelegationService(deps: {
         approvals.delete(id);
         reject(new AppError("aborted", "Cancelled while waiting for approval."));
       };
+      // Cancelled while the card was being prepared: the signal won't fire again.
+      if (signal.aborted) return onAbort();
       signal.addEventListener("abort", onAbort, { once: true });
       approvals.set(id, (d) => {
         signal.removeEventListener("abort", onAbort);
@@ -560,6 +563,8 @@ export function createDelegationService(deps: {
 
   /** Signatures of actions the user denied, per subtask: a model that repeats one is stopped instead of asking again. */
   const deniedActions = new Map<string, Set<string>>();
+  /** Check commands the user corrected on their card, per subtask, so the step's next attempt runs the same one. */
+  const correctedChecks = new Map<string, z.output<typeof shell.input>>();
 
   /**
    * Records the file's exact pre-run bytes so Revert can restore it. Only ENOENT means "new file": any other
@@ -1013,11 +1018,13 @@ export function createDelegationService(deps: {
    * A check command normally runs without a card. When its container can't start, it gets one, so it waits for the user
    * instead of failing the step or running on the PC. Approving is refused until Docker is ready (see `decide`).
    */
-  async function runCheckCommand(task: Task, sub: Subtask, ws: Workspace, argv: readonly string[], signal: AbortSignal): Promise<CommandResult> {
+  async function runCheckCommand(task: Task, sub: Subtask, ws: Workspace, argv: readonly string[], signal: AbortSignal): Promise<CommandResult & { readonly argv: readonly string[] }> {
     const ctx = toolContext(task, ws, signal);
-    if (!ctx.container || (await ctx.container.problem()) === null) return runWorkspaceCommand(argv, ctx, { internet: false });
+    let args = correctedChecks.get(sub.id) ?? { argv: [...argv] };
+    if (!ctx.container || (await ctx.container.problem()) === null) {
+      return { ...(await runWorkspaceCommand(args.argv, ctx, { internet: args.internet ?? false })), argv: args.argv };
+    }
 
-    let args: { argv: string[]; internet?: boolean | undefined } = { argv: [...argv] };
     const record = tasks.insertToolCall({
       taskId: task.id,
       subtaskId: sub.id,
@@ -1042,6 +1049,7 @@ export function createDelegationService(deps: {
         const edited = shell.input.safeParse(decision.args);
         if (!edited.success) throw new StepFailure("The edited check command wasn't valid.", false);
         args = edited.data;
+        correctedChecks.set(sub.id, args);
       }
       tasks.updateToolCall(record.id, {
         status: "running",
@@ -1051,7 +1059,7 @@ export function createDelegationService(deps: {
       emit(task.id);
       const result = await runWorkspaceCommand(args.argv, ctx, { internet: args.internet ?? false });
       tasks.updateToolCall(record.id, { status: "done", output: formatCommandResult(result) });
-      return result;
+      return { ...result, argv: args.argv };
     } catch (err) {
       tasks.updateToolCall(record.id, { status: "failed", output: err instanceof Error ? err.message : String(err), decidedAt });
       throw err;
@@ -1091,7 +1099,7 @@ export function createDelegationService(deps: {
     const result = await runCheckCommand(task, sub, ws, check.argv, signal);
     return result.exitCode === 0
       ? null
-      : `Check command \`${check.argv.join(" ")}\` failed (${result.killedBy ? `killed by ${result.killedBy}` : `exit code ${result.exitCode}`}):\n${truncate(result.output, 2_000)}`;
+      : `Check command \`${result.argv.join(" ")}\` failed (${result.killedBy ? `killed by ${result.killedBy}` : `exit code ${result.exitCode}`}):\n${truncate(result.output, 2_000)}`;
   }
 
   /**
@@ -1428,6 +1436,9 @@ export function createDelegationService(deps: {
   }
 
   /** Runs a background phase with one cancellation tree, mapping failures onto the task. */
+  /** Runs that haven't wound down yet. */
+  const phases = new Set<Promise<void>>();
+
   function runInBackground(taskId: TaskId, phaseName: string, phase: (signal: AbortSignal) => Promise<void>): void {
     const ac = new AbortController();
     controllers.set(taskId, ac);
@@ -1442,7 +1453,7 @@ export function createDelegationService(deps: {
       { "co.task_id": taskId },
     );
     phaseSpans.set(taskId, span);
-    void phase(ac.signal)
+    const running = phase(ac.signal)
       // One summary line per phase, successful or not, so "how long did it take and where did it end?" is answerable.
       .then(() => log.info("task_phase_finished", { state: tasks.getTask(taskId)?.state, durationMs: Date.now() - started }))
       .catch((err: unknown) => {
@@ -1469,6 +1480,8 @@ export function createDelegationService(deps: {
         if (finalState === "done" || finalState === "failed") deps.onEnded?.(taskId, Date.now() - started);
         else if (finalState === "awaiting_plan_approval") deps.onNeedsUser?.(taskId);
       });
+    phases.add(running);
+    void running.finally(() => phases.delete(running));
   }
 
   return {
@@ -1625,10 +1638,11 @@ export function createDelegationService(deps: {
       return [...controllers.keys()].some((id) => tasks.getTask(id)?.workspaceId === workspaceId);
     },
 
-    dispose() {
+    async dispose() {
       disposing = true;
       for (const ac of controllers.values()) ac.abort();
       taskMcpTools.clear();
+      await Promise.allSettled(phases);
     },
   };
 }

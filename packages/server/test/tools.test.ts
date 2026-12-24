@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { classifyToolRisk } from "@co/core";
-import { TOOLS, fsEdit, fsRead, fsSearch, scrubbedEnv, truncate } from "../src/tools.ts";
+import { TOOLS, fsEdit, fsRead, fsSearch, scoutWorkspace, scrubbedEnv, truncate } from "../src/tools.ts";
 
 const ws = realpathSync.native(mkdtempSync(path.join(tmpdir(), "co-tools-")));
 mkdirSync(path.join(ws, "src"));
@@ -32,6 +32,15 @@ describe("fs_search / fs_read containment", () => {
     } finally {
       clearInterval(interval);
     }
+  });
+
+  it("skips Python packages installed for a container folder", async () => {
+    mkdirSync(path.join(ws, ".container-python", "lib"), { recursive: true });
+    writeFileSync(path.join(ws, ".container-python", "lib", "six.py"), "export const x = 'library';\n");
+    const found = await fsSearch.run(fsSearch.input.parse({ query: "export const x" }), ctx);
+    expect(found).toContain("src/app.ts:2");
+    expect(found).not.toContain("six.py");
+    expect(await scoutWorkspace(ws, ctx.signal)).not.toContain(".container-python");
   });
 
   it("still finds regex matches", async () => {

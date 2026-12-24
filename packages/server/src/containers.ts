@@ -21,6 +21,8 @@ const STATUS_TIMEOUT_MS = 10_000;
 /** `docker run` exits with this when Docker itself failed, before the command started. */
 const DOCKER_FAILED = 125;
 const MAX_COLLECTED_CHARS = 16_000;
+/** The container ends itself this long after the app's own limit, for when the app was closed or stopped before that. */
+const OWN_LIMIT_EXTRA_MS = 10_000;
 
 /** How `docker` is started; tests point it at a stand-in program. */
 export interface DockerProgram {
@@ -43,7 +45,8 @@ export interface ContainerService {
   /** Fetches the image in the background. Does nothing while it is already downloading. */
   download(env: ContainerEnvironment): void;
   run(input: ContainerRun): Promise<CommandResult>;
-  dispose(): void;
+  /** Stops downloads and commands. Resolves once their containers are removed. */
+  dispose(): Promise<void>;
 }
 
 /** `--mount` is parsed as CSV, so a comma or quote in a folder name has to be quoted. */
@@ -59,6 +62,7 @@ export function containerArgs(input: {
   internet: boolean;
   hasGit: boolean;
   user: string | null;
+  limitSeconds: number;
 }): string[] {
   return [
     "run", "--rm", "--init",
@@ -80,6 +84,7 @@ export function containerArgs(input: {
     ...(input.hasGit ? ["--mount", mount(path.join(input.folder, ".git"), "/work/.git", "readonly")] : []),
     "--workdir", "/work",
     CONTAINER_IMAGES[input.env],
+    "timeout", "--kill-after=5", String(input.limitSeconds),
     ...input.argv,
   ];
 }
@@ -96,14 +101,16 @@ export function createContainerService(deps: { docker?: DockerProgram; owner: st
   const downloads = new Map<ContainerEnvironment, ChildProcess>();
   let downloadError: string | null = null;
   let cleared: Promise<void> | null = null;
+  const closing = new AbortController();
+  const active = new Set<Promise<CommandResult>>();
 
-  function start(args: readonly string[], timeout?: number): { child: ChildProcess; finished: Promise<Finished> } {
+  function start(args: readonly string[], opts: { timeout?: number; signal?: AbortSignal } = {}): { child: ChildProcess; finished: Promise<Finished> } {
     const child = spawn(docker.command, [...docker.prefix, ...args], {
       shell: false,
       windowsHide: true,
       env: scrubbedEnv(process.env),
       stdio: ["ignore", "pipe", "pipe"],
-      ...(timeout === undefined ? {} : { timeout }),
+      ...opts,
     });
     const finished = new Promise<Finished>((resolve, reject) => {
       let stdout = "";
@@ -120,7 +127,8 @@ export function createContainerService(deps: { docker?: DockerProgram; owner: st
     });
     return { child, finished };
   }
-  const ask = (...args: string[]) => start(args, STATUS_TIMEOUT_MS).finished;
+  /** Closing the app doesn't wait for an answer. */
+  const ask = (...args: string[]) => start(args, { timeout: STATUS_TIMEOUT_MS, signal: closing.signal }).finished;
 
   async function engineProblem(): Promise<ContainerStatus["problem"]> {
     try {
@@ -133,7 +141,7 @@ export function createContainerService(deps: { docker?: DockerProgram; owner: st
       return os === "linux" ? null : os === "windows" ? "windows_containers" : "not_running";
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "ENOENT") return "not_installed";
-      deps.log.warn("docker_status_failed", { err });
+      if (!closing.signal.aborted) deps.log.warn("docker_status_failed", { err });
       return "not_running";
     }
   }
@@ -149,6 +157,58 @@ export function createContainerService(deps: { docker?: DockerProgram; owner: st
     } catch (err) {
       deps.log.warn("container_cleanup_failed", { err });
     }
+  }
+
+  async function removeContainer(name: string): Promise<void> {
+    try {
+      const removed = await start(["rm", "-f", name], { timeout: STATUS_TIMEOUT_MS }).finished;
+      if (removed.code !== 0) deps.log.warn("container_remove_failed", { name, reason: truncate(removed.output.trim(), 500) });
+    } catch (err) {
+      deps.log.warn("container_remove_failed", { name, err });
+    }
+  }
+
+  async function runInContainer(input: ContainerRun): Promise<CommandResult> {
+    if (input.argv.length === 0) throw new AppError("validation_failed", "Empty command.");
+    await (cleared ??= clearLeftovers());
+    const cancelled = AbortSignal.any([input.signal, closing.signal]);
+    if (cancelled.aborted) throw new AppError("aborted", "Command cancelled.");
+    const name = `clockwork-${randomUUID()}`;
+    const user = process.platform === "linux" ? `${process.getuid!()}:${process.getgid!()}` : null;
+    const timeoutMs = input.timeoutMs ?? SHELL_TIMEOUT_MS;
+    const { child, finished } = start(
+      containerArgs({
+        name,
+        owner: deps.owner,
+        env: input.env,
+        folder: input.folder,
+        argv: input.argv,
+        internet: input.internet,
+        hasGit: existsSync(path.join(input.folder, ".git")),
+        user,
+        limitSeconds: Math.ceil((timeoutMs + OWN_LIMIT_EXTRA_MS) / 1_000),
+      }),
+    );
+    const stop = AbortSignal.any([cancelled, AbortSignal.timeout(timeoutMs)]);
+    // Ending the docker program doesn't end the container, so it is removed by name below. SIGKILL, because on Linux
+    // and macOS a gentler signal is passed on to the command, and docker waits for as long as the command ignores it.
+    const onStop = () => void child.kill("SIGKILL");
+    stop.addEventListener("abort", onStop, { once: true });
+    let result: Finished;
+    try {
+      result = await finished;
+    } catch (err) {
+      throw new AppError("engine_error", `Couldn't start Docker: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+    } finally {
+      stop.removeEventListener("abort", onStop);
+    }
+    if (stop.aborted) {
+      await removeContainer(name);
+      if (cancelled.aborted) throw new AppError("aborted", "Command cancelled.");
+      return { exitCode: null, killedBy: "SIGTERM", output: truncate(result.output) };
+    }
+    if (result.code === DOCKER_FAILED) throw new AppError("engine_error", `Docker couldn't run the command: ${truncate(result.output.trim(), 1_000)}`);
+    return { exitCode: result.code, killedBy: null, output: truncate(result.output) };
   }
 
   return {
@@ -183,38 +243,19 @@ export function createContainerService(deps: { docker?: DockerProgram; owner: st
     },
 
     async run(input) {
-      if (input.argv.length === 0) throw new AppError("validation_failed", "Empty command.");
-      await (cleared ??= clearLeftovers());
-      if (input.signal.aborted) throw new AppError("aborted", "Command cancelled.");
-      const name = `clockwork-${randomUUID()}`;
-      const user = process.platform === "linux" ? `${process.getuid!()}:${process.getgid!()}` : null;
-      const { child, finished } = start(
-        containerArgs({ name, owner: deps.owner, env: input.env, folder: input.folder, argv: input.argv, internet: input.internet, hasGit: existsSync(path.join(input.folder, ".git")), user }),
-      );
-      const deadline = AbortSignal.timeout(input.timeoutMs ?? SHELL_TIMEOUT_MS);
-      const stop = AbortSignal.any([input.signal, deadline]);
-      // Ending the docker program doesn't end the container, so it is removed by name as well.
-      const onStop = () => void child.kill();
-      stop.addEventListener("abort", onStop, { once: true });
-      let result: Finished;
+      const command = runInContainer(input);
+      active.add(command);
       try {
-        result = await finished;
-      } catch (err) {
-        throw new AppError("engine_error", `Couldn't start Docker: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+        return await command;
       } finally {
-        stop.removeEventListener("abort", onStop);
+        active.delete(command);
       }
-      if (stop.aborted) {
-        await ask("rm", "-f", name).catch((err: unknown) => deps.log.warn("container_remove_failed", { name, err }));
-        if (input.signal.aborted) throw new AppError("aborted", "Command cancelled.");
-        return { exitCode: null, killedBy: "SIGTERM", output: truncate(result.output) };
-      }
-      if (result.code === DOCKER_FAILED) throw new AppError("engine_error", `Docker couldn't run the command: ${truncate(result.output.trim(), 1_000)}`);
-      return { exitCode: result.code, killedBy: null, output: truncate(result.output) };
     },
 
-    dispose() {
+    async dispose() {
+      closing.abort();
       for (const child of downloads.values()) child.kill();
+      await Promise.allSettled(active);
     },
   };
 }
