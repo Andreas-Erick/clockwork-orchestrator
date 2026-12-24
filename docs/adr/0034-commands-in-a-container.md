@@ -62,5 +62,11 @@ ran on the PC.
   Those projects need a separate install.
 - Python packages would vanish with the container, so they are kept in
   `.container-python` inside the folder.
+- A command that was allowed internet can also reach services on this PC
+  (through `host.docker.internal`, checked on Docker Desktop) and the
+  local network. The checkbox means all of that, not only websites.
+- Each command takes about half a second longer to start (0.4 to 0.7 s
+  on the development PC), and asking whether Docker is ready takes
+  about as long.
 - Docker Desktop uses memory while it runs.
 - Tools from MCP servers still run on the PC.

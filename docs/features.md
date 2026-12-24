@@ -103,6 +103,12 @@ code point at the research summarised in
   `A` approves, `E` edits the arguments inline and approves, `D`
   denies, optionally saving the correction as a workspace "instinct"
   that later plans receive.
+- **Commands in a container (optional).** A folder can run its
+  commands and check commands in a throwaway Docker container (Node 24
+  or Python 3) that sees only that folder and has no internet unless
+  you allow it on the approval card. If Docker isn't ready, the command
+  waits on its card and never runs on the PC instead (see
+  [ADR-0034](adr/0034-commands-in-a-container.md)).
 - **Risk warning.** Plans that read untrusted content and can send
   data out (shell, MCP) are flagged before they start.
 - **Sensitive workspaces** gate every call, reads included, and are

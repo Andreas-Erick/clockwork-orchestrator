@@ -21,6 +21,12 @@ or commit you tested. You can expect a first reply within a week.
 - **Model-written code:** runs in a permission-locked child process
   with no filesystem, process or network access
   ([ADR-0003](docs/adr/0003-sandboxed-compute-in-a-permission-locked-process.md)).
+- **Approved commands:** run as the user on the PC by default. A folder
+  can run them in a Docker container instead, which sees only that
+  folder and has no internet by default
+  ([ADR-0034](docs/adr/0034-commands-in-a-container.md)). A command you
+  allow internet can also reach services on your PC and local network,
+  and can send out any file in the folder, including a `.env`.
 - **Paths:** resolved with `realpath` inside the workspace root;
   UNC paths, NTFS streams, device names and junction escapes are
   rejected, and credential files are never read or indexed.

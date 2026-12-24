@@ -359,8 +359,9 @@ it. CI runs the same gate on Windows and Ubuntu.
 
 The server binds to loopback, checks Host/Origin/Fetch-Metadata on
 every request and requires a token. Paths are resolved with
-`realpath` inside the workspace, commands run without a shell, and
-model-written code runs in a sandbox. See [SECURITY.md](SECURITY.md)
+`realpath` inside the workspace, commands run without a shell (and,
+if you choose, in a Docker container), and model-written code runs in
+a sandbox. See [SECURITY.md](SECURITY.md)
 to report a vulnerability.
 
 ## License
