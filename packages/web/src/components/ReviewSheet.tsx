@@ -249,7 +249,7 @@ function Drafts({ drafts, outside, onError, onChanged }: { readonly drafts: read
           return (
             <li key={d.id}>
               {shown ? null : (
-                <button type="button" className="panel-card__row" onClick={() => setChosen(d.id)}>
+                <button type="button" className="panel-card__row" title={p.subject} onClick={() => setChosen(d.id)}>
                   <span className="panel-card__row-title">
                     {p.subject || "(no subject)"} <span className="muted">· to {p.to.join(", ")}</span>
                   </span>

@@ -10,8 +10,9 @@ import { safeHref } from "./safe-href.ts";
 type Block =
   | { kind: "code"; lang: string; text: string }
   | { kind: "heading"; level: 1 | 2 | 3; text: string }
-  | { kind: "list"; ordered: boolean; items: string[] }
+  | { kind: "list"; ordered: boolean; start?: number; items: string[] }
   | { kind: "quote"; text: string }
+  | { kind: "table"; head: string[]; rows: string[][] }
   | { kind: "para"; text: string };
 
 const FENCE = /^\s*(```|~~~)\s*([\w+#.-]*)\s*$/;
@@ -19,6 +20,11 @@ const HEADING = /^(#{1,3})\s+(.*)$/;
 const BULLET = /^\s*[-*+]\s+(.*)$/;
 const ORDERED = /^\s*\d{1,9}[.)]\s+(.*)$/;
 const QUOTE = /^\s*>\s?(.*)$/;
+
+/** The line under a table's header: | --- | :---: | */
+const TABLE_RULE = /^[\s|:-]+$/;
+const isTable = (line: string, next: string) => line.includes("|") && next.includes("|") && next.includes("-") && TABLE_RULE.test(next);
+const cells = (line: string) => line.trim().replace(/^\||\|$/g, "").split(/(?<!\\)\|/).map((c) => c.trim().replaceAll("\\|", "|"));
 
 export function parseBlocks(source: string): Block[] {
   const lines = source.replace(/\r\n?/g, "\n").split("\n");
@@ -57,7 +63,7 @@ export function parseBlocks(source: string): Block[] {
         else break;
         i++;
       }
-      blocks.push({ kind: "list", ordered, items });
+      blocks.push({ kind: "list", ordered, ...(ordered ? { start: Number.parseInt(line, 10) } : {}), items });
       continue;
     }
     if (QUOTE.test(line)) {
@@ -66,10 +72,17 @@ export function parseBlocks(source: string): Block[] {
       blocks.push({ kind: "quote", text: body.join("\n") });
       continue;
     }
+    if (isTable(line, lines[i + 1] ?? "")) {
+      const head = cells(line);
+      const rows: string[][] = [];
+      for (i += 2; i < lines.length && (lines[i] ?? "").includes("|"); i++) rows.push(cells(lines[i] ?? ""));
+      blocks.push({ kind: "table", head, rows });
+      continue;
+    }
     const para: string[] = [];
     while (i < lines.length) {
       const l = lines[i] ?? "";
-      if (l.trim() === "" || FENCE.test(l) || HEADING.test(l) || BULLET.test(l) || ORDERED.test(l) || QUOTE.test(l)) break;
+      if (l.trim() === "" || FENCE.test(l) || HEADING.test(l) || BULLET.test(l) || ORDERED.test(l) || QUOTE.test(l) || isTable(l, lines[i + 1] ?? "")) break;
       para.push(l);
       i++;
     }
@@ -156,13 +169,36 @@ export const Markdown = memo(function Markdown({ source }: { source: string }) {
           case "list": {
             const Tag = b.ordered ? "ol" : "ul";
             return (
-              <Tag key={key}>
+              <Tag key={key} {...(b.start !== undefined ? { start: b.start } : {})}>
                 {b.items.map((item, j) => (
                   <li key={`${key}-${j}`}>{renderInline(item, `${key}-${j}`)}</li>
                 ))}
               </Tag>
             );
           }
+          case "table":
+            return (
+              <div key={key} className="table-wrap" role="region" aria-label="Table" tabIndex={0}>
+                <table>
+                  <thead>
+                    <tr>
+                      {b.head.map((c, j) => (
+                        <th key={j}>{renderInline(c, `${key}-h${j}`)}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {b.rows.map((r, k) => (
+                      <tr key={k}>
+                        {b.head.map((_, j) => (
+                          <td key={j}>{renderInline(r[j] ?? "", `${key}-${k}-${j}`)}</td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            );
           case "quote":
             return <blockquote key={key}>{withLineBreaks(b.text, key)}</blockquote>;
           case "para":

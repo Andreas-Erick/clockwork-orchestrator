@@ -77,6 +77,9 @@
 .prose li + li { margin-block-start: var(--s-1); }
 .prose blockquote { border-inline-start: 3px solid var(--hairline-strong); padding-inline-start: var(--s-3); color: var(--ink-2); }
 .prose a { color: var(--accent); }
+.prose .table-wrap { margin-block: 0 var(--s-3); }
+.prose table { border-collapse: collapse; font-size: var(--fs-small); }
+.prose th, .prose td { text-align: start; vertical-align: top; padding: var(--s-1) var(--s-3); border: 1px solid var(--hairline); min-inline-size: 8ch; max-inline-size: 40ch; overflow-wrap: break-word; }
 .prose :not(pre) > code { font: 0.92em var(--font-mono); background: var(--bg-surface); border: 1px solid var(--hairline); padding: 1px 5px; border-radius: 4px; }
 .codeblock { position: relative; background: var(--bg-well); border: 1px solid var(--hairline); border-radius: var(--r-md); }
 .codeblock__bar { display: flex; justify-content: space-between; align-items: center; padding: var(--s-1) var(--s-1) var(--s-1) var(--s-3); font-size: var(--fs-meta); color: var(--ink-2); border-block-end: 1px solid var(--hairline); }
@@ -154,6 +157,8 @@ dialog.sheet {
   max-block-size: min(80dvh, 720px);
   inline-size: min(640px, calc(100vw - var(--s-8)));
 }
+/* The model menu scrolls inside itself; without this the sheet shows a second scrollbar beside its own. */
+dialog.sheet:has(> .deck) { overflow: hidden; }
 dialog.sheet::backdrop { background: var(--scrim); }
 /* Wide sheet (AI Radar): fixed header with close, scrolling body, so Close never scrolls away. */
 dialog.sheet--wide { inline-size: min(1040px, calc(100vw - var(--s-8))); max-block-size: min(88dvh, 900px); }
@@ -295,7 +300,7 @@ dialog.drawer[open] { animation: slide-in var(--t-space) var(--ease-out); }
 .gate__title { margin: 0; font-size: var(--fs-small); color: var(--warn); overflow-wrap: anywhere; }
 .gate__path { margin: 0; font-size: var(--fs-meta); color: var(--ink-2); overflow-wrap: anywhere; }
 .gate__path code { font: 12px var(--font-mono); color: var(--ink-1); }
-.gate__diff { margin: 0; background: var(--bg-well); border-radius: calc(var(--r-lg) - var(--s-2)); font: 12px / 1.5 var(--font-mono); overflow: auto; max-block-size: 320px; padding: var(--s-3); }
+.gate__diff { margin: 0; background: var(--bg-well); border-radius: calc(var(--r-lg) - var(--s-2)); font: 12px / 1.5 var(--font-mono); overflow: auto; max-block-size: 320px; padding: var(--s-3); white-space: pre-wrap; overflow-wrap: anywhere; }
 .diff-add { color: var(--ok); }
 .diff-del { color: var(--danger); }
 .review { display: grid; gap: var(--s-4); padding-block-start: var(--s-4); border-block-start: 1px solid var(--hairline); min-inline-size: 0; }
@@ -366,7 +371,7 @@ dialog.drawer[open] { animation: slide-in var(--t-space) var(--ease-out); }
 .starter__mode { font: 700 10.5px / 1 var(--font-mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--accent); }
 .starter__text { font-size: var(--fs-small); line-height: 1.45; }
 .home__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: var(--s-4); align-items: start; }
-.panel-card { background: var(--bg-surface); border: 1px solid var(--hairline); border-radius: var(--r-lg); box-shadow: var(--rim); padding: var(--s-5); display: grid; gap: var(--s-3); min-inline-size: 0; }
+.panel-card { background: var(--bg-surface); border: 1px solid var(--hairline); border-radius: var(--r-lg); box-shadow: var(--rim); padding: var(--s-5); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-3); min-inline-size: 0; }
 .panel-card__title { margin: 0; font: 700 11px / 1 var(--font-ui); letter-spacing: 0.07em; text-transform: uppercase; color: var(--ink-2); }
 .panel-card__big { font: 600 18px / var(--lh-tight) var(--font-display); letter-spacing: -0.015em; overflow-wrap: anywhere; }
 .panel-card__meta { margin: 0; font-size: var(--fs-small); color: var(--ink-2); }
@@ -418,7 +423,7 @@ dialog.drawer[open] { animation: slide-in var(--t-space) var(--ease-out); }
   font-weight: 600; color: var(--ink-2);
 }
 .receipt__body {
-  display: grid; gap: var(--s-2);
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-2);
   margin-block-start: var(--s-2); padding-block-start: var(--s-2);
   border-block-start: 1px solid var(--hairline);
   line-height: 1.5;
@@ -1083,7 +1088,7 @@ dialog.drawer[open] { animation: slide-in var(--t-space) var(--ease-out); }
 .downloads__advanced[open] > summary { margin-block-end: var(--s-2); }
 
 /* ---------- Regulator Bench & Pin as test case ---------- */
-.bench { display: grid; gap: var(--s-6); }
+.bench { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-6); }
 .bench h3 { margin: 0; font: 600 16px / var(--lh-tight) var(--font-display); letter-spacing: -0.015em; }
 .bench h4 { margin: 0; font-size: var(--fs-small); font-weight: 600; }
 .bench-section__head { display: grid; gap: var(--s-1); }
@@ -1115,7 +1120,7 @@ dialog.drawer[open] { animation: slide-in var(--t-space) var(--ease-out); }
   padding: var(--s-1) var(--s-2); min-block-size: 32px; font-size: var(--fs-small); min-inline-size: 0;
 }
 .bench-controls select { max-inline-size: 100%; }
-.bench-form { display: grid; gap: var(--s-3); }
+.bench-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-3); }
 .bench-form textarea { resize: vertical; font: inherit; font-size: var(--fs-small); }
 .bench-form__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: var(--s-2); }
 .bench-num { display: inline-flex; align-items: center; gap: var(--s-2); font-size: var(--fs-meta); color: var(--ink-2); }

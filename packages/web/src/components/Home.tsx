@@ -194,7 +194,7 @@ export function Home(p: Props) {
             <ul className="panel-card__list">
               {p.conversations.slice(0, 5).map((c) => (
                 <li key={c.id}>
-                  <button type="button" className="panel-card__row" onClick={() => p.onOpenConversation(c.id)}>
+                  <button type="button" className="panel-card__row" title={c.title} onClick={() => p.onOpenConversation(c.id)}>
                     <span className="panel-card__row-title">{c.title}</span>
                     <time className="panel-card__row-meta" dateTime={c.updatedAt}>
                       {formatRelative(c.updatedAt)}
@@ -226,7 +226,7 @@ export function Home(p: Props) {
             <ul className="panel-card__list">
               {sortTasks(p.runs).slice(0, 5).map((r) => (
                 <li key={r.id}>
-                  <button type="button" className="panel-card__row" onClick={() => p.onOpenRun(r.id)}>
+                  <button type="button" className="panel-card__row" title={r.goal} onClick={() => p.onOpenRun(r.id)}>
                     <span className="panel-card__row-icon" data-state={r.state} aria-hidden="true">
                       {TASK_ICON[r.state]}
                     </span>

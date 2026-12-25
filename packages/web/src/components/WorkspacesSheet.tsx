@@ -159,7 +159,7 @@ export function WorkspacesSheet({ open, workspaces, preparingId, onUseNotesFolde
           ? ` ${res.scannedPagesUnread} scanned PDF page${res.scannedPagesUnread === 1 ? " is" : "s are"} still unread: choose Update search again to continue reading them (a vision model, such as Qwen 3 VL 8B, is needed).`
           : "";
       setIndexNotice(
-        `Ready to search: ${res.chunksIndexed} passages from ${res.filesIndexed} files${res.embedded ? " (word and meaning search)" : " (word search)"}.${scans}`,
+        `Ready to search: ${res.chunksIndexed} passages from ${res.filesIndexed} files${res.embedded ? " (word and meaning search)" : " (word search)"}.${res.moreFiles ? " The folder has more files than can be read. To search the rest, add a subfolder on its own." : ""}${scans}`,
       );
       onChanged();
     } catch (err) {

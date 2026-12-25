@@ -801,6 +801,13 @@ export function RunLedger({
   shownTask.current = taskId;
   const now = useNow(active);
 
+  // The card comes after the steps, whose reports can fill several screens: bring it into view, without taking the focus.
+  const paneRef = useRef<HTMLElement>(null);
+  const waitingId = view?.toolCalls.find((c) => c.status === "pending_approval")?.id ?? null;
+  useEffect(() => {
+    if (waitingId) paneRef.current?.querySelector(".gate")?.scrollIntoView({ block: "start" });
+  }, [waitingId]);
+
   useEffect(() => {
     if (!cancelArmed) return;
     const t = window.setTimeout(() => setCancelArmed(false), 4_000);
@@ -874,7 +881,7 @@ export function RunLedger({
   };
 
   return (
-    <aside className="ledger" aria-label="Task">
+    <aside ref={paneRef} className="ledger" aria-label="Task">
       <header className="ledger__head">
         <div style={{ minInlineSize: 0 }}>
           <div className="ledger__eyebrow">TASK · {taskLabel(task.state).toUpperCase()}</div>

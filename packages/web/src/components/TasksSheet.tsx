@@ -1,7 +1,10 @@
 import type { TaskSummary } from "@co/core";
+import { TASKS_PAGE, api } from "../api/client.ts";
 import { formatRelative } from "../lib/format.ts";
-import { useModalDialog } from "../lib/hooks.ts";
+import { useModalDialog, useOlderPages } from "../lib/hooks.ts";
+import { firstCursor, withoutShown } from "../lib/older-pages.ts";
 import { TASK_ICON, sortTasks, taskLine } from "../lib/task-list.ts";
+import { OlderButton } from "./OlderButton.tsx";
 
 interface Props {
   readonly open: boolean;
@@ -16,6 +19,8 @@ interface Props {
 /** Every task handed to the AI, the ones waiting for the user first. */
 export function TasksSheet({ open, runs, onOpenRun, onNewTask, onOpenSchedules, onOpenOutcomes, onClose }: Props) {
   const ref = useModalDialog(open, onClose);
+  const { older, hasOlder, state, showOlder } = useOlderPages(open, firstCursor(runs, TASKS_PAGE), (before) => api.tasks(before).then((r) => ({ items: r.tasks, nextBefore: r.nextBefore })));
+  const listed = [...sortTasks(runs), ...withoutShown(older, runs)];
   return (
     <dialog ref={ref} className="sheet" aria-labelledby="tasks-title" style={{ inlineSize: "min(680px, calc(100vw - 32px))" }}>
       {open ? (
@@ -46,9 +51,9 @@ export function TasksSheet({ open, runs, onOpenRun, onNewTask, onOpenSchedules, 
             <p className="panel-card__meta">No tasks yet. For example: “Read the notes in my folder and list what is still open.”</p>
           ) : (
             <ul className="panel-card__list">
-              {sortTasks(runs).map((r) => (
+              {listed.map((r) => (
                 <li key={r.id}>
-                  <button type="button" className="panel-card__row" onClick={() => onOpenRun(r.id)}>
+                  <button type="button" className="panel-card__row" title={r.goal} onClick={() => onOpenRun(r.id)}>
                     <span className="panel-card__row-icon" data-state={r.state} aria-hidden="true">
                       {TASK_ICON[r.state]}
                     </span>
@@ -59,6 +64,7 @@ export function TasksSheet({ open, runs, onOpenRun, onNewTask, onOpenSchedules, 
                   </button>
                 </li>
               ))}
+              {hasOlder ? <OlderButton what="tasks" state={state} onClick={() => void showOlder()} /> : null}
             </ul>
           )}
         </div>

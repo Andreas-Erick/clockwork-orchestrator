@@ -90,8 +90,12 @@ import {
 } from "@co/core";
 
 import { drainSseFrames, parseJsonFrames } from "../lib/sse.ts";
+import { whileVisible } from "../lib/while-visible.ts";
 
 const DEFAULT_TIMEOUT_MS = 15_000;
+/** Chats and tasks read at a time. */
+export const CHATS_PAGE = 100;
+export const TASKS_PAGE = 50;
 
 export class ApiError extends Error {
   override readonly name = "ApiError";
@@ -167,8 +171,8 @@ export const api = {
     request("/api/engines/co-tenancy", z.object({ adjustedProcesses: z.number(), affinityMaskHex: z.string(), message: z.string() }), {
       method: "POST",
     }),
-  conversations: (limit = 100) =>
-    request(`/api/conversations?limit=${limit}`, z.object({ conversations: z.array(Conversation), nextBefore: z.string().nullable() })),
+  conversations: (before?: string) =>
+    request(`/api/conversations?limit=${CHATS_PAGE}${before ? `&before=${encodeURIComponent(before)}` : ""}`, z.object({ conversations: z.array(Conversation), nextBefore: z.string().nullable() })),
   createConversation: () => request("/api/conversations", z.object({ conversation: Conversation }), { method: "POST", body: {} }),
   deleteConversation: (id: ConversationId) => request(`/api/conversations/${id}`, Empty, { method: "DELETE" }),
   workspaces: () => request("/api/workspaces", z.object({ workspaces: z.array(Workspace) })),
@@ -182,7 +186,7 @@ export const api = {
   indexWorkspace: (id: string) =>
     request(
       `/api/workspaces/${id}/index`,
-      z.object({ workspace: Workspace, filesIndexed: z.number(), chunksIndexed: z.number(), embedded: z.boolean(), scannedPagesUnread: z.number() }),
+      z.object({ workspace: Workspace, filesIndexed: z.number(), chunksIndexed: z.number(), embedded: z.boolean(), scannedPagesUnread: z.number(), moreFiles: z.boolean() }),
       // Large workspaces with embeddings can take minutes while the GPU is shared; cancelling keeps the old index.
       { method: "POST", timeoutMs: 600_000 },
     ),
@@ -224,7 +228,8 @@ export const api = {
   /** Stops waiting for a browser sign-in; connected accounts stay. */
   cancelGmailSignIn: () => request("/api/gmail/sign-in", Empty, { method: "DELETE" }),
   removeGmailAccount: (email: string) => request(`/api/gmail/accounts/${encodeURIComponent(email)}`, Empty, { method: "DELETE" }),
-  tasks: () => request("/api/tasks?limit=50", z.object({ tasks: z.array(TaskSummary) })),
+  tasks: (before?: string) =>
+    request(`/api/tasks?limit=${TASKS_PAGE}${before ? `&before=${encodeURIComponent(before)}` : ""}`, z.object({ tasks: z.array(TaskSummary), nextBefore: z.string().nullable() })),
   /** What scheduled runs set aside for the user (ADR-0030). */
   review: () => request("/api/review", ReviewReply),
   markTaskOpened: (id: string) => request(`/api/tasks/${id}/opened`, Empty, { method: "POST" }),
@@ -521,18 +526,20 @@ export function subscribeEngineStatus(onStatus: (status: EngineStatus) => void, 
 
 /** Live view of one run. EventSource reconnects by itself. */
 export function subscribeTask(id: string, onView: (view: TaskView) => void, onConnection: (connected: boolean) => void): () => void {
-  const source = new EventSource(`/api/tasks/${id}/stream`, { withCredentials: true });
-  source.onopen = () => onConnection(true);
-  source.onerror = () => onConnection(false);
-  source.onmessage = (e: MessageEvent<string>) => {
-    try {
-      const parsed = TaskView.safeParse(JSON.parse(e.data));
-      if (parsed.success) onView(parsed.data);
-    } catch {
-      // ignore a malformed frame
-    }
-  };
-  return () => source.close();
+  return whileVisible(() => {
+    const source = new EventSource(`/api/tasks/${id}/stream`, { withCredentials: true });
+    source.onopen = () => onConnection(true);
+    source.onerror = () => onConnection(false);
+    source.onmessage = (e: MessageEvent<string>) => {
+      try {
+        const parsed = TaskView.safeParse(JSON.parse(e.data));
+        if (parsed.success) onView(parsed.data);
+      } catch {
+        // ignore a malformed frame
+      }
+    };
+    return () => source.close();
+  });
 }
 
 /** Live list of model downloads (newest first). */

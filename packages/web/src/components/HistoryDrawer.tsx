@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
-import type { ChatHit, Conversation, ConversationId, MessageId } from "@co/core";
-import { api } from "../api/client.ts";
+import { SEARCH_CHATS, type ChatHit, type Conversation, type ConversationId, type MessageId } from "@co/core";
+import { CHATS_PAGE, api } from "../api/client.ts";
 import { formatRelative, modKey } from "../lib/format.ts";
 import { matchesQuery } from "../lib/history-search.ts";
-import { useModalDialog } from "../lib/hooks.ts";
+import { useModalDialog, useOlderPages } from "../lib/hooks.ts";
+import { firstCursor, withoutShown } from "../lib/older-pages.ts";
+import { OlderButton } from "./OlderButton.tsx";
 
 interface Props {
   readonly open: boolean;
@@ -48,10 +50,14 @@ export function HistoryDrawer({ open, conversations, loadError, currentId, hidde
       stop.abort();
     };
   }, [open, asked]);
+  const { older, hasOlder, state, showOlder } = useOlderPages(open, firstCursor(conversations ?? [], CHATS_PAGE, hiddenIds.size), (before) =>
+    api.conversations(before).then((r) => ({ items: r.conversations, nextBefore: r.nextBefore })),
+  );
+  const listed = conversations && [...conversations, ...withoutShown(older, conversations).filter((c) => !hiddenIds.has(c.id))];
   const searched = found !== null && found.query === asked;
   // Titles match at once; what was said in the chats follows when the server has looked.
   const rows: readonly ChatHit[] | null = !asked
-    ? (conversations?.map(titleOnly) ?? null)
+    ? (listed?.map(titleOnly) ?? null)
     : searched
       ? found.hits.filter((h) => !hiddenIds.has(h.conversation.id))
       : (conversations?.filter((c) => matchesQuery(c.title, asked)).map(titleOnly) ?? null);
@@ -122,6 +128,8 @@ export function HistoryDrawer({ open, conversations, loadError, currentId, hidde
                   </button>
                 </li>
               ))}
+              {!asked && hasOlder ? <OlderButton what="chats" state={state} onClick={() => void showOlder()} /> : null}
+              {searched && found.hits.length >= SEARCH_CHATS ? <li className="history__snippet">These are the best {SEARCH_CHATS} matches. Add a word to narrow them down.</li> : null}
             </ul>
           )}
         </div>

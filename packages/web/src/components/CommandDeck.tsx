@@ -150,7 +150,7 @@ export function CommandDeck({ open, initialQuery, scope, commands, onClose }: Pr
                   onPointerMove={() => setActive(i)}
                   onClick={() => choose(cmd)}
                 >
-                  <span className="deck__item-title">{cmd.title}</span>
+                  <span className="deck__item-title" title={cmd.title}>{cmd.title}</span>
                   {cmd.badge ? (
                     <span className={`pill deck__badge deck__badge--${cmd.badge.tone}`} title={cmd.badge.title}>
                       {cmd.badge.label}

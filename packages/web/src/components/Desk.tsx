@@ -20,6 +20,7 @@ import { estimateLoadMs, gmailConnected as anyMailboxConnected, isChatModel, isT
 import { ApiError, api, subscribeDownloads, subscribeEngineStatus } from "../api/client.ts";
 import { desktop } from "../desktop-bridge.ts";
 import { formatBytes, formatSeconds, modKey } from "../lib/format.ts";
+import { whileVisible } from "../lib/while-visible.ts";
 import { buildTaskRoles } from "../lib/gear-train.ts";
 import { pullTarget, quickStartModel, recommendModel, setupStage, stoppedDownload, type CatalogRec } from "../lib/onboarding.ts";
 import { folderSearch } from "../lib/readiness.ts";
@@ -212,7 +213,7 @@ export function Desk() {
     void loadRuns();
     void loadCertificates();
     void loadSkills();
-    const stopDownloads = subscribeDownloads((list) => {
+    const subscribe = () => subscribeDownloads((list) => {
       setDownloads(list);
       for (const d of list) {
         if (d.status === "done" && !finishedDownloads.current.has(d.id)) {
@@ -224,6 +225,8 @@ export function Desk() {
         }
       }
     });
+    // The desktop app reports a finished download while its window is hidden; a hidden browser tab can't, and gives the connection back.
+    const stopDownloads = desktop ? subscribe() : whileVisible(subscribe);
     // Each status tick spawns nvidia-smi on the server (every 2 s). Unsubscribe while the window is hidden or
     // minimized; with no listeners the server stops polling. Re-showing resubscribes, and the server sends a fresh status.
     let stopStatus: (() => void) | null = null;
@@ -613,7 +616,7 @@ export function Desk() {
         await loadWorkspaces();
         setToast({
           id: Date.now(),
-          message: res.chunksIndexed > 0 ? `Ready: answers can now use ${res.filesIndexed} file${res.filesIndexed === 1 ? "" : "s"} from this folder.` : "No readable text was found in this folder.",
+          message: res.chunksIndexed > 0 ? `Ready: answers can now use ${res.filesIndexed} file${res.filesIndexed === 1 ? "" : "s"} from this folder.${res.moreFiles ? " It has more files than can be read; add a subfolder on its own to search the rest." : ""}` : "No readable text was found in this folder.",
         });
       } catch (err) {
         setToast({ id: Date.now(), message: err instanceof ApiError ? err.message : "Couldn't prepare this folder for search." });

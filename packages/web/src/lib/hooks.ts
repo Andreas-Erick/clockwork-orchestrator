@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { Dated } from "./older-pages.ts";
 import { canConfirm } from "./two-step.ts";
 
 /**
@@ -52,6 +53,29 @@ export function useDelayedFlag(flag: boolean, delayMs = 150): boolean {
     return () => window.clearTimeout(id);
   }, [flag, delayMs]);
   return shown;
+}
+
+/** Older items of a list, read a page at a time while its dialog is open. `first` is where the page after the newest starts. */
+export function useOlderPages<T extends Dated>(open: boolean, first: string | null, load: (before: string) => Promise<{ readonly items: readonly T[]; readonly nextBefore: string | null }>) {
+  const [pages, setPages] = useState<{ readonly items: readonly T[]; readonly next: string | null } | null>(null);
+  const [state, setState] = useState<"idle" | "loading" | "failed">("idle");
+  const opening = useRef(0);
+  useEffect(() => {
+    opening.current++;
+    setPages(null);
+    setState("idle");
+  }, [open]);
+  const next = pages ? pages.next : first;
+  const showOlder = async () => {
+    if (!next || state === "loading") return;
+    const asked = opening.current;
+    setState("loading");
+    const page = await load(next).catch(() => null);
+    if (asked !== opening.current) return; // closed meanwhile
+    if (page) setPages((cur) => ({ items: [...(cur?.items ?? []), ...page.items], next: page.nextBefore }));
+    setState(page ? "idle" : "failed");
+  };
+  return { older: pages?.items ?? [], hasOlder: next !== null, state, showOlder } as const;
 }
 
 /** Opens/closes a native <dialog> as a modal; the browser handles focus trapping, Escape and focus restore. */
