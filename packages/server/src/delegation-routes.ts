@@ -215,7 +215,10 @@ export function buildDelegationRoutes(deps: {
       pattern: /^\/api\/tasks$/,
       handler: async ({ res, url }) => {
         const q = parseOrThrow(ListQuery, Object.fromEntries(url.searchParams));
-        sendJson(res, 200, { tasks: tasks.listTasks(q.limit) });
+        const page = tasks.listTasks(q.limit, q.before);
+        const shown = new Set(page.map((t) => t.id));
+        const open = q.before === undefined ? tasks.listOpenTasks().filter((t) => !shown.has(t.id)) : [];
+        sendJson(res, 200, { tasks: [...page, ...open], nextBefore: page.length === q.limit ? page.at(-1)!.updatedAt : null });
       },
     },
     {

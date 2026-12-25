@@ -506,6 +506,9 @@ export const ListQuery = z.strictObject({
   before: z.string().optional(),
 });
 
+/** A chat search answers with at most this many chats, the best first. */
+export const SEARCH_CHATS = 40;
+
 /** A chat found by its title, its document's name or what was said in it. */
 export const ChatHit = z.strictObject({
   conversation: Conversation,

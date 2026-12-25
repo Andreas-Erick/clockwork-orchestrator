@@ -11,6 +11,7 @@ import {
   ConversationLedger,
   IntelligenceReceipt,
   MessageId,
+  SEARCH_CHATS,
   StoredMessage,
   UsageStats,
   type MessageStatus,
@@ -538,6 +539,17 @@ export const MIGRATIONS: readonly { version: number; sql: string }[] = [
     version: 24,
     sql: "ALTER TABLE workspaces ADD COLUMN container TEXT CHECK (container IN ('node', 'python'));",
   },
+  {
+    // Counted every two seconds, on start and per step: without these, years of use mean reading whole tables.
+    // The last line clears passages of folders removed before removal did that itself.
+    version: 25,
+    sql: `
+      CREATE INDEX tool_calls_status ON tool_calls(status, name, decided_at);
+      CREATE INDEX messages_streaming ON messages(status) WHERE status = 'streaming';
+      CREATE INDEX task_snapshots_subtask ON task_snapshots(subtask_id);
+      DELETE FROM rag_chunks_fts WHERE workspace_id NOT IN (SELECT id FROM workspaces);
+    `,
+  },
 ];
 
 export interface MessagePatch {
@@ -558,6 +570,7 @@ export interface Store {
   renameConversation(id: ConversationId, title: string): Conversation | undefined;
   updateConversationLedger(id: ConversationId, ledger: ConversationLedger | null): Conversation | undefined;
   deleteConversation(id: ConversationId): boolean;
+  hasMessages(conversationId: ConversationId): boolean;
   listMessages(conversationId: ConversationId): StoredMessage[];
   insertMessage(input: {
     conversationId: ConversationId;
@@ -581,8 +594,7 @@ export interface Store {
   close(): void;
 }
 
-/** Chats returned by a search, and messages looked at to find them. */
-const SEARCH_CHATS = 40;
+/** Messages looked at to find the chats a search returns. */
 const SEARCH_MESSAGES = 400;
 /** Marks around the found words in a snippet; control characters don't occur in chat text. */
 const HIT_START = "\u0002";
@@ -664,6 +676,9 @@ function rowToConversation(row: Record<string, unknown>): Conversation {
   });
 }
 
+/** From this many messages on, deleting a chat rewrites the search index instead of wiping word by word. */
+const LONG_CHAT = 500;
+
 export function openStore(file: string, now: () => Date = () => new Date()): Store {
   if (file !== ":memory:") mkdirSync(path.dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
@@ -696,7 +711,7 @@ export function openStore(file: string, now: () => Date = () => new Date()): Sto
     listConvBefore: db.prepare("SELECT * FROM conversations WHERE updated_at < ? ORDER BY updated_at DESC, id DESC LIMIT ?"),
     searchMsg: db.prepare(
       `SELECT m.conversation_id, m.id, m.role, m.created_at, snippet(messages_fts, 0, '${HIT_START}', '${HIT_END}', '…', 18) AS snippet
-       FROM messages_fts JOIN messages m ON m.rowid = messages_fts.rowid WHERE messages_fts MATCH ? ORDER BY bm25(messages_fts) LIMIT ${SEARCH_MESSAGES}`,
+       FROM messages_fts JOIN messages m ON m.rowid = messages_fts.rowid WHERE messages_fts MATCH ? ORDER BY rank LIMIT ${SEARCH_MESSAGES}`,
     ),
     allTitles: db.prepare("SELECT c.id, c.title, d.name AS document FROM conversations c LEFT JOIN conversation_documents d ON d.conversation_id = c.id ORDER BY c.updated_at DESC"),
     getConv: db.prepare("SELECT * FROM conversations WHERE id = ?"),
@@ -704,6 +719,8 @@ export function openStore(file: string, now: () => Date = () => new Date()): Sto
     ledgerConv: db.prepare("UPDATE conversations SET ledger_json = ?, updated_at = ? WHERE id = ?"),
     touchConv: db.prepare("UPDATE conversations SET updated_at = ? WHERE id = ?"),
     deleteConv: db.prepare("DELETE FROM conversations WHERE id = ?"),
+    hasMsg: db.prepare("SELECT 1 FROM messages WHERE conversation_id = ? LIMIT 1"),
+    countMsg: db.prepare("SELECT COUNT(*) AS n FROM messages WHERE conversation_id = ?"),
     listMsg: db.prepare("SELECT * FROM messages WHERE conversation_id = ? ORDER BY seq ASC"),
     nextSeq: db.prepare("SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM messages WHERE conversation_id = ?"),
     insertMsg: db.prepare(
@@ -780,8 +797,18 @@ export function openStore(file: string, now: () => Date = () => new Date()): Sto
       return row ? rowToConversation(row as Record<string, unknown>) : undefined;
     },
     deleteConversation(id) {
-      return Number(stmt.deleteConv.run(id).changes) > 0;
+      const remove = () => Number(stmt.deleteConv.run(id).changes) > 0;
+      if ((stmt.countMsg.get(id) as { n: number }).n < LONG_CHAT) return remove();
+      // Wiping thousands of messages from the index one by one takes seconds; rewriting it once leaves nothing behind either.
+      return transaction(() => {
+        db.exec("INSERT INTO messages_fts(messages_fts, rank) VALUES ('secure-delete', 0)");
+        const removed = remove();
+        db.exec("INSERT INTO messages_fts(messages_fts) VALUES ('optimize')");
+        db.exec("INSERT INTO messages_fts(messages_fts, rank) VALUES ('secure-delete', 1)");
+        return removed;
+      });
     },
+    hasMessages: (conversationId) => stmt.hasMsg.get(conversationId) !== undefined,
     listMessages(conversationId) {
       return stmt.listMsg.all(conversationId).map((r) => rowToMessage(r));
     },

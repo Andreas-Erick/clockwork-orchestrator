@@ -49,6 +49,8 @@ const RERANK_AMBIGUOUS = 0.1;
 /** Keeps query + document inside the Reranker preset's 2048-token ubatch (bidirectional rerankers truncate past it). */
 const RERANK_DOC_CHARS = 4_000;
 const MAX_INDEXED_FILES = 400;
+/** Folders whose vectors stay in memory: about 140 MB each when full. */
+const MAX_CACHED_FOLDERS = 2;
 const MAX_FILE_BYTES = 256 * 1024;
 /** Scanned PDF pages OCR'd per indexing run (about 10 s each on a local VL model); the rest continue next run. */
 const INDEX_OCR_PAGES_PER_RUN = 40;
@@ -136,7 +138,7 @@ export interface RetrieveOptions {
 
 export interface RagService {
   /** `scannedPagesUnread`: scanned PDF pages still without OCR (no vision model, or over this run's OCR budget). */
-  indexWorkspace(ws: Workspace, signal: AbortSignal): Promise<{ filesIndexed: number; chunksIndexed: number; embedded: boolean; scannedPagesUnread: number }>;
+  indexWorkspace(ws: Workspace, signal: AbortSignal): Promise<{ filesIndexed: number; chunksIndexed: number; embedded: boolean; scannedPagesUnread: number; /** The folder has more readable files than were read. */ moreFiles: boolean }>;
   retrieve(workspaceId: string, query: string, signal: AbortSignal, options?: RetrieveOptions): Promise<RagQueryResult | null>;
   /** Ranks loose texts (the parts of a web page) against a question, best first, with the same models as folder search. */
   rankTexts(query: string, texts: readonly string[], signal: AbortSignal): Promise<number[]>;
@@ -320,13 +322,14 @@ export function inDocumentOrder<T extends { readonly citation: RagCitation }>(pa
   });
 }
 
-async function walkWorkspaceFiles(rootReal: string, signal: AbortSignal): Promise<string[]> {
+async function walkWorkspaceFiles(rootReal: string, signal: AbortSignal): Promise<{ files: string[]; more: boolean }> {
   const files: string[] = [];
+  let more = false;
   async function visit(dir: string): Promise<void> {
-    if (signal.aborted || files.length >= MAX_INDEXED_FILES) return;
+    if (signal.aborted || more) return;
     const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
     for (const entry of entries) {
-      if (files.length >= MAX_INDEXED_FILES) break;
+      if (more) break;
       if (entry.isSymbolicLink()) continue;
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
@@ -335,12 +338,15 @@ async function walkWorkspaceFiles(rootReal: string, signal: AbortSignal): Promis
         const ext = path.extname(entry.name).toLowerCase();
         if (!INDEXABLE_EXTENSIONS.has(ext) || isSecretFile(path.relative(rootReal, full))) continue;
         const info = await stat(full).catch(() => null);
-        if (info && info.size > 0 && info.size <= (isPdfPath(full) ? MAX_PDF_BYTES : MAX_FILE_BYTES)) files.push(full);
+        if (info && info.size > 0 && info.size <= (isPdfPath(full) ? MAX_PDF_BYTES : MAX_FILE_BYTES)) {
+          if (files.length < MAX_INDEXED_FILES) files.push(full);
+          else more = true;
+        }
       }
     }
   }
   await visit(rootReal);
-  return files;
+  return { files, more };
 }
 
 export function createRagService(deps: {
@@ -417,19 +423,24 @@ export function createRagService(deps: {
     const ws = db.prepare("SELECT indexed_at FROM workspaces WHERE id = ?").get(workspaceId) as { indexed_at: string | null } | undefined;
     const stamp = `${ws?.indexed_at ?? ""}#${chunkCount}`;
     const hit = vectorCache.get(workspaceId);
-    if (hit?.stamp === stamp) return hit.rows;
+    vectorCache.delete(workspaceId); // set again below, so the folder used longest ago comes first
+    if (hit?.stamp === stamp) {
+      vectorCache.set(workspaceId, hit);
+      return hit.rows;
+    }
     const rows: { id: string; vec: Float32Array }[] = [];
     for (const r of db.prepare("SELECT id, embedding FROM rag_chunks WHERE workspace_id = ? AND embedding IS NOT NULL").iterate(workspaceId) as Iterable<{ id: string; embedding: Uint8Array }>) {
       // Copied into its own buffer: a Float32Array needs a 4-byte aligned start, which SQLite's blob doesn't promise.
       rows.push({ id: r.id, vec: new Float32Array(Uint8Array.from(r.embedding).buffer) });
     }
     vectorCache.set(workspaceId, { stamp, rows });
+    for (const id of vectorCache.keys()) if (vectorCache.size > MAX_CACHED_FOLDERS) vectorCache.delete(id);
     return rows;
   }
 
   return {
     async indexWorkspace(ws, signal) {
-      const files = await walkWorkspaceFiles(ws.path, signal);
+      const { files, more } = await walkWorkspaceFiles(ws.path, signal);
       const allChunks: IndexedChunk[] = [];
       let scannedPagesUnread = 0;
       let ocrBudget = INDEX_OCR_PAGES_PER_RUN;
@@ -508,7 +519,7 @@ export function createRagService(deps: {
       }
       vectorCache.delete(ws.id);
 
-      return { filesIndexed: files.length, chunksIndexed: allChunks.length, embedded: embeddings.size > 0, scannedPagesUnread };
+      return { filesIndexed: files.length, chunksIndexed: allChunks.length, embedded: embeddings.size > 0, scannedPagesUnread, moreFiles: more };
     },
 
     async rankTexts(query, texts, signal) {
@@ -543,8 +554,8 @@ export function createRagService(deps: {
           const rows = db
             .prepare(
               `SELECT chunk_id FROM rag_chunks_fts
-               WHERE workspace_id = ? AND rag_chunks_fts MATCH ?
-               ORDER BY bm25(rag_chunks_fts, 0.0, 0.0, 2.0, 1.0)
+               WHERE workspace_id = ? AND rag_chunks_fts MATCH ? AND rank MATCH 'bm25(0.0, 0.0, 2.0, 1.0)'
+               ORDER BY rank
                LIMIT 24`,
             )
             .all(workspaceId, matchExpr) as { chunk_id: string }[];

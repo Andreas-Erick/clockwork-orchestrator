@@ -249,7 +249,10 @@ export interface TaskStore extends McpMarkRecorder {
   acceptMcpMark(serverId: string, reviewed: { launchHash: string; toolsHash: string | null }): McpServerConfig | "stale" | undefined;
   createTask(input: { goal: string; workspaceId: WorkspaceId; provider: Task["provider"]; model: string; roles?: ModelRoles | undefined; webResearch?: boolean; reviewLater?: boolean }): Task;
   getTask(id: TaskId): Task | undefined;
-  listTasks(limit: number): TaskSummary[];
+  /** The newest tasks, or the newest ones changed before a time. */
+  listTasks(limit: number, before?: string): TaskSummary[];
+  /** Every task that isn't over, however old: a plan can wait for its answer for weeks. */
+  listOpenTasks(): TaskSummary[];
   /** Whether a plan for this folder waits for the user's approval. */
   hasWaitingPlan(id: WorkspaceId): boolean;
   updateTask(id: TaskId, patch: TaskPatch): Task;
@@ -286,6 +289,15 @@ const REVIEWABLE = [...REVIEW_LATER_TOOLS].map((n) => `'${n}'`).join(", ");
  */
 const IN_REVIEW = `(status = 'set_aside' OR (status = 'running' AND decided_at IS NULL AND name IN (${REVIEWABLE})))`;
 
+const SUMMARIES = "SELECT id, goal, state, updated_at, (SELECT COUNT(*) FROM tool_calls c WHERE c.task_id = tasks.id AND c.status = 'set_aside') AS to_review FROM tasks";
+const rowToSummary = (r: Row): TaskSummary => ({
+  id: r["id"] as TaskId,
+  goal: String(r["goal"]),
+  state: r["state"] as Task["state"],
+  updatedAt: String(r["updated_at"]),
+  ...(Number(r["to_review"]) > 0 ? { toReview: Number(r["to_review"]) } : {}),
+});
+
 export function openTaskStore(db: DatabaseSync, now: () => Date = () => new Date()): TaskStore {
   const ts = () => now().toISOString();
   const one = (sql: string, ...params: (string | number | null)[]) => db.prepare(sql).get(...params) as Row | undefined;
@@ -313,7 +325,19 @@ export function openTaskStore(db: DatabaseSync, now: () => Date = () => new Date
       db.prepare("UPDATE workspaces SET container = ? WHERE id = ?").run(container, id);
       return store.getWorkspace(id);
     },
-    deleteWorkspace: (id) => Number(db.prepare("DELETE FROM workspaces WHERE id = ?").run(id).changes) > 0,
+    deleteWorkspace(id) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        // The full-text table has no foreign key, so removing the folder doesn't reach it.
+        db.prepare("DELETE FROM rag_chunks_fts WHERE workspace_id = ?").run(id);
+        const removed = Number(db.prepare("DELETE FROM workspaces WHERE id = ?").run(id).changes) > 0;
+        db.exec("COMMIT");
+        return removed;
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
+    },
 
     listInstincts: (workspaceId) =>
       all("SELECT * FROM workspace_instincts WHERE workspace_id = ? ORDER BY created_at DESC", workspaceId).map(rowToInstinct),
@@ -434,17 +458,8 @@ export function openTaskStore(db: DatabaseSync, now: () => Date = () => new Date
       return r ? rowToTask(r) : undefined;
     },
     hasWaitingPlan: (id) => one("SELECT 1 AS n FROM tasks WHERE workspace_id = ? AND state = 'awaiting_plan_approval' LIMIT 1", id) !== undefined,
-    listTasks: (limit) =>
-      all(
-        "SELECT id, goal, state, updated_at, (SELECT COUNT(*) FROM tool_calls c WHERE c.task_id = tasks.id AND c.status = 'set_aside') AS to_review FROM tasks ORDER BY updated_at DESC LIMIT ?",
-        limit,
-      ).map((r) => ({
-        id: r["id"] as TaskId,
-        goal: String(r["goal"]),
-        state: r["state"] as Task["state"],
-        updatedAt: String(r["updated_at"]),
-        ...(Number(r["to_review"]) > 0 ? { toReview: Number(r["to_review"]) } : {}),
-      })),
+    listTasks: (limit, before) => all(`${SUMMARIES} WHERE updated_at < ? ORDER BY updated_at DESC LIMIT ?`, before ?? "9999", limit).map(rowToSummary),
+    listOpenTasks: () => all(`${SUMMARIES} WHERE state NOT IN ('done', 'failed', 'cancelled') ORDER BY updated_at DESC`).map(rowToSummary),
     updateTask(id, patch) {
       const u = buildUpdate("tasks", TASK_COLS, patch, { updated_at: ts() });
       db.prepare(u.sql).run(...u.values, id);
@@ -538,7 +553,7 @@ export function openTaskStore(db: DatabaseSync, now: () => Date = () => new Date
     view(taskId) {
       const task = store.getTask(taskId);
       if (!task) return undefined;
-      const canRevert = store.listSnapshots(taskId).length > 0;
+      const canRevert = one("SELECT 1 AS n FROM task_snapshots WHERE task_id = ? LIMIT 1", taskId) !== undefined;
       const instincts = store.selectRelevantInstincts(task.workspaceId, task.goal, 4).map((i) => i.rule);
       const container = store.getWorkspace(task.workspaceId)?.container;
       return {

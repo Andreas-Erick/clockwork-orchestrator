@@ -411,6 +411,7 @@ export function createEnginesService(deps: {
     },
 
     setSwap(next) {
+      if (next === swap) return; // chat clears it on every word of the reply
       swap = next;
       if (listeners.size > 0) void tick();
     },

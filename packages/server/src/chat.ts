@@ -223,7 +223,7 @@ export function createChatService(deps: {
       if (body.attachment) deps.store.setDocument(conversationId, body.attachment);
       const activeDoc: ActiveDocument | null = deps.store.getDocument(conversationId);
 
-      const isFirstMessage = deps.store.listMessages(conversationId).length === 0;
+      const isFirstMessage = !deps.store.hasMessages(conversationId);
       const userMessage = deps.store.insertMessage({
         conversationId,
         role: "user",

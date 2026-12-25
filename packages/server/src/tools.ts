@@ -16,7 +16,8 @@ import { MAX_PDF_BYTES, extractPdfFile, formatPdfText, isPdfPath } from "./pdf.t
 const MAX_READ_BYTES = 64 * 1024;
 const MAX_OUTPUT_CHARS = 8_000;
 const MAX_LIST_ENTRIES = 300;
-const MAX_SEARCH_FILES = 350;
+/** SEARCH_BUDGET_MS usually ends a search first. */
+const MAX_SEARCH_FILES = 5_000;
 const MAX_SEARCH_MATCHES = 60;
 const MAX_SCOUT_ENTRIES = 160;
 export const SHELL_TIMEOUT_MS = 120_000;
@@ -274,8 +275,10 @@ export const fsSearch = define({
     } finally {
       matcher.close();
     }
-    if (hits.length === 0) return `No matches for "${args.query}".`;
-    return hits.join("\n") + (hits.length >= MAX_SEARCH_MATCHES ? `\n… (capped at ${MAX_SEARCH_MATCHES} matches)` : "");
+    const partial = visitedFiles >= MAX_SEARCH_FILES || Date.now() > deadline;
+    const searched = `the first ${visitedFiles} file${visitedFiles === 1 ? "" : "s"}. The folder has more: search a subfolder with "path".`;
+    if (hits.length === 0) return partial ? `No matches in ${searched}` : `No matches for "${args.query}".`;
+    return hits.join("\n") + (hits.length >= MAX_SEARCH_MATCHES ? `\n… (capped at ${MAX_SEARCH_MATCHES} matches)` : partial ? `\n… (only ${searched})` : "");
   },
 });
 
