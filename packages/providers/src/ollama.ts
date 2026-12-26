@@ -95,6 +95,12 @@ const PULL_IDLE_TIMEOUT_MS = 5 * 60_000;
 const NS_PER_MS = 1_000_000;
 /** Below this many freshly read tokens, a tokens-per-second figure says nothing about the GPU. */
 const MIN_PREFILL_SAMPLE = 256;
+/**
+ * Without these Ollama gives a search model its default context (32K on a 24 GB card, several GB of cache), which can
+ * push the chat model out, and unloads it after 5 minutes. Passages are about 4,000 characters.
+ */
+const EMBED_NUM_CTX = 4_096;
+const EMBED_KEEP_ALIVE = "15m";
 
 const CAPABILITIES: Capabilities = {
   tools: true,
@@ -146,6 +152,7 @@ export function buildOllamaChatBody(request: ChatRequest): Record<string, unknow
     ...(request.format ? { format: request.format } : {}),
     ...(request.think !== undefined ? { think: request.think } : {}),
     ...(request.keepAlive ? { keep_alive: request.keepAlive } : {}),
+    ...(request.truncate !== undefined ? { truncate: request.truncate } : {}),
     ...(request.logprobs ? { logprobs: true, ...(request.topLogprobs ? { top_logprobs: request.topLogprobs } : {}) } : {}),
     ...(Object.keys(options).length ? { options } : {}),
   };
@@ -387,7 +394,7 @@ export function createOllamaProvider(config: OllamaConfig): ModelProvider {
       await refuseRemote(model, signal);
       const res = await fetchWithTimeout(
         `${baseUrl}/api/embed`,
-        { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model, input: inputs, ...(config.embedDimensions !== undefined ? { dimensions: config.embedDimensions } : {}) }) },
+        { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model, input: inputs, options: { num_ctx: EMBED_NUM_CTX }, keep_alive: EMBED_KEEP_ALIVE, ...(config.embedDimensions !== undefined ? { dimensions: config.embedDimensions } : {}) }) },
         { timeoutMs: REQUEST_TIMEOUT_MS * 2, signal },
       );
       if (!res.ok) throw new AppError("engine_error", `Ollama /api/embed: ${await readErrorBody(res)}`);

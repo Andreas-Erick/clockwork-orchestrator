@@ -153,7 +153,7 @@ export function createHorologist(deps: {
         let out = "";
         const callSignal = AbortSignal.any([signal, AbortSignal.timeout(PROPOSAL_TIMEOUT_MS)]);
         for await (const ev of provider.chat(
-          { model: ref.model, messages: [{ role: "user", content: prompt }], format: schema, maxTokens: 1_200, numCtx: 8_192, keepAlive: "15m" },
+          { model: ref.model, messages: [{ role: "user", content: prompt }], format: schema, maxTokens: 1_200, numCtx: deps.engines.defaultNumCtx(ref.provider, ref.model), keepAlive: "15m" },
           callSignal,
         )) {
           if (ev.type === "text") out += ev.delta;

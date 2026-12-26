@@ -333,6 +333,7 @@ export function createEnginesService(deps: {
 
     defaultNumCtx(provider, model) {
       const info = service.modelInfo(provider, model);
+      const loaded = resident.find((r) => r.provider === provider && r.model === model)?.numCtx ?? 0;
       const base = info?.rulerEffectiveCtx ?? ((info?.sizeBytes ?? 0) > LARGE_MODEL_BYTES ? DEFAULT_CTX_LARGE : DEFAULT_CTX_SMALL);
       if (!lastGpu || !info?.sizeBytes) return base;
       // Step down context before triggering silent Windows WDDM Shared GPU Memory spillover ([SC] p.11, 15).
@@ -346,9 +347,10 @@ export function createEnginesService(deps: {
           gpuUsedMb: Math.min(lastGpu.usedMb, OS_HEADROOM_MB) + embedderMb(),
           kvPrecision: effectiveKvPrecision(),
         });
-        if (!breakdown.spilloverRisk) return candidate;
+        // Already loaded with more: asking for less would restart the model and lose its prompt cache.
+        if (!breakdown.spilloverRisk) return loaded > candidate && loaded <= base ? loaded : candidate;
       }
-      return 8_192;
+      return loaded > 8_192 && loaded <= base ? loaded : 8_192;
     },
 
     estimateSwapMs(provider, model) {

@@ -54,7 +54,7 @@ export function createEditsService(deps: { engines: EnginesService; scheduler: E
             const callSignal = AbortSignal.any([signal, AbortSignal.timeout(CALL_TIMEOUT_MS)]);
             let text = "";
             for await (const ev of provider.chat(
-              { model: body.model, messages, keepAlive: KEEP_ALIVE, numCtx: 16_384, maxTokens: 4_000, format: EDITS_SCHEMA, temperature: 0, ...(caps.thinking ? { think: false } : {}) },
+              { model: body.model, messages, keepAlive: KEEP_ALIVE, numCtx: deps.engines.defaultNumCtx(body.provider, body.model), maxTokens: 4_000, format: EDITS_SCHEMA, temperature: 0, ...(caps.thinking ? { think: false } : {}) },
               callSignal,
             )) {
               if (ev.type === "text") text += ev.delta;

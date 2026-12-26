@@ -84,7 +84,10 @@ const CALL_TIMEOUT_MS = 120_000;
 const SUBTASK_TIMEOUT_MS = 10 * 60_000;
 const PLANNER_TOKEN_CAP = 6_144;
 const WORKER_TOKEN_CAP = 4_096;
-/** [MI] p.13: effective context is far below the advertised window; keep worker calls ≤16K. */
+/**
+ * [MI] p.13: effective context is far below the advertised window, so a worker call uses at most 16K of it. This limits
+ * what is sent, not `num_ctx`: another `num_ctx` than chat's would make Ollama load the model again.
+ */
 const WORKER_MAX_CTX = 16_384;
 const MAX_ATTEMPTS = 2;
 const KEEP_ALIVE = "15m";
@@ -287,6 +290,46 @@ export function benchSlots(opts: { configuredSlots: number; freeVramMb: number |
   // The first slot's cache is already allocated with the model; extra slots need room for theirs.
   const extra = Math.floor(Math.max(0, opts.freeVramMb) / opts.kvPerSlotMb);
   return Math.max(1, Math.min(configured, 1 + extra, 8));
+}
+
+const CHARS_PER_TOKEN = 3.5;
+const estimateChars = (chars: number): number => Math.ceil(chars / CHARS_PER_TOKEN);
+const messageTokens = (m: ChatMessage): number => estimateChars(m.content.length + (m.toolCalls?.length ? JSON.stringify(m.toolCalls).length : 0)) + 4;
+/** How much of a shortened tool result stays, so the model still knows what it was. */
+const KEPT_CHARS = 300;
+/** Once results must be shortened, enough goes to leave room for later rounds: each change costs the cached prompt. */
+const ROOM_SHARE = 0.6;
+
+function shortened(m: ChatMessage): ChatMessage {
+  const wrapped = /^(<tool_output name="[^"]*">\n)([\s\S]*)(\n<\/tool_output>)$/.exec(m.content);
+  const [open, body, close] = wrapped ? [wrapped[1]!, wrapped[2]!, wrapped[3]!] : ["", m.content, ""];
+  // Not worth it for a short result, or one that was shortened before.
+  if (body.length <= KEPT_CHARS * 2) return m;
+  return { ...m, content: `${open}${body.slice(0, KEPT_CHARS)}\n… [${body.length - KEPT_CHARS} more characters removed to make room]${close}` };
+}
+
+/**
+ * Keeps a step's prompt within `maxTokens` by shortening its oldest tool results. Ollama would drop the oldest message
+ * instead, which is the one with the task and the goal. The newest result always stays whole, and results the model
+ * hasn't seen yet are shortened only if nothing else helps. `fits` is false when even that wasn't enough.
+ */
+export function fitStepMessages(messages: readonly ChatMessage[], maxTokens: number): { messages: ChatMessage[]; fits: boolean } {
+  const out = [...messages];
+  let tokens = out.reduce((n, m) => n + messageTokens(m), 0);
+  if (tokens <= maxTokens) return { messages: out, fits: true };
+  const lastCall = out.findLastIndex((m) => m.role === "assistant");
+  for (let i = 0; i < out.length - 1; i++) {
+    if (out[i]!.role !== "tool" || tokens <= (i < lastCall ? maxTokens * ROOM_SHARE : maxTokens)) continue;
+    const short = shortened(out[i]!);
+    tokens += messageTokens(short) - messageTokens(out[i]!);
+    out[i] = short;
+  }
+  return { messages: out, fits: tokens <= maxTokens };
+}
+
+/** Ollama's and llama.cpp's refusals of a prompt that is longer than the context. */
+function isPromptTooLong(err: unknown): boolean {
+  return err instanceof AppError && err.code === "engine_error" && /longer than the context|exceeds? the (?:available )?context|exceed_context_size/i.test(err.message);
 }
 
 /** A read-only step can share the engine: built-in non-mutating tools only and no command check. */
@@ -520,7 +563,7 @@ export function createDelegationService(deps: {
           format: planJsonSchema(),
           think: true,
           maxTokens: PLANNER_TOKEN_CAP,
-          numCtx: Math.min(WORKER_MAX_CTX * 2, engines.defaultNumCtx(planner.provider, planner.model)),
+          numCtx: engines.defaultNumCtx(planner.provider, planner.model),
         },
         signal,
         { parent: phaseSpans.get(taskId), purpose: "plan" },
@@ -1144,11 +1187,12 @@ export function createDelegationService(deps: {
       ...(mode.escalated ? { escalated: true } : {}),
     });
     let feedback: string | null = null;
-    const numCtx = Math.min(WORKER_MAX_CTX, engines.defaultNumCtx(ref.provider, ref.model));
+    const numCtx = engines.defaultNumCtx(ref.provider, ref.model);
     const instincts = tasks.selectRelevantInstincts(ws.id, `${task.goal}\n${sub.goal}`, 4).map((i) => i.rule);
     const override = deps.profiles?.getOverride(ref.model) ?? null;
     const system = buildWorkerSystem(ws.path, override);
     const specs = sub.tools.length ? taskToolSpecs(task.id) : [];
+    const promptTokens = Math.min(WORKER_MAX_CTX, numCtx) - WORKER_TOKEN_CAP - estimateChars(JSON.stringify(specs).length);
     const parentSpan = phaseSpans.get(taskId);
     const stepSpan = startAgentSpan(
       tracer,
@@ -1171,7 +1215,7 @@ export function createDelegationService(deps: {
     async function runSubtaskAttempts(): Promise<void> {
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       sub = tasks.updateSubtask(sub.id, { attempts: attempt });
-      const messages: ChatMessage[] = [
+      let messages: ChatMessage[] = [
         { role: "system", content: system },
         {
           role: "user",
@@ -1199,13 +1243,19 @@ export function createDelegationService(deps: {
       for (let iteration = 1; iteration <= MAX_TOOL_ITERATIONS; iteration++) {
         sub = tasks.updateSubtask(sub.id, { iterations: iteration });
         task = setStage(task, `Step ${step}/${total} · action ${iteration} of ${MAX_TOOL_ITERATIONS}${mode.escalated ? ` · ${ref.model}` : ""}`);
+        const fitted = fitStepMessages(messages, promptTokens);
+        messages = fitted.messages;
+        if (!fitted.fits) deps.log.warn("step_prompt_over_budget", { taskId: task.id, step, iteration });
         // Tools on, schema off (two-pass rule, [MS] p.18/27). Log-probabilities feed the Regulator.
         const reply = await complete(
           ref,
-          { model: ref.model, messages, ...(specs.length ? { tools: specs } : {}), think: false, maxTokens: WORKER_TOKEN_CAP, numCtx, logprobs: true },
+          { model: ref.model, messages, ...(specs.length ? { tools: specs } : {}), think: false, maxTokens: WORKER_TOKEN_CAP, numCtx, truncate: false, logprobs: true },
           signal,
           { parent: stepSpan, purpose: `step_${step}` },
-        );
+        ).catch((err: unknown) => {
+          if (!isPromptTooLong(err)) throw err;
+          throw new StepFailure(`Step ${step} read more than the model can hold. Try again with a new plan, or split it into smaller steps.`, true);
+        });
         sub = tasks.updateSubtask(sub.id, { tokensUsed: sub.tokensUsed + (reply.usage.completionTokens ?? 0) });
         emit(task.id);
         if (sub.tokensUsed > SUBTASK_TOKEN_BUDGET) {
@@ -1265,7 +1315,7 @@ export function createDelegationService(deps: {
             think: false,
             temperature: 0,
             maxTokens: 800,
-            numCtx: 8_192,
+            numCtx,
           },
           signal,
           { parent: stepSpan, purpose: `report_${step}` },

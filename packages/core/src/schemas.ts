@@ -351,6 +351,8 @@ export interface ChatRequest {
   /** Fixed sampling seed, so a bench can repeat a run. */
   readonly seed?: number;
   readonly keepAlive?: string;
+  /** False: the engine must refuse a prompt that is too long. Ollama otherwise drops the oldest messages without saying so. */
+  readonly truncate?: boolean;
   /** Only plain chat sets this, for a model the user picked: without it a provider refuses a model that runs elsewhere. */
   readonly allowRemote?: boolean;
 }
@@ -403,6 +405,10 @@ export const ConversationLedger = z.strictObject({
   decisions: z.array(z.string().max(400)),
   compactedCount: z.number().int().nonnegative(),
   updatedAt: z.string(),
+  /** Standing rules in the user's own words, read by the model from messages up to `rulesReadThrough` (ADR-0035). */
+  rules: z.array(z.string().max(400)).optional(),
+  /** When the last user message read for rules was written. */
+  rulesReadThrough: z.string().optional(),
 });
 export type ConversationLedger = z.infer<typeof ConversationLedger>;
 

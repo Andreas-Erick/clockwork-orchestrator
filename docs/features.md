@@ -77,7 +77,9 @@ code point at the research summarised in
 ## Memory and workspace RAG
 
 - **Bounded history.** Older turns are folded into an inspectable
-  "episodic ledger" (goal, constraints, facts) so the active window
+  "episodic ledger" (goal, constraints, facts;
+  standing rules are kept in your own words, see
+  [ADR-0035](adr/0035-standing-rules-outlive-their-message.md)) so the active window
   stays within what small models handle well.
 - **Large attachments** are processed chunk by chunk and the relevant
   facts extracted before answering.

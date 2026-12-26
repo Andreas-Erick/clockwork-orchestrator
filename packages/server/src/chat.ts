@@ -37,6 +37,7 @@ import { checkClaims, claimRepairPrompt, openClaims, summarizeClaims, type Check
 import { readDocument, readsWhole, type ActiveDocument } from "./document-reading.ts";
 import { splitPassages } from "./passages.ts";
 import { relevancePrompt, rewriteFollowUp } from "./query-rewrite.ts";
+import { readStandingRules } from "./standing-rules.ts";
 import { PAL_TOOLS, executePalCall, verifyFencedCodeBlocks } from "./pal.ts";
 import { isMailChatTool, mailAccess, mailChatToolSpecs, mailDirective, runMailLookup } from "./chat-mail.ts";
 import type { GmailService } from "./gmail.ts";
@@ -471,15 +472,20 @@ export function createChatService(deps: {
             const wholePrefix = reading?.prefix ?? [];
             // After a whole document the skill goes with the question instead of the system text, which counts it already.
             const reserved = (reading?.tokens ?? 0) + estimateTokens(contextBlock) + (wholePrefix.length ? skillTokens : 0);
-            const windowHistory = buildActiveWindowHistory(
-              priorStored,
-              (wholePrefix.length ? baseSystem : [...baseSystem, ...turnParts]).join(" "),
-              numCtx,
-              rulerSafeCtx,
-              conversation.ledger,
-              reserved,
-              wholePrefix.length ? 0 : skillTokens,
-            );
+            const windowWith = (ledger: typeof conversation.ledger) =>
+              buildActiveWindowHistory(
+                priorStored,
+                (wholePrefix.length ? baseSystem : [...baseSystem, ...turnParts]).join(" "),
+                numCtx,
+                rulerSafeCtx,
+                ledger,
+                reserved,
+                wholePrefix.length ? 0 : skillTokens,
+              );
+            let windowHistory = windowWith(conversation.ledger);
+            // Messages that just left the window are read for standing rules, which then stay in the summary (ADR-0035).
+            const withRules = windowHistory.nextLedger ? await readStandingRules(traced("rules"), helper, windowHistory.nextLedger, windowHistory.evicted, signal) : null;
+            if (withRules) windowHistory = windowWith(withRules);
             if (windowHistory.evicted.length > 0 && windowHistory.nextLedger) {
               deps.store.updateConversationLedger(conversationId, windowHistory.nextLedger);
             }

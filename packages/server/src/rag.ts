@@ -23,6 +23,7 @@ import type { Logger } from "./log.ts";
 import type { EngineScheduler } from "./scheduler.ts";
 import { cutPoint, rankByKeywords, splitPages, splitPassages } from "./passages.ts";
 import { extractSearchTerms } from "./search-terms.ts";
+import { keywordRules, mergeRules, unreadUserTurns } from "./standing-rules.ts";
 
 export { extractSearchTerms };
 
@@ -702,17 +703,14 @@ export function createRagService(deps: {
 }
 
 /**
- * Updates the structured Episodic Conversation Ledger from evicted turns so active history stays inside
- * the 6K–8K RULER effective window without losing user constraints or verified facts ([MI] p.2, 12).
+ * What a long chat keeps from messages that left the window: the first request, the user's standing rules, computed
+ * facts and key points, so active history stays inside the 6K–8K RULER effective window ([MI] p.2, 12). `evicted` is every
+ * message outside the window, so all but the rules the model has read is worked out afresh, the newest winning.
  */
-export function buildEpisodicLedger(
-  existing: ConversationLedger | null | undefined,
-  evicted: readonly StoredMessage[],
-): ConversationLedger {
-  const constraints = new Set<string>(existing?.constraints ?? []);
-  const verifiedFacts = new Set<string>(existing?.verifiedFacts ?? []);
-  const decisions = new Set<string>(existing?.decisions ?? []);
-  let goal = existing?.goal;
+export function buildEpisodicLedger(existing: ConversationLedger | null | undefined, evicted: readonly StoredMessage[]): ConversationLedger {
+  const verifiedFacts = new Set<string>();
+  const decisions = new Set<string>();
+  let goal: string | undefined;
 
   for (const m of evicted) {
     if (m.status !== "complete" || !m.content.trim()) continue;
@@ -721,36 +719,23 @@ export function buildEpisodicLedger(
       .map((l) => l.trim())
       .filter(Boolean);
     if (m.role === "user") {
-      if (!goal && lines[0]) goal = lines[0].slice(0, 280);
-      for (const line of lines) {
-        if (/\b(?:must|never|always|do not|don't|only use|require|constraint|without)\b/i.test(line) && constraints.size < 12) {
-          constraints.add(line.slice(0, 240));
-        }
-      }
+      goal ??= lines[0]?.slice(0, 280);
     } else if (m.role === "assistant") {
-      if (m.receipt?.palCalls?.length) {
-        for (const call of m.receipt.palCalls) {
-          if (verifiedFacts.size < 12) {
-            verifiedFacts.add(`Computed (${call.tool}): ${call.output.split("\n")[0]?.slice(0, 180) ?? ""}`);
-          }
-        }
-      }
-      for (const line of lines) {
-        if (/^(?:[-*]|\d+\.)\s+\*\*[^*]+\*\*/.test(line) && decisions.size < 10) {
-          decisions.add(line.slice(0, 220));
-        }
-      }
+      for (const call of m.receipt?.palCalls ?? []) verifiedFacts.add(`Computed (${call.tool}): ${call.output.split("\n")[0]?.slice(0, 180) ?? ""}`);
+      for (const line of lines) if (/^(?:[-*]|\d+\.)\s+\*\*[^*]+\*\*/.test(line)) decisions.add(line.slice(0, 220));
     }
   }
 
   return {
     ...(goal ? { goal } : {}),
-    constraints: [...constraints].slice(-10),
+    // Rules the model has read so far, then keyword matches from messages it hasn't.
+    constraints: mergeRules(existing?.rules ?? [], unreadUserTurns(existing, evicted).flatMap((m) => keywordRules(m.content))),
     verifiedFacts: [...verifiedFacts].slice(-10),
     decisions: [...decisions].slice(-8),
-    // `evicted` is recomputed each turn as every message outside the window, so it is already the running total.
     compactedCount: evicted.length,
     updatedAt: new Date().toISOString(),
+    ...(existing?.rules ? { rules: existing.rules } : {}),
+    ...(existing?.rulesReadThrough ? { rulesReadThrough: existing.rulesReadThrough } : {}),
   };
 }
 

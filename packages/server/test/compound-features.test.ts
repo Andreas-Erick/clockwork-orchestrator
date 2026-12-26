@@ -277,6 +277,9 @@ describe("MCP security, tool routing, workstation physics, and A/B Intelligence 
     expect(env["OLLAMA_FLASH_ATTENTION"]).toBe("1");
     expect(env["OLLAMA_KV_CACHE_TYPE"]).toBe("q8_0");
     expect(env["OLLAMA_NUM_PARALLEL"]).toBe("1");
+    // It frees no GPU memory for GGUF models; it only shrinks the context other programs get from 32K to 4K.
+    expect(env["OLLAMA_GPU_OVERHEAD"]).toBeUndefined();
+    expect(workstationLaunchEnv("ollama", { OLLAMA_GPU_OVERHEAD: "1" })["OLLAMA_GPU_OVERHEAD"]).toBe("1"); // the user's own setting stays
 
     const gpu = parseNvidiaSmi("NVIDIA GeForce RTX 5090 Laptop GPU, 19800, 24463, 93, 68, 142.5, 175.0, 1590\r\n");
     expect(gpu).toEqual({

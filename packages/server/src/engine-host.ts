@@ -119,7 +119,7 @@ export function launchEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 /**
  * Workstation co-tenancy environment ([SC] p.19; research 4.3):
  * Forces Flash Attention + 8-bit KV cache (halving KV VRAM with <0.1 perplexity delta),
- * single-slot execution, and 1 GiB desktop compositor headroom when launching Ollama.
+ * and single-slot execution when launching Ollama. (Its engine keeps 1 GiB of GPU memory free by itself.)
  */
 export function workstationLaunchEnv(id: ProviderId, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const cleaned = launchEnv(env);
@@ -130,7 +130,6 @@ export function workstationLaunchEnv(id: ProviderId, env: NodeJS.ProcessEnv): No
     OLLAMA_NUM_PARALLEL: "1",
     // Two, so a small search model stays loaded beside the chat model. The scheduler still runs one chat model at a time.
     OLLAMA_MAX_LOADED_MODELS: "2",
-    OLLAMA_GPU_OVERHEAD: "1073741824",
     // Local only: no cloud models. Set OLLAMA_NO_CLOUD=0 yourself to allow them.
     OLLAMA_NO_CLOUD: "1",
     ...cleaned,

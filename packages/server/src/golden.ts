@@ -348,7 +348,7 @@ export function createGoldenService(deps: {
   const listCases = (): GoldenCase[] => (stmt.listCases.all() as Record<string, unknown>[]).map(rowToCase).filter((c): c is GoldenCase => c !== null);
 
   function requestFor(ref: ModelRef, c: GoldenCase, override: ProfileOverride | null, sampling: Sampling | undefined): ChatRequest {
-    const base = { model: ref.model, keepAlive: KEEP_ALIVE, logprobs: true, ...samplerFields(sampling) };
+    const base = { model: ref.model, keepAlive: KEEP_ALIVE, logprobs: true, numCtx: engines.defaultNumCtx(ref.provider, ref.model), ...samplerFields(sampling) };
     if (c.role === "planner") {
       const messages: ChatMessage[] = [
         {
@@ -357,16 +357,16 @@ export function createGoldenService(deps: {
         },
         { role: "user", content: buildPlannerUser(c.input.prompt, c.input.context ?? "(empty)") },
       ];
-      return { ...base, messages, format: planJsonSchema(), think: true, maxTokens: 6_144, numCtx: 16_384 };
+      return { ...base, messages, format: planJsonSchema(), think: true, maxTokens: 6_144 };
     }
     if (c.role === "report") {
       const messages: ChatMessage[] = [
         { role: "system", content: buildReportSystem(override) },
         { role: "user", content: buildReportUser(c.input.prompt, c.input.context ?? "", []) },
       ];
-      return { ...base, messages, format: reportJsonSchema(), think: false, temperature: 0, maxTokens: 800, numCtx: 8_192 };
+      return { ...base, messages, format: reportJsonSchema(), think: false, temperature: 0, maxTokens: 800 };
     }
-    return { ...base, messages: [{ role: "user", content: c.input.prompt }], maxTokens: 2_048, numCtx: 8_192 };
+    return { ...base, messages: [{ role: "user", content: c.input.prompt }], maxTokens: 2_048 };
   }
 
   async function runOne(ref: ModelRef, c: GoldenCase, override: ProfileOverride | null, sampling: Sampling | undefined, signal: AbortSignal): Promise<GoldenCaseResult> {

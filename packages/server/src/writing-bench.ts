@@ -315,7 +315,7 @@ export function createWritingBench(deps: {
               { role: "user", content: request.user },
             ],
             maxTokens: request.json ? 2_000 : 3_000,
-            numCtx: 16_384,
+            numCtx: engines.defaultNumCtx(ref.provider, ref.model),
             ...(request.json ? { format: JUDGE_SCHEMA, temperature: 0, ...(caps.thinking ? { think: false } : {}) } : {}),
           },
           callSignal,

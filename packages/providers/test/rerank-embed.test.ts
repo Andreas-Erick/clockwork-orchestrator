@@ -71,8 +71,13 @@ describe("ollama /api/embed dimensions", () => {
   }
 
   it("sends dimensions only when configured", async () => {
-    expect(await embedBody({ embedDimensions: 256 })).toEqual({ model: "embeddinggemma", input: ["hello"], dimensions: 256 });
-    expect(await embedBody({})).toEqual({ model: "embeddinggemma", input: ["hello"] });
+    expect(await embedBody({ embedDimensions: 256 })).toMatchObject({ model: "embeddinggemma", input: ["hello"], dimensions: 256 });
+    expect(await embedBody({})).not.toHaveProperty("dimensions");
+  });
+
+  it("asks for a small context and the chat model's stay, so the search model fits beside it", async () => {
+    // Without these Ollama reserves its default context (32K on a 24 GB card) and unloads after 5 minutes.
+    expect(await embedBody({})).toEqual({ model: "embeddinggemma", input: ["hello"], options: { num_ctx: 4_096 }, keep_alive: "15m" });
   });
 
   it("reads CO_OLLAMA_EMBED_DIMENSIONS and ignores invalid values", async () => {
