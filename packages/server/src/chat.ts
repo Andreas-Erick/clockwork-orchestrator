@@ -30,6 +30,7 @@ import type { LessonService } from "./lessons.ts";
 import type { Logger } from "./log.ts";
 import type { ProfileRegistry } from "./profiles.ts";
 import { academicDirective, checkIeeeCitations, citationErrors, citationRepairPrompt, numberSources, withoutReferences } from "./academic.ts";
+import { CHAT_ANSWER_DIRECTIVE, asksForStructure, tidyChatFormatting } from "./answer-layout.ts";
 import { checkAgainstSource, checkConstraints, describeConstraints, detectWritingKind, hasConstraints, parseConstraints, writingDirective, writingRepairPrompt } from "./writing-checks.ts";
 import { restsOnMemory } from "./memory-note.ts";
 import { readYes } from "./answer-probability.ts";
@@ -461,6 +462,9 @@ export function createChatService(deps: {
             // Not in benches (their result would depend on what was stored) and not in sensitive folders.
             const lessons = writingKind === "email" && !sensitive && !remote && options.mail !== false ? (deps.lessons?.examplesFor("email", body.content) ?? "") : "";
             if (lessons) turnParts.push(lessons);
+            // Writing requests, styles, skills and requests for a list decide their own format.
+            const plainAnswer = writingKind === null && body.writingMode === undefined && !skill && !asksForStructure(body.content);
+            if (plainAnswer) turnParts.push(CHAT_ANSWER_DIRECTIVE);
             if (effortDecision.applyConciseCot) turnParts.push(CONCISE_COT_DIRECTIVE);
             if (palActive) {
               turnParts.push(
@@ -760,6 +764,8 @@ export function createChatService(deps: {
                   };
                 }
               }
+
+              if (plainAnswer) content = tidyChatFormatting(content, body.content);
 
               // 6a. Writing checks (ADR-0020): the limits the user stated, and a summary's figures and pages against the
               // attached document. One repair pass, kept only when it leaves fewer problems.
